@@ -3,7 +3,8 @@ import { CheckCircle2, Circle, Clock, List, ZoomIn, ZoomOut } from "lucide-react
 import clsx from "clsx";
 import type { TimeBlock } from "../../types/planner";
 import { BLOCK_TYPES } from "../../lib/constants";
-import { blockDurationMinutes, getNowParts, minutesToTime, pad2, parseTimeToMinutes, todayKey, toFaDigits } from "../../lib/jalali";
+import { getNowParts, minutesToTime, pad2, parseTimeToMinutes, todayKey, toFaDigits } from "../../lib/jalali";
+import { subscribeClock } from "../../lib/clock";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
 interface Props {
@@ -174,8 +175,13 @@ export const TimelineCanvas: React.FC<Props> = ({ dateKey, blocks, heightClass =
   }, [dateKey, viewMode, hourH, isToday]);
 
   useEffect(() => {
-    const id = window.setInterval(() => setNowMin(getNowParts().totalMinutes), 30000);
-    return () => window.clearInterval(id);
+    const refresh = () => setNowMin(getNowParts().totalMinutes);
+    const id = window.setInterval(refresh, 15000);
+    const unsub = subscribeClock(refresh);
+    return () => {
+      window.clearInterval(id);
+      unsub();
+    };
   }, []);
 
   const getMinFromClientY = (clientY: number): number => {

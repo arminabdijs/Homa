@@ -48,7 +48,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const dayCheckId = window.setInterval(() => checkDayAndClock(false), 30000);
     const netSyncId = window.setInterval(() => {
-      syncNetworkTime().then(() => checkDayAndClock(false));
+      syncNetworkTime(usePlannerStore.getState().data.settings.timezone === "auto").then(() => checkDayAndClock(false));
     }, 30 * 60 * 1000);
 
     const onVisibility = () => {
@@ -58,7 +58,7 @@ export const App: React.FC = () => {
       }
     };
     const onOnline = () => {
-      syncNetworkTime().then(() => checkDayAndClock(false));
+      syncNetworkTime(usePlannerStore.getState().data.settings.timezone === "auto").then(() => checkDayAndClock(false));
     };
 
     document.addEventListener("visibilitychange", onVisibility);

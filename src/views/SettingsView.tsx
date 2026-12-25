@@ -43,6 +43,7 @@ import {
   formatOffsetBadge,
   getActiveTimezone,
   getClockState,
+  stopLocationWatch,
   subscribeClock,
   syncNetworkTime,
 } from "../lib/clock";
@@ -330,8 +331,10 @@ export const SettingsView: React.FC = () => {
             )}
           >
             {clockSt.source === "gps"
-              ? "همگام با موقعیت مکانی و شبکه"
-              : clockSt.source === "server" || clockSt.source === "network"
+              ? "پایش زنده موقعیت مکانی (GPS)"
+              : clockSt.source === "ip"
+              ? "همگام با موقعیت شبکه و ساعت دقیق"
+              : clockSt.source === "server"
               ? "همگام با ساعت دقیق شبکه"
               : "ساعت سیستم"}
           </span>
@@ -344,8 +347,9 @@ export const SettingsView: React.FC = () => {
             </div>
             <div className="min-w-0">
               <div className="text-xs font-bold text-ink-1 truncate">{formatFull(todayKey())}</div>
-              <div className="text-[11px] text-ink-3 mt-0.5">
+              <div className="text-[11px] text-ink-3 mt-0.5 truncate">
                 {getDayParityLabel(todayKey())} · <span className="font-tnum" dir="ltr">{clockSt.timezone}</span>
+                {clockSt.locationLabel ? ` (${clockSt.locationLabel})` : ""}
               </div>
             </div>
           </div>
@@ -374,9 +378,11 @@ export const SettingsView: React.FC = () => {
               type="button"
               disabled={clockSt.syncing}
               onClick={async () => {
-                const st = await syncNetworkTime();
+                const isAuto = (cfg.timezone || "auto") === "auto";
+                const st = await syncNetworkTime(isAuto);
                 checkDayAndClock(true);
-                addToast(formatOffsetBadge(st.offsetMs));
+                const tzNote = isAuto ? ` · منطقه زمانی: ${st.timezone}` : "";
+                addToast(`${formatOffsetBadge(st.offsetMs)}${tzNote}`);
               }}
               className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition disabled:opacity-60"
             >
@@ -392,7 +398,9 @@ export const SettingsView: React.FC = () => {
             <select
               value={cfg.timezone || "auto"}
               onChange={(e) => {
+                if (e.target.value !== "auto") stopLocationWatch();
                 updateSettings({ timezone: e.target.value });
+                checkDayAndClock(true);
                 addToast("منطقه زمانی و تاریخ به‌روزرسانی شد.");
               }}
               className="w-full h-10 rounded-xl bg-app border border-line px-3 text-xs text-ink-1 focus:outline-none focus:border-accent"

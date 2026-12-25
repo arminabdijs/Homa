@@ -18,7 +18,7 @@ import type {
   ToastItem,
 } from "../types/planner";
 import { addDays, diffDays, getNowParts, normalizeDateKey, pad2, todayKey, toFaDigits } from "../lib/jalali";
-import { getSyncedNowMs, setPreferredTimezone, syncNetworkTime } from "../lib/clock";
+import { getSyncedNowMs, setPreferredTimezone, startSystemAndNetworkClockWatcher, subscribeClock, syncNetworkTime } from "../lib/clock";
 import {
   blocksSignature,
   computeAutoScheduledBlocks,
@@ -138,6 +138,7 @@ interface PlannerStore {
   goalModalEditId: string | "new" | null;
   currentTodayKey: string;
   userChangedDate: boolean;
+  clockRevision: number;
   shutdownModalOpen: boolean;
   conflictRemote: PlannerState | null;
   toasts: ToastItem[];
@@ -169,7 +170,7 @@ interface PlannerStore {
   setGoalModalOpen: (v: boolean) => void;
   openGoalModal: (editId?: string | "new") => void;
   closeGoalModal: () => void;
-  checkDayAndClock: (forceTodayIfUnchanged?: boolean) => void;
+  checkDayAndClock: (forceJumpToToday?: boolean) => void;
   setShutdownModalOpen: (v: boolean) => void;
   setConflictRemote: (r: PlannerState | null) => void;
   addToast: (message: string, opts?: { type?: ToastItem["type"]; canUndo?: boolean }) => void;
@@ -367,6 +368,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     goalModalEditId: null,
     currentTodayKey: todayKey(),
     userChangedDate: false,
+    clockRevision: 0,
     shutdownModalOpen: false,
     conflictRemote: null,
     toasts: [],
@@ -467,9 +469,16 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         onToast: (message, type) => get().addToast(message, { type }),
       });
 
-      // Automatically sync real network UTC time (protects against wrong/behind PC clocks)
-      syncNetworkTime().then(() => {
-        get().checkDayAndClock(true);
+      // React instantly to ANY live clock/timezone/teleport change across all views
+      startSystemAndNetworkClockWatcher();
+      subscribeClock(() => {
+        set((s) => ({ clockRevision: s.clockRevision + 1 }));
+        get().checkDayAndClock(false);
+      });
+
+      // Automatically sync real network UTC time & timezone on launch
+      syncNetworkTime(loaded.settings.timezone === "auto").then(() => {
+        get().checkDayAndClock(!get().userChangedDate);
       });
     },
 
@@ -502,26 +511,31 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     setGoalModalOpen: (v) => set({ goalModalOpen: v, goalModalEditId: v ? "new" : null }),
     openGoalModal: (editId = "new") => set({ goalModalOpen: true, goalModalEditId: editId }),
     closeGoalModal: () => set({ goalModalOpen: false, goalModalEditId: null }),
-    checkDayAndClock(forceTodayIfUnchanged = false) {
+    checkDayAndClock(forceJumpToToday = false) {
       const realToday = todayKey();
       const { currentTodayKey, userChangedDate, data } = get();
-      if (realToday !== currentTodayKey) {
-        const wasOnPrevToday = data.selectedDate === currentTodayKey || (!userChangedDate && forceTodayIfUnchanged);
+      const dayChanged = realToday !== currentTodayKey;
+      const shouldMoveSelected =
+        forceJumpToToday ||
+        (dayChanged && (data.selectedDate === currentTodayKey || !userChangedDate));
+
+      if (dayChanged) {
         set({ currentTodayKey: realToday });
-        if (wasOnPrevToday) {
-          commit((d) => {
-            d.selectedDate = realToday;
-            ensureDay(d, realToday);
-            if (d.settings.autoRollover) {
-              d.tasks.forEach((t) => {
-                if (t.status !== "done" && t.dueDate && diffDays(t.dueDate, realToday) < 0) {
-                  t.dueDate = realToday;
-                  t.updatedAt = Date.now();
-                }
-              });
-            }
-          }, { sync: false });
-        }
+      }
+      if (shouldMoveSelected && data.selectedDate !== realToday) {
+        set({ userChangedDate: false });
+        commit((d) => {
+          d.selectedDate = realToday;
+          ensureDay(d, realToday);
+          if (d.settings.autoRollover) {
+            d.tasks.forEach((t) => {
+              if (t.status !== "done" && t.dueDate && diffDays(t.dueDate, realToday) < 0) {
+                t.dueDate = realToday;
+                t.updatedAt = Date.now();
+              }
+            });
+          }
+        }, { sync: false });
       }
     },
     setShutdownModalOpen: (v) => set({ shutdownModalOpen: v }),

@@ -79,6 +79,7 @@ export const TodayView: React.FC = () => {
 
   const dateKey = data.selectedDate || todayKey();
   const currentTodayKey = usePlannerStore((s) => s.currentTodayKey);
+  usePlannerStore((s) => s.clockRevision);
   const today = currentTodayKey || todayKey();
   const isToday = dateKey === today;
   const weekDays = useMemo(() => getWeekDays(dateKey), [dateKey]);
