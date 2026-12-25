@@ -5,6 +5,7 @@ import { TimelineCanvas } from "../components/ui/TimelineCanvas";
 import { BLOCK_TYPES, PRIORITY_META } from "../lib/constants";
 import {
   addDays,
+  addMonths,
   formatFull,
   formatShort,
   getMonthGrid,
@@ -35,7 +36,7 @@ export const CalendarView: React.FC = () => {
   const [showTplInput, setShowTplInput] = useState(false);
 
   const dateKey = data.selectedDate || todayKey();
-  const today = todayKey();
+  const today = usePlannerStore((s) => s.currentTodayKey) || todayKey();
   const parsed = parseKey(dateKey) || parseKey(today)!;
   const weekDays = getWeekDays(dateKey);
 
@@ -47,8 +48,12 @@ export const CalendarView: React.FC = () => {
       : formatFull(dateKey);
 
   const step = (dir: number) => {
-    const delta = mode === "month" ? dir * 30 : mode === "week" ? dir * 7 : dir;
-    setSelectedDate(addDays(dateKey, delta));
+    if (mode === "month") {
+      setSelectedDate(addMonths(dateKey, dir));
+    } else {
+      const delta = mode === "week" ? dir * 7 : dir;
+      setSelectedDate(addDays(dateKey, delta));
+    }
   };
 
   const openDay = (k: string) => {

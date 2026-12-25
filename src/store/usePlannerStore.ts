@@ -17,7 +17,8 @@ import type {
   TimerMode,
   ToastItem,
 } from "../types/planner";
-import { addDays, diffDays, getTehranNowParts, pad2, todayKey, toFaDigits } from "../lib/jalali";
+import { addDays, diffDays, getNowParts, normalizeDateKey, pad2, todayKey, toFaDigits } from "../lib/jalali";
+import { getSyncedNowMs, setPreferredTimezone, syncNetworkTime } from "../lib/clock";
 import {
   blocksSignature,
   computeAutoScheduledBlocks,
@@ -36,6 +37,49 @@ import {
 import { getStoredProfile, initGoogleSync, scheduleGooglePush, signInGoogle } from "../lib/googleSync";
 import { playAlarmLoop, stopAlarm } from "../lib/audio";
 import { decryptPayload, isEncryptedEnvelope, safeJsonParse } from "../lib/security";
+
+const TIMER_STORAGE_KEY = "sb_os_v2_timer";
+
+function saveTimerSnapshot(t: TimerState) {
+  try {
+    localStorage.setItem(
+      TIMER_STORAGE_KEY,
+      JSON.stringify({
+        mode: t.mode,
+        running: t.running,
+        totalSec: t.totalSec,
+        remainingSec: t.remainingSec,
+        elapsedSec: t.elapsedSec,
+        endAt: t.endAt,
+        startedAt: t.startedAt,
+        linkedTaskId: t.linkedTaskId,
+        cycleCount: t.cycleCount,
+      })
+    );
+  } catch {}
+}
+
+function loadTimerSnapshot(fallbackPomoSec: number): Partial<TimerState> | null {
+  try {
+    const raw = localStorage.getItem(TIMER_STORAGE_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw) as Partial<TimerState>;
+    if (!p || typeof p !== "object") return null;
+    return {
+      mode: p.mode || "pomodoro",
+      running: Boolean(p.running),
+      totalSec: typeof p.totalSec === "number" && p.totalSec > 0 ? p.totalSec : fallbackPomoSec,
+      remainingSec: typeof p.remainingSec === "number" && p.remainingSec >= 0 ? p.remainingSec : fallbackPomoSec,
+      elapsedSec: typeof p.elapsedSec === "number" && p.elapsedSec >= 0 ? p.elapsedSec : 0,
+      endAt: typeof p.endAt === "number" ? p.endAt : null,
+      startedAt: typeof p.startedAt === "number" ? p.startedAt : null,
+      linkedTaskId: typeof p.linkedTaskId === "string" ? p.linkedTaskId : "",
+      cycleCount: typeof p.cycleCount === "number" ? p.cycleCount : 0,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export interface TimerState {
   mode: TimerMode;
@@ -88,8 +132,12 @@ interface PlannerStore {
   taskModalDraft: TaskModalDraft | null;
   blockModalDraft: BlockModalDraft | null;
   habitModalOpen: boolean;
+  habitModalEditId: string | "new" | null;
   projectModalEditId: string | "new" | null;
   goalModalOpen: boolean;
+  goalModalEditId: string | "new" | null;
+  currentTodayKey: string;
+  userChangedDate: boolean;
   shutdownModalOpen: boolean;
   conflictRemote: PlannerState | null;
   toasts: ToastItem[];
@@ -114,9 +162,14 @@ interface PlannerStore {
   openBlockModal: (draft: BlockModalDraft) => void;
   closeBlockModal: () => void;
   setHabitModalOpen: (v: boolean) => void;
+  openHabitModal: (editId?: string | "new") => void;
+  closeHabitModal: () => void;
   openProjectModal: (editId?: string | "new") => void;
   closeProjectModal: () => void;
   setGoalModalOpen: (v: boolean) => void;
+  openGoalModal: (editId?: string | "new") => void;
+  closeGoalModal: () => void;
+  checkDayAndClock: (forceTodayIfUnchanged?: boolean) => void;
   setShutdownModalOpen: (v: boolean) => void;
   setConflictRemote: (r: PlannerState | null) => void;
   addToast: (message: string, opts?: { type?: ToastItem["type"]; canUndo?: boolean }) => void;
@@ -188,12 +241,15 @@ interface PlannerStore {
   deleteProject: (projectId: string) => void;
   addMilestone: (projectId: string, title: string) => void;
   toggleMilestone: (projectId: string, msId: string) => void;
+  deleteMilestone: (projectId: string, msId: string) => void;
   addGoal: (input: { title: string; target: number; unit: string; quarter: string }) => void;
+  upsertGoal: (input: { id?: string; title: string; target: number; current?: number; unit: string; quarter: string; color?: string }) => void;
   stepGoal: (goalId: string, delta: number) => void;
   deleteGoal: (goalId: string) => void;
 
   // Habits
   addHabit: (input: { title: string; category: string; frequency: HabitFrequency; targetPerDay: number; color: string }) => void;
+  upsertHabit: (input: { id?: string; title: string; category: string; frequency: HabitFrequency; targetPerDay: number; color: string }) => void;
   incrementHabit: (habitId: string, dateKey: string) => void;
   toggleHabitDay: (habitId: string, dateKey: string) => void;
   deleteHabit: (habitId: string) => void;
@@ -261,7 +317,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
   function logFocusSession(durationMin: number, mode: TimerMode, linkedTaskId: string) {
     if (durationMin < 1) return;
-    const nowParts = getTehranNowParts();
+    const nowParts = getNowParts();
     const today = todayKey();
     commit((d) => {
       const task = d.tasks.find((t) => t.id === linkedTaskId);
@@ -305,8 +361,12 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     taskModalDraft: null,
     blockModalDraft: null,
     habitModalOpen: false,
+    habitModalEditId: null,
     projectModalEditId: null,
     goalModalOpen: false,
+    goalModalEditId: null,
+    currentTodayKey: todayKey(),
+    userChangedDate: false,
     shutdownModalOpen: false,
     conflictRemote: null,
     toasts: [],
@@ -333,8 +393,13 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
     async boot() {
       const loaded = await loadInitialState();
-      // Automatic overdue rollover if user enabled it
+      setPreferredTimezone(loaded.settings.timezone || "auto");
+
+      // Always open on real today's date (never stay stuck on a stale/future selectedDate from a prior session)
       const today = todayKey();
+      loaded.selectedDate = today;
+      if (!loaded.days[today]) loaded.days[today] = createEmptyDay([]);
+
       if (loaded.settings.autoRollover) {
         let rolled = false;
         loaded.tasks.forEach((t) => {
@@ -353,12 +418,46 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       const initialRoute = validRoutes.includes(hashRoute) ? hashRoute : "today";
       const pomoSec = (Number(loaded.settings.pomodoroMin) || 25) * 60;
 
-      set((s) => ({
+      // Restore persisted focus timer across page refreshes
+      const savedTimer = loadTimerSnapshot(pomoSec);
+      let restoredTimer: TimerState = { ...get().timer, totalSec: pomoSec, remainingSec: pomoSec };
+      let shouldResumeLoop = false;
+      if (savedTimer) {
+        restoredTimer = { ...restoredTimer, ...savedTimer };
+        if (restoredTimer.running) {
+          const nowMs = getSyncedNowMs();
+          if (restoredTimer.mode === "stopwatch" && restoredTimer.startedAt) {
+            restoredTimer.elapsedSec = Math.max(0, Math.floor((nowMs - restoredTimer.startedAt) / 1000));
+            shouldResumeLoop = true;
+          } else if (restoredTimer.endAt) {
+            const rem = Math.ceil((restoredTimer.endAt - nowMs) / 1000);
+            if (rem > 0) {
+              restoredTimer.remainingSec = rem;
+              shouldResumeLoop = true;
+            } else {
+              // Timer finished while page was closed
+              restoredTimer.running = false;
+              restoredTimer.remainingSec = 0;
+              restoredTimer.endAt = null;
+              saveTimerSnapshot(restoredTimer);
+            }
+          }
+        }
+      }
+
+      set({
         ready: true,
         data: loaded,
         route: initialRoute,
-        timer: { ...s.timer, totalSec: pomoSec, remainingSec: pomoSec },
-      }));
+        currentTodayKey: today,
+        userChangedDate: false,
+        timer: restoredTimer,
+      });
+
+      if (shouldResumeLoop) {
+        stopTimerLoop();
+        timerInterval = window.setInterval(() => get().tickTimer(), 500);
+      }
 
       initGoogleSync({
         getState: () => get().data,
@@ -366,6 +465,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         onStatusChange: (status, message, profile) => set({ syncStatus: status, syncMessage: message, googleProfile: profile }),
         onConflict: (remote) => set({ conflictRemote: remote }),
         onToast: (message, type) => get().addToast(message, { type }),
+      });
+
+      // Automatically sync real network UTC time (protects against wrong/behind PC clocks)
+      syncNetworkTime().then(() => {
+        get().checkDayAndClock(true);
       });
     },
 
@@ -390,10 +494,36 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     closeTaskModal: () => set({ taskModalDraft: null }),
     openBlockModal: (draft) => set({ blockModalDraft: draft }),
     closeBlockModal: () => set({ blockModalDraft: null }),
-    setHabitModalOpen: (v) => set({ habitModalOpen: v }),
+    setHabitModalOpen: (v) => set({ habitModalOpen: v, habitModalEditId: v ? "new" : null }),
+    openHabitModal: (editId = "new") => set({ habitModalOpen: true, habitModalEditId: editId }),
+    closeHabitModal: () => set({ habitModalOpen: false, habitModalEditId: null }),
     openProjectModal: (editId = "new") => set({ projectModalEditId: editId }),
     closeProjectModal: () => set({ projectModalEditId: null }),
-    setGoalModalOpen: (v) => set({ goalModalOpen: v }),
+    setGoalModalOpen: (v) => set({ goalModalOpen: v, goalModalEditId: v ? "new" : null }),
+    openGoalModal: (editId = "new") => set({ goalModalOpen: true, goalModalEditId: editId }),
+    closeGoalModal: () => set({ goalModalOpen: false, goalModalEditId: null }),
+    checkDayAndClock(forceTodayIfUnchanged = false) {
+      const realToday = todayKey();
+      const { currentTodayKey, userChangedDate, data } = get();
+      if (realToday !== currentTodayKey) {
+        const wasOnPrevToday = data.selectedDate === currentTodayKey || (!userChangedDate && forceTodayIfUnchanged);
+        set({ currentTodayKey: realToday });
+        if (wasOnPrevToday) {
+          commit((d) => {
+            d.selectedDate = realToday;
+            ensureDay(d, realToday);
+            if (d.settings.autoRollover) {
+              d.tasks.forEach((t) => {
+                if (t.status !== "done" && t.dueDate && diffDays(t.dueDate, realToday) < 0) {
+                  t.dueDate = realToday;
+                  t.updatedAt = Date.now();
+                }
+              });
+            }
+          }, { sync: false });
+        }
+      }
+    },
     setShutdownModalOpen: (v) => set({ shutdownModalOpen: v }),
     setConflictRemote: (r) => set({ conflictRemote: r }),
 
@@ -476,9 +606,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     },
 
     setSelectedDate(dateKey) {
+      const norm = normalizeDateKey(dateKey) || todayKey();
+      set({ userChangedDate: norm !== todayKey() });
       commit((d) => {
-        d.selectedDate = dateKey;
-        ensureDay(d, dateKey);
+        d.selectedDate = norm;
+        ensureDay(d, norm);
       }, { sync: false });
     },
 
@@ -502,8 +634,14 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     },
 
     updateSettings(patch) {
+      if (patch.timezone !== undefined) {
+        setPreferredTimezone(patch.timezone);
+      }
       commit((d) => { d.settings = { ...d.settings, ...patch }; });
       if (patch.theme) applyThemeDom(patch.theme);
+      if (patch.timezone !== undefined) {
+        get().checkDayAndClock(true);
+      }
     },
 
     updateDayFocus(dateKey, focus) {
@@ -832,7 +970,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
     deleteTask(taskId) {
       const t = get().data.tasks.find((x) => x.id === taskId);
-      commit((d) => { d.tasks = d.tasks.filter((x) => x.id !== taskId); }, { undoLabel: `حذف «${t?.title || "وظیفه"}»` });
+      commit((d) => { d.tasks = d.tasks.filter((x) => x.id !== taskId); d.deletedIds = { ...(d.deletedIds || {}), [taskId]: Date.now() }; }, { undoLabel: `حذف «${t?.title || "وظیفه"}»` });
       if (get().inspectorTaskId === taskId) set({ inspectorTaskId: null });
       get().addToast("وظیفه حذف شد.", { canUndo: true });
     },
@@ -945,6 +1083,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     deleteProject(projectId) {
       commit((d) => {
         d.projects = d.projects.filter((p) => p.id !== projectId);
+        d.deletedIds = { ...(d.deletedIds || {}), [projectId]: Date.now() };
         d.tasks.forEach((t) => { if (t.projectId === projectId) t.projectId = null; });
       }, { undoLabel: "حذف پروژه" });
       get().addToast("پروژه حذف شد.", { canUndo: true });
@@ -971,21 +1110,47 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       });
     },
 
-    addGoal(input) {
+    deleteMilestone(projectId, msId) {
       commit((d) => {
-        d.goals.push({
-          id: uid("goal"),
-          title: input.title,
-          target: Math.max(1, input.target),
-          current: 0,
-          unit: input.unit || "واحد",
-          quarter: input.quarter || "فصل جاری",
-          projectId: null,
-          color: "#638cff",
-          updatedAt: Date.now(),
-        });
+        const p = d.projects.find((x) => x.id === projectId);
+        if (!p) return;
+        p.milestones = p.milestones.filter((m) => m.id !== msId);
+        p.updatedAt = Date.now();
       });
-      get().addToast("هدف کلیدی ثبت شد.");
+    },
+
+    addGoal(input) {
+      get().upsertGoal(input);
+    },
+
+    upsertGoal(input) {
+      commit((d) => {
+        if (input.id) {
+          const g = d.goals.find((x) => x.id === input.id);
+          if (g) {
+            g.title = input.title;
+            g.target = Math.max(1, input.target);
+            if (input.current !== undefined) g.current = Math.max(0, input.current);
+            g.unit = input.unit || "واحد";
+            g.quarter = input.quarter || "فصل جاری";
+            if (input.color) g.color = input.color;
+            g.updatedAt = Date.now();
+          }
+        } else {
+          d.goals.push({
+            id: uid("goal"),
+            title: input.title,
+            target: Math.max(1, input.target),
+            current: Math.max(0, input.current || 0),
+            unit: input.unit || "واحد",
+            quarter: input.quarter || "فصل جاری",
+            projectId: null,
+            color: input.color || "#4285f4",
+            updatedAt: Date.now(),
+          });
+        }
+      });
+      get().addToast(input.id ? "هدف کلیدی به‌روزرسانی شد." : "هدف کلیدی ثبت شد.");
     },
 
     stepGoal(goalId, delta) {
@@ -998,27 +1163,43 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     },
 
     deleteGoal(goalId) {
-      commit((d) => { d.goals = d.goals.filter((g) => g.id !== goalId); }, { undoLabel: "حذف هدف" });
+      commit((d) => { d.goals = d.goals.filter((g) => g.id !== goalId); d.deletedIds = { ...(d.deletedIds || {}), [goalId]: Date.now() }; }, { undoLabel: "حذف هدف" });
       get().addToast("هدف حذف شد.", { canUndo: true });
     },
 
     addHabit(input) {
+      get().upsertHabit(input);
+    },
+
+    upsertHabit(input) {
       const now = Date.now();
       commit((d) => {
-        d.habits.push({
-          id: uid("hab"),
-          title: input.title,
-          category: input.category || "عمومی",
-          frequency: input.frequency,
-          targetPerDay: Math.max(1, input.targetPerDay),
-          color: input.color,
-          logs: {},
-          bestStreak: 0,
-          createdAt: now,
-          updatedAt: now,
-        });
+        if (input.id) {
+          const h = d.habits.find((x) => x.id === input.id);
+          if (h) {
+            h.title = input.title;
+            h.category = input.category || "عمومی";
+            h.frequency = input.frequency;
+            h.targetPerDay = Math.max(1, input.targetPerDay);
+            h.color = input.color;
+            h.updatedAt = now;
+          }
+        } else {
+          d.habits.push({
+            id: uid("hab"),
+            title: input.title,
+            category: input.category || "عمومی",
+            frequency: input.frequency,
+            targetPerDay: Math.max(1, input.targetPerDay),
+            color: input.color,
+            logs: {},
+            bestStreak: 0,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
       });
-      get().addToast("عادت جدید اضافه شد.");
+      get().addToast(input.id ? "عادت به‌روزرسانی شد." : "عادت جدید اضافه شد.");
     },
 
     incrementHabit(habitId, dateKey) {
@@ -1047,7 +1228,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     },
 
     deleteHabit(habitId) {
-      commit((d) => { d.habits = d.habits.filter((h) => h.id !== habitId); }, { undoLabel: "حذف عادت" });
+      commit((d) => { d.habits = d.habits.filter((h) => h.id !== habitId); d.deletedIds = { ...(d.deletedIds || {}), [habitId]: Date.now() }; }, { undoLabel: "حذف عادت" });
       get().addToast("عادت حذف شد.", { canUndo: true });
     },
 
@@ -1079,49 +1260,59 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     },
 
     deleteNote(noteId) {
-      commit((d) => { d.notes = d.notes.filter((n) => n.id !== noteId); }, { undoLabel: "حذف یادداشت" });
+      commit((d) => { d.notes = d.notes.filter((n) => n.id !== noteId); d.deletedIds = { ...(d.deletedIds || {}), [noteId]: Date.now() }; }, { undoLabel: "حذف یادداشت" });
       get().addToast("یادداشت حذف شد.", { canUndo: true });
     },
 
     setTimerMode(mode) {
       stopTimerLoop();
       const { data, timer } = get();
-      if (mode === "stopwatch") {
-        set({ timer: { ...timer, mode, running: false, elapsedSec: 0, endAt: null, startedAt: null } });
-      } else {
-        const sec = getDurationForMode(data.settings, mode, timer.totalSec);
-        set({ timer: { ...timer, mode, running: false, totalSec: sec, remainingSec: sec, endAt: null } });
-      }
+      const nextTimer: TimerState =
+        mode === "stopwatch"
+          ? { ...timer, mode, running: false, elapsedSec: 0, endAt: null, startedAt: null }
+          : (() => {
+              const sec = getDurationForMode(data.settings, mode, timer.totalSec);
+              return { ...timer, mode, running: false, totalSec: sec, remainingSec: sec, endAt: null };
+            })();
+      set({ timer: nextTimer });
+      saveTimerSnapshot(nextTimer);
       document.title = "ذهن دوم — برنامه‌ریز هوشمند کار عمیق و زمان";
     },
 
     setTimerCustomMin(mins) {
       stopTimerLoop();
       const sec = Math.max(1, Math.round(mins)) * 60;
-      set((s) => ({ timer: { ...s.timer, mode: "custom", running: false, totalSec: sec, remainingSec: sec } }));
+      const nextTimer: TimerState = { ...get().timer, mode: "custom", running: false, totalSec: sec, remainingSec: sec, endAt: null };
+      set({ timer: nextTimer });
+      saveTimerSnapshot(nextTimer);
     },
 
     setTimerCustomSeconds(totalSec) {
       stopTimerLoop();
       const sec = Math.max(1, Math.min(23 * 3600 + 59 * 60 + 59, Math.round(totalSec)));
-      set((s) => ({ timer: { ...s.timer, mode: "custom", running: false, totalSec: sec, remainingSec: sec } }));
+      const nextTimer: TimerState = { ...get().timer, mode: "custom", running: false, totalSec: sec, remainingSec: sec, endAt: null };
+      set({ timer: nextTimer });
+      saveTimerSnapshot(nextTimer);
     },
 
     setTimerLinkedTask(taskId) {
-      set((s) => ({ timer: { ...s.timer, linkedTaskId: taskId } }));
+      const nextTimer = { ...get().timer, linkedTaskId: taskId };
+      set({ timer: nextTimer });
+      saveTimerSnapshot(nextTimer);
     },
 
     startFocusWithTask(taskId) {
       const { data, timer } = get();
       if (!timer.running) {
         const sec = getDurationForMode(data.settings, "pomodoro", timer.totalSec);
-        set({
-          route: "focus",
-          timer: { ...timer, mode: "pomodoro", linkedTaskId: taskId, totalSec: sec, remainingSec: sec },
-        });
+        const nextTimer: TimerState = { ...timer, mode: "pomodoro", linkedTaskId: taskId, totalSec: sec, remainingSec: sec };
+        set({ route: "focus", timer: nextTimer });
+        saveTimerSnapshot(nextTimer);
         get().toggleTimerRun();
       } else {
-        set({ route: "focus", timer: { ...timer, linkedTaskId: taskId } });
+        const nextTimer = { ...timer, linkedTaskId: taskId };
+        set({ route: "focus", timer: nextTimer });
+        saveTimerSnapshot(nextTimer);
       }
     },
 
@@ -1129,15 +1320,19 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       const { timer } = get();
       if (timer.running) {
         stopTimerLoop();
-        set({ timer: { ...timer, running: false, endAt: null, startedAt: null } });
+        const nextTimer: TimerState = { ...timer, running: false, endAt: null, startedAt: null };
+        set({ timer: nextTimer });
+        saveTimerSnapshot(nextTimer);
         document.title = "ذهن دوم — برنامه‌ریز هوشمند کار عمیق و زمان";
       } else {
-        const now = Date.now();
+        const now = getSyncedNowMs();
+        const rem = timer.remainingSec > 0 ? timer.remainingSec : timer.totalSec;
         const nextTimer: TimerState =
           timer.mode === "stopwatch"
             ? { ...timer, running: true, startedAt: now - timer.elapsedSec * 1000 }
-            : { ...timer, running: true, endAt: now + timer.remainingSec * 1000 };
+            : { ...timer, running: true, remainingSec: rem, endAt: now + rem * 1000 };
         set({ timer: nextTimer });
+        saveTimerSnapshot(nextTimer);
         stopTimerLoop();
         timerInterval = window.setInterval(() => get().tickTimer(), 500);
       }
@@ -1145,16 +1340,17 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
     resetTimer() {
       stopTimerLoop();
-      set((s) => ({
-        timer: {
-          ...s.timer,
-          running: false,
-          endAt: null,
-          startedAt: null,
-          elapsedSec: 0,
-          remainingSec: s.timer.totalSec,
-        },
-      }));
+      const s = get().timer;
+      const nextTimer: TimerState = {
+        ...s,
+        running: false,
+        endAt: null,
+        startedAt: null,
+        elapsedSec: 0,
+        remainingSec: s.totalSec,
+      };
+      set({ timer: nextTimer });
+      saveTimerSnapshot(nextTimer);
       document.title = "ذهن دوم — برنامه‌ریز هوشمند کار عمیق و زمان";
     },
 
@@ -1163,7 +1359,9 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       const mins = Math.max(1, Math.round(timer.elapsedSec / 60));
       stopTimerLoop();
       logFocusSession(mins, "stopwatch", timer.linkedTaskId);
-      set({ timer: { ...timer, running: false, elapsedSec: 0, startedAt: null } });
+      const nextTimer: TimerState = { ...timer, running: false, elapsedSec: 0, startedAt: null };
+      set({ timer: nextTimer });
+      saveTimerSnapshot(nextTimer);
       get().addToast(`${toFaDigits(mins)} دقیقه کار عمیق ثبت شد.`);
     },
 
@@ -1174,11 +1372,12 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     tickTimer() {
       const { timer, data } = get();
       if (!timer.running) return;
+      const now = getSyncedNowMs();
       if (timer.mode === "stopwatch") {
-        const elapsed = Math.floor((Date.now() - (timer.startedAt || Date.now())) / 1000);
+        const elapsed = Math.max(0, Math.floor((now - (timer.startedAt || now)) / 1000));
         set({ timer: { ...timer, elapsedSec: elapsed } });
       } else {
-        const rem = Math.max(0, Math.ceil(((timer.endAt || Date.now()) - Date.now()) / 1000));
+        const rem = Math.max(0, Math.ceil(((timer.endAt || now) - now) / 1000));
         if (rem <= 0) {
           stopTimerLoop();
           const finishedMode = timer.mode;
@@ -1191,18 +1390,18 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             }
           }
           playAlarmLoop(data.settings.alarmSound || "synth-bell");
-          set({
-            timer: {
-              ...timer,
-              running: false,
-              remainingSec: 0,
-              endAt: null,
-              cycleCount: nextCycle,
-              alarmModalOpen: true,
-              alarmFinishedMode: finishedMode,
-              alarmDurationMin: durMin,
-            },
-          });
+          const nextTimer: TimerState = {
+            ...timer,
+            running: false,
+            remainingSec: 0,
+            endAt: null,
+            cycleCount: nextCycle,
+            alarmModalOpen: true,
+            alarmFinishedMode: finishedMode,
+            alarmDurationMin: durMin,
+          };
+          set({ timer: nextTimer });
+          saveTimerSnapshot(nextTimer);
           document.title = "پایان زمان تمرکز · ذهن دوم";
           return;
         }

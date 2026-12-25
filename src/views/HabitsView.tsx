@@ -1,5 +1,5 @@
 import React from "react";
-import { CheckCircle2, Flame, Grid, Plus, Trash2 } from "lucide-react";
+import { CheckCircle2, Flame, Grid, Pencil, Plus, Trash2 } from "lucide-react";
 import clsx from "clsx";
 import { HABIT_FREQ_LABELS } from "../lib/constants";
 import { addDays, formatShort, getWeekdayIndex, todayKey, toFaDigits, WEEKDAYS_SHORT } from "../lib/jalali";
@@ -8,12 +8,12 @@ import { usePlannerStore } from "../store/usePlannerStore";
 
 export const HabitsView: React.FC = () => {
   const habits = usePlannerStore((s) => s.data.habits);
-  const setHabitModalOpen = usePlannerStore((s) => s.setHabitModalOpen);
+  const openHabitModal = usePlannerStore((s) => s.openHabitModal);
   const incrementHabit = usePlannerStore((s) => s.incrementHabit);
   const toggleHabitDay = usePlannerStore((s) => s.toggleHabitDay);
   const deleteHabit = usePlannerStore((s) => s.deleteHabit);
 
-  const today = todayKey();
+  const today = usePlannerStore((s) => s.currentTodayKey) || todayKey();
   const last7 = Array.from({ length: 7 }, (_, i) => {
     const k = addDays(today, -(6 - i));
     return { key: k, w: WEEKDAYS_SHORT[getWeekdayIndex(k)] };
@@ -47,7 +47,7 @@ export const HabitsView: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={() => setHabitModalOpen(true)}
+          onClick={() => openHabitModal("new")}
           className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold"
         >
           <Plus className="w-4 h-4" />
@@ -133,6 +133,15 @@ export const HabitsView: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      title="ویرایش عادت"
+                      onClick={() => openHabitModal(h.id)}
+                      className="w-8 h-8 rounded-xl inline-flex items-center justify-center text-ink-2 hover:bg-surface-2 hover:text-ink-1"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="حذف عادت"
                       onClick={() => deleteHabit(h.id)}
                       className="w-8 h-8 rounded-xl inline-flex items-center justify-center text-danger hover:bg-danger-soft"
                     >

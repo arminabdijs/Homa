@@ -3,7 +3,7 @@ import { CheckCircle2, Circle, Clock, List, ZoomIn, ZoomOut } from "lucide-react
 import clsx from "clsx";
 import type { TimeBlock } from "../../types/planner";
 import { BLOCK_TYPES } from "../../lib/constants";
-import { getTehranNowParts, minutesToTime, pad2, parseTimeToMinutes, todayKey, toFaDigits } from "../../lib/jalali";
+import { blockDurationMinutes, getNowParts, minutesToTime, pad2, parseTimeToMinutes, todayKey, toFaDigits } from "../../lib/jalali";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
 interface Props {
@@ -148,7 +148,7 @@ export const TimelineCanvas: React.FC<Props> = ({ dateKey, blocks, heightClass =
   const hourH = ZOOM_LEVELS[zoomIdx] || 112;
 
   const [dragHour, setDragHour] = useState<number | null>(null);
-  const [nowMin, setNowMin] = useState(() => getTehranNowParts().totalMinutes);
+  const [nowMin, setNowMin] = useState(() => getNowParts().totalMinutes);
   const [creating, setCreating] = useState<{ anchorMin: number; currentMin: number } | null>(null);
   const [resizing, setResizing] = useState<{ block: TimeBlock; startMin: number; previewEndMin: number } | null>(null);
 
@@ -158,7 +158,8 @@ export const TimelineCanvas: React.FC<Props> = ({ dateKey, blocks, heightClass =
   const addToast = usePlannerStore((s) => s.addToast);
   const tasks = usePlannerStore((s) => s.data.tasks);
 
-  const isToday = dateKey === todayKey();
+  const currentTodayKey = usePlannerStore((s) => s.currentTodayKey);
+  const isToday = dateKey === (currentTodayKey || todayKey());
 
   const laidOut = useMemo(() => layoutOverlappingBlocks(blocks), [blocks]);
 
@@ -166,14 +167,14 @@ export const TimelineCanvas: React.FC<Props> = ({ dateKey, blocks, heightClass =
     if (viewMode === "grid" && scrollRef.current) {
       const firstBlockH = laidOut.length
         ? Math.floor(laidOut[0].startMin / 60)
-        : Math.max(0, getTehranNowParts().h - 1);
-      const targetH = isToday ? Math.max(0, Math.min(18, getTehranNowParts().h - 1)) : firstBlockH;
+        : Math.max(0, getNowParts().h - 1);
+      const targetH = isToday ? Math.max(0, Math.min(18, getNowParts().h - 1)) : firstBlockH;
       scrollRef.current.scrollTop = Math.max(0, targetH * hourH - 16);
     }
   }, [dateKey, viewMode, hourH, isToday]);
 
   useEffect(() => {
-    const id = window.setInterval(() => setNowMin(getTehranNowParts().totalMinutes), 30000);
+    const id = window.setInterval(() => setNowMin(getNowParts().totalMinutes), 30000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -460,6 +461,12 @@ export const TimelineCanvas: React.FC<Props> = ({ dateKey, blocks, heightClass =
                       if (e.button !== 0) return;
                       const m = getMinFromClientY(e.clientY);
                       setCreating({ anchorMin: m, currentMin: m + 30 });
+                    }}
+                    onTouchEnd={(e) => {
+                      if (e.changedTouches.length !== 1) return;
+                      const start = `${pad2(h)}:00`;
+                      const end = `${pad2(Math.min(23, h + 1))}:${h === 23 ? "55" : "00"}`;
+                      openBlockModal({ dateKey, start, end });
                     }}
                     className="flex-1 h-full cursor-crosshair"
                   />

@@ -26,16 +26,17 @@ import { TimelineCanvas } from "../components/ui/TimelineCanvas";
 import { ProgressRing } from "../components/ui/Primitives";
 import { PRIORITY_META } from "../lib/constants";
 import {
+  blockDurationMinutes,
   diffDays,
   formatFull,
   formatGregorian,
   formatShort,
-  getTehranNowParts,
+  getDayParityLabel,
+  getNowParts,
   getWeekDays,
   isEvenDay,
   isOddDay,
   pad2,
-  parseTimeToMinutes,
   todayKey,
   toFaDigits,
 } from "../lib/jalali";
@@ -43,7 +44,7 @@ import { computeDayScore, computeHabitStreak, PERSONAL_TEMPLATE_ID } from "../li
 import { usePlannerStore } from "../store/usePlannerStore";
 
 function getGreeting(): string {
-  const h = getTehranNowParts().h;
+  const h = getNowParts().h;
   if (h < 12) return "صبح بخیر";
   if (h < 17) return "ظهر بخیر";
   if (h < 21) return "عصر بخیر";
@@ -77,7 +78,8 @@ export const TodayView: React.FC = () => {
   const [quickInput, setQuickInput] = useState("");
 
   const dateKey = data.selectedDate || todayKey();
-  const today = todayKey();
+  const currentTodayKey = usePlannerStore((s) => s.currentTodayKey);
+  const today = currentTodayKey || todayKey();
   const isToday = dateKey === today;
   const weekDays = useMemo(() => getWeekDays(dateKey), [dateKey]);
 
@@ -118,10 +120,7 @@ export const TodayView: React.FC = () => {
     .filter((s) => s.date === dateKey)
     .reduce((acc, s) => acc + (Number(s.durationMin) || 0), 0);
 
-  const scheduledMins = day.blocks.reduce((sum, b) => {
-    const d = parseTimeToMinutes(b.end) - parseTimeToMinutes(b.start);
-    return sum + (d > 0 ? d : 0);
-  }, 0);
+  const scheduledMins = day.blocks.reduce((sum, b) => sum + blockDurationMinutes(b.start, b.end), 0);
 
   const applicableHabits = data.habits.filter((h) => {
     if (h.frequency === "even") return isEvenDay(dateKey);
@@ -152,7 +151,8 @@ export const TodayView: React.FC = () => {
                 {userName ? `، ${userName}` : ""}
               </h2>
               <div className="flex items-center flex-wrap gap-x-3 gap-y-1 text-xs text-ink-2 mt-1">
-                <span>{formatFull(dateKey)}</span>
+                <span className="font-bold text-ink-1">{formatFull(dateKey)}</span>
+                <span className="px-2 py-0.5 rounded-full bg-surface-2 text-ink-2 text-[10.5px] font-bold">{getDayParityLabel(dateKey)}</span>
                 {data.settings.showGregorian && (
                   <span className="text-ink-3 font-tnum">{formatGregorian(dateKey)}</span>
                 )}
@@ -623,7 +623,7 @@ export const TodayView: React.FC = () => {
                 onClick={() => applyTemplateToDay(dateKey, data.templates[0]?.id || "tpl_standard")}
                 className="px-2.5 py-1 rounded-lg bg-accent text-accent-fg font-bold shrink-0"
               >
-                اعمال روتین پیش‌فرض
+                اعمال «{data.templates[0]?.name || "روتین پیش‌فرض"}»
               </button>
             </div>
           )}

@@ -1,7 +1,9 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Cloud,
   Clock,
+  Globe,
+  LocateFixed,
   Database,
   Download,
   History,
@@ -34,14 +36,23 @@ import {
   setCloudPassphrase,
   signOutGoogle,
 } from "../lib/googleSync";
-import { todayKey, toFaDigits } from "../lib/jalali";
+import { formatFull, getDayParityLabel, getNowParts, pad2, todayKey, toFaDigits } from "../lib/jalali";
+import {
+  COMMON_TIMEZONES,
+  detectLocationTimezone,
+  formatOffsetBadge,
+  getActiveTimezone,
+  getClockState,
+  subscribeClock,
+  syncNetworkTime,
+} from "../lib/clock";
 import { encryptPayload, escapeCsvCell } from "../lib/security";
 import { usePlannerStore } from "../store/usePlannerStore";
 
 function formatSyncTime(ts?: number | null): string {
   if (!ts) return "هم‌اکنون آماده همگام‌سازی";
   return new Intl.DateTimeFormat("fa-IR", {
-    timeZone: "Asia/Tehran",
+    timeZone: getActiveTimezone(),
     hour: "2-digit",
     minute: "2-digit",
     month: "short",
@@ -68,6 +79,30 @@ export const SettingsView: React.FC = () => {
   const [snapshots, setSnapshots] = useState<CloudSnapshot[]>([]);
   const [loadingSnaps, setLoadingSnaps] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const [clockSt, setClockSt] = useState(() => getClockState());
+  const [liveTimeStr, setLiveTimeStr] = useState(() => {
+    const p = getNowParts();
+    return `${pad2(p.h)}:${pad2(p.m)}:${pad2(p.s)}`;
+  });
+  const [locating, setLocating] = useState(false);
+  const checkDayAndClock = usePlannerStore((s) => s.checkDayAndClock);
+
+  useEffect(() => {
+    const update = () => {
+      const p = getNowParts();
+      setLiveTimeStr(`${pad2(p.h)}:${pad2(p.m)}:${pad2(p.s)}`);
+    };
+    update();
+    const id = window.setInterval(update, 1000);
+    const unsub = subscribeClock((st) => {
+      setClockSt(st);
+      update();
+    });
+    return () => {
+      window.clearInterval(id);
+      unsub();
+    };
+  }, []);
   const importRef = useRef<HTMLInputElement>(null);
 
   const cfg = data.settings;
@@ -274,6 +309,106 @@ export const SettingsView: React.FC = () => {
             </button>
           </div>
         )}
+      </section>
+
+      {/* 1.5. Automatic Time, Weekday & Location Timezone */}
+      <section className="rounded-3xl surface-card p-6">
+        <div className="flex items-start justify-between flex-wrap gap-3 mb-4">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
+              <Globe className="w-5 h-5 text-info" />
+              <span>ساعت دقیق، تاریخ و موقعیت مکانی</span>
+            </h2>
+            <p className="text-xs text-ink-2 mt-1 leading-6">
+              ساعت و روز هفته به‌طور خودکار با سرور شبکه همگام می‌شوند تا حتی در صورت عقب یا جلو بودن ساعت سیستم شما، زمان و تاریخ کاملاً دقیق باشند.
+            </p>
+          </div>
+          <span
+            className={clsx(
+              "px-3 py-1 rounded-full text-xs font-bold shrink-0",
+              clockSt.source !== "device" ? "bg-ok-soft text-ok" : "bg-surface-2 text-ink-2"
+            )}
+          >
+            {clockSt.source === "gps"
+              ? "همگام با موقعیت مکانی و شبکه"
+              : clockSt.source === "server" || clockSt.source === "network"
+              ? "همگام با ساعت دقیق شبکه"
+              : "ساعت سیستم"}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center p-4 rounded-2xl bg-app border border-line mb-4">
+          <div className="md:col-span-5 flex items-center gap-3.5">
+            <div className="px-3.5 py-2 rounded-xl bg-surface border border-line font-clock text-2xl font-bold text-accent" dir="ltr">
+              {liveTimeStr}
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-ink-1 truncate">{formatFull(todayKey())}</div>
+              <div className="text-[11px] text-ink-3 mt-0.5">
+                {getDayParityLabel(todayKey())} · <span className="font-tnum" dir="ltr">{clockSt.timezone}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="md:col-span-7 flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={locating}
+              onClick={async () => {
+                setLocating(true);
+                const res = await detectLocationTimezone();
+                setLocating(false);
+                if (res.ok) {
+                  updateSettings({ timezone: "auto" });
+                  checkDayAndClock(true);
+                }
+                addToast(res.message, { type: res.ok ? "default" : "warn" });
+              }}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition disabled:opacity-60"
+            >
+              <LocateFixed className="w-3.5 h-3.5" />
+              <span>{locating ? "در حال تشخیص مکان..." : "تنظیم خودکار با موقعیت مکانی"}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={clockSt.syncing}
+              onClick={async () => {
+                const st = await syncNetworkTime();
+                checkDayAndClock(true);
+                addToast(formatOffsetBadge(st.offsetMs));
+              }}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition disabled:opacity-60"
+            >
+              <RefreshCw className={clsx("w-3.5 h-3.5", clockSt.syncing && "animate-spin")} />
+              <span>همگام‌سازی ساعت</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+          <div>
+            <label className="block text-xs font-bold text-ink-2 mb-1.5">منطقه زمانی فعال</label>
+            <select
+              value={cfg.timezone || "auto"}
+              onChange={(e) => {
+                updateSettings({ timezone: e.target.value });
+                addToast("منطقه زمانی و تاریخ به‌روزرسانی شد.");
+              }}
+              className="w-full h-10 rounded-xl bg-app border border-line px-3 text-xs text-ink-1 focus:outline-none focus:border-accent"
+            >
+              {COMMON_TIMEZONES.map((tz) => (
+                <option key={tz.value} value={tz.value}>
+                  {tz.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="text-xs text-ink-2 bg-app border border-line rounded-xl px-3.5 py-2.5 leading-5">
+            <span className="font-bold text-ink-1">وضعیت دقت ساعت: </span>
+            <span>{formatOffsetBadge(clockSt.offsetMs)}</span>
+          </div>
+        </div>
       </section>
 
       {/* 2. Profile & Automatic Planning Preferences */}

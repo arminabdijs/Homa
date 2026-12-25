@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { Calendar, Play, Trash2, X } from "lucide-react";
 import type { RecurrenceType, TaskPriority, TaskStatus } from "../../types/planner";
 import { PRIORITY_META, RECURRENCE_LABELS, STATUS_META } from "../../lib/constants";
-import { addDays, todayKey, toFaDigits } from "../../lib/jalali";
+import { addDays, normalizeDateKey, todayKey, toFaDigits } from "../../lib/jalali";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
 export const TaskInspectorDrawer: React.FC = () => {
@@ -123,7 +123,13 @@ export const TaskInspectorDrawer: React.FC = () => {
                 dir="ltr"
                 value={task.dueDate}
                 placeholder="1405/10/05"
-                onChange={(e) => updateTask(task.id, { dueDate: e.target.value.trim() })}
+                onChange={(e) => updateTask(task.id, { dueDate: e.target.value })}
+                onBlur={(e) => {
+                  const raw = e.target.value.trim();
+                  if (!raw) return updateTask(task.id, { dueDate: "" });
+                  const norm = normalizeDateKey(raw);
+                  if (norm) updateTask(task.id, { dueDate: norm });
+                }}
                 className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs font-tnum text-ink-1 focus:outline-none focus:border-accent"
               />
               <div className="flex gap-1.5 mt-1.5">

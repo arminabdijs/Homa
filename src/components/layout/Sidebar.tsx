@@ -46,7 +46,7 @@ export const Sidebar: React.FC = () => {
   const syncMessage = usePlannerStore((s) => s.syncMessage);
   const googleProfile = usePlannerStore((s) => s.googleProfile);
 
-  const today = todayKey();
+  const today = usePlannerStore((s) => s.currentTodayKey) || todayKey();
   const todayOpen = tasks.filter(
     (t) => t.status !== "done" && (t.dueDate === today || (t.dueDate && diffDays(t.dueDate, today) < 0))
   ).length;

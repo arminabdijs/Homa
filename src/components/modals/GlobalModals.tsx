@@ -17,7 +17,7 @@ import {
 import clsx from "clsx";
 import type { BlockType, HabitFrequency, ProjectStatus, RecurrenceType, RouteId, TaskPriority } from "../../types/planner";
 import { BLOCK_TYPES, COLOR_SWATCHES, PRIORITY_META, RECURRENCE_LABELS, ROUTE_META } from "../../lib/constants";
-import { formatFull, getTehranNowParts, minutesToTime, pad2, parseTimeToMinutes, todayKey, toFaDigits } from "../../lib/jalali";
+import { formatFull, getNowParts, minutesToTime, normalizeDateKey, pad2, parseTimeToMinutes, todayKey, toFaDigits } from "../../lib/jalali";
 import { pullAndReconcile, resolveSyncConflict, signInGoogle } from "../../lib/googleSync";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
@@ -62,16 +62,19 @@ export const GlobalModals: React.FC = () => {
   const deleteBlock = usePlannerStore((s) => s.deleteBlock);
 
   const habitModalOpen = usePlannerStore((s) => s.habitModalOpen);
-  const setHabitModalOpen = usePlannerStore((s) => s.setHabitModalOpen);
-  const addHabit = usePlannerStore((s) => s.addHabit);
+  const habitModalEditId = usePlannerStore((s) => s.habitModalEditId);
+  const closeHabitModal = usePlannerStore((s) => s.closeHabitModal);
+  const openHabitModal = usePlannerStore((s) => s.openHabitModal);
+  const upsertHabit = usePlannerStore((s) => s.upsertHabit);
 
   const projectModalEditId = usePlannerStore((s) => s.projectModalEditId);
   const closeProjectModal = usePlannerStore((s) => s.closeProjectModal);
   const upsertProject = usePlannerStore((s) => s.upsertProject);
 
   const goalModalOpen = usePlannerStore((s) => s.goalModalOpen);
-  const setGoalModalOpen = usePlannerStore((s) => s.setGoalModalOpen);
-  const addGoal = usePlannerStore((s) => s.addGoal);
+  const goalModalEditId = usePlannerStore((s) => s.goalModalEditId);
+  const closeGoalModal = usePlannerStore((s) => s.closeGoalModal);
+  const upsertGoal = usePlannerStore((s) => s.upsertGoal);
 
   const shutdownModalOpen = usePlannerStore((s) => s.shutdownModalOpen);
   const setShutdownModalOpen = usePlannerStore((s) => s.setShutdownModalOpen);
@@ -130,7 +133,7 @@ export const GlobalModals: React.FC = () => {
     if (blockModalDraft) {
       const day = state.days[blockModalDraft.dateKey];
       const existing = blockModalDraft.blockId ? day?.blocks.find((b) => b.id === blockModalDraft.blockId) : null;
-      const nowH = Math.min(22, Math.max(7, getTehranNowParts().h));
+      const nowH = Math.min(22, Math.max(7, getNowParts().h));
       const startVal = existing ? existing.start : blockModalDraft.start || `${pad2(nowH)}:00`;
       const est = blockModalDraft.estimateMin || 60;
       const endVal = existing
@@ -150,15 +153,20 @@ export const GlobalModals: React.FC = () => {
   const [hCat, setHCat] = useState("رشد فردی");
   const [hColor, setHColor] = useState("#38c980");
 
+  const editingHabit =
+    habitModalEditId && habitModalEditId !== "new"
+      ? state.habits.find((h) => h.id === habitModalEditId) || null
+      : null;
+
   useEffect(() => {
     if (habitModalOpen) {
-      setHTitle("");
-      setHFreq("daily");
-      setHTarget(1);
-      setHCat("رشد فردی");
-      setHColor("#38c980");
+      setHTitle(editingHabit?.title || "");
+      setHFreq(editingHabit?.frequency || "daily");
+      setHTarget(editingHabit?.targetPerDay || 1);
+      setHCat(editingHabit?.category || "رشد فردی");
+      setHColor(editingHabit?.color || "#16a34a");
     }
-  }, [habitModalOpen]);
+  }, [habitModalOpen, editingHabit]);
 
   // Project Modal Form
   const editingProject =
@@ -184,10 +192,25 @@ export const GlobalModals: React.FC = () => {
   }, [projectModalEditId, editingProject]);
 
   // Goal Modal Form
+  const editingGoal =
+    goalModalEditId && goalModalEditId !== "new"
+      ? state.goals.find((g) => g.id === goalModalEditId) || null
+      : null;
   const [gTitle, setGTitle] = useState("");
   const [gTarget, setGTarget] = useState(30);
+  const [gCurrent, setGCurrent] = useState(0);
   const [gUnit, setGUnit] = useState("ساعت");
   const [gQuarter, setGQuarter] = useState("فصل جاری");
+
+  useEffect(() => {
+    if (goalModalOpen) {
+      setGTitle(editingGoal?.title || "");
+      setGTarget(editingGoal?.target || 30);
+      setGCurrent(editingGoal?.current || 0);
+      setGUnit(editingGoal?.unit || "ساعت");
+      setGQuarter(editingGoal?.quarter || "فصل جاری");
+    }
+  }, [goalModalOpen, editingGoal]);
 
   // Shutdown Modal Form
   const selDate = state.selectedDate || todayKey();
@@ -216,7 +239,7 @@ export const GlobalModals: React.FC = () => {
       { label: "چیدمان خودکار کارهای امروز روی تقویم", hint: "A", icon: <CalendarPlus className="w-4 h-4 text-accent" />, run: () => autoScheduleDay(selDate) },
       { label: "افزودن وظیفه جدید", hint: "N", icon: <Plus className="w-4 h-4" />, run: () => openTaskModal() },
       { label: "ثبت بازه زمانی جدید در امروز", hint: "B", icon: <CalendarPlus className="w-4 h-4" />, run: () => openBlockModal({ dateKey: selDate }) },
-      { label: "تعریف عادت جدید", hint: "", icon: <Flame className="w-4 h-4" />, run: () => setHabitModalOpen(true) },
+      { label: "تعریف عادت جدید", hint: "", icon: <Flame className="w-4 h-4" />, run: () => openHabitModal("new") },
       { label: "تعریف پروژه جدید", hint: "", icon: <FolderPlus className="w-4 h-4" />, run: () => openProjectModal("new") },
       { label: "تغییر تم تاریک / روشن", hint: "", icon: <Contrast className="w-4 h-4" />, run: () => toggleTheme() },
       {
@@ -239,7 +262,7 @@ export const GlobalModals: React.FC = () => {
       })),
     ];
     return q ? list.filter((i) => i.label.toLowerCase().includes(q)) : list.slice(0, 12);
-  }, [cmdQuery, state.tasks, selDate, googleProfile, openTaskModal, openBlockModal, setHabitModalOpen, openProjectModal, toggleTheme, setRoute, setInspectorTaskId]);
+  }, [cmdQuery, state.tasks, selDate, googleProfile, openTaskModal, openBlockModal, openHabitModal, openProjectModal, toggleTheme, setRoute, setInspectorTaskId]);
 
   useEffect(() => {
     if (cmdOpen) {
@@ -261,7 +284,7 @@ export const GlobalModals: React.FC = () => {
                 title: tTitle.trim(),
                 priority: tPrio,
                 projectId: tProj || null,
-                dueDate: tDue.trim(),
+                dueDate: tDue.trim() ? (normalizeDateKey(tDue) || tDue.trim()) : "",
                 estimateMin: tEst,
                 recurrence: tRec,
                 tags: tTags.split(/[,،]/).map((x) => x.trim()).filter(Boolean),
@@ -471,13 +494,13 @@ export const GlobalModals: React.FC = () => {
 
       {/* Habit Modal */}
       {habitModalOpen && (
-        <ModalShell title="تعریف عادت جدید" icon={<Flame className="w-4 h-4" />} onClose={() => setHabitModalOpen(false)}>
+        <ModalShell title={editingHabit ? "ویرایش عادت" : "تعریف عادت جدید"} icon={<Flame className="w-4 h-4" />} onClose={closeHabitModal}>
           <form
             onSubmit={(e) => {
               e.preventDefault();
               if (!hTitle.trim()) return;
-              addHabit({ title: hTitle.trim(), frequency: hFreq, targetPerDay: hTarget, category: hCat, color: hColor });
-              setHabitModalOpen(false);
+              upsertHabit({ id: editingHabit?.id, title: hTitle.trim(), frequency: hFreq, targetPerDay: hTarget, category: hCat, color: hColor });
+              closeHabitModal();
             }}
             className="flex flex-col gap-3"
           >
@@ -538,8 +561,8 @@ export const GlobalModals: React.FC = () => {
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-3 border-t border-line">
-              <button type="button" onClick={() => setHabitModalOpen(false)} className="px-3.5 py-2 text-xs text-ink-2">انصراف</button>
-              <button type="submit" className="px-4 py-2 rounded-xl bg-accent text-accent-fg text-xs font-bold">ثبت عادت</button>
+              <button type="button" onClick={closeHabitModal} className="px-3.5 py-2 text-xs text-ink-2">انصراف</button>
+              <button type="submit" className="px-4 py-2 rounded-xl bg-accent text-accent-fg text-xs font-bold">{editingHabit ? "ذخیره تغییرات" : "ثبت عادت"}</button>
             </div>
           </form>
         </ModalShell>
@@ -561,7 +584,7 @@ export const GlobalModals: React.FC = () => {
                 title: pTitle.trim(),
                 area: pArea.trim() || "عمومی",
                 status: pStatus,
-                deadline: pDeadline.trim(),
+                deadline: pDeadline.trim() ? (normalizeDateKey(pDeadline) || pDeadline.trim()) : "",
                 color: pColor,
                 description: pDesc.trim(),
               });
@@ -644,14 +667,13 @@ export const GlobalModals: React.FC = () => {
 
       {/* Goal (OKR) Modal */}
       {goalModalOpen && (
-        <ModalShell title="تعریف هدف کلیدی (OKR)" icon={<Flag className="w-4 h-4" />} onClose={() => setGoalModalOpen(false)}>
+        <ModalShell title={editingGoal ? "ویرایش هدف کلیدی (OKR)" : "تعریف هدف کلیدی (OKR)"} icon={<Flag className="w-4 h-4" />} onClose={closeGoalModal}>
           <form
             onSubmit={(e) => {
               e.preventDefault();
               if (!gTitle.trim()) return;
-              addGoal({ title: gTitle.trim(), target: gTarget, unit: gUnit, quarter: gQuarter });
-              setGTitle("");
-              setGoalModalOpen(false);
+              upsertGoal({ id: editingGoal?.id, title: gTitle.trim(), target: gTarget, current: gCurrent, unit: gUnit, quarter: gQuarter });
+              closeGoalModal();
             }}
             className="flex flex-col gap-3"
           >
@@ -694,8 +716,8 @@ export const GlobalModals: React.FC = () => {
               />
             </div>
             <div className="flex justify-end gap-2 pt-3 border-t border-line">
-              <button type="button" onClick={() => setGoalModalOpen(false)} className="px-3.5 py-2 text-xs text-ink-2">انصراف</button>
-              <button type="submit" className="px-4 py-2 rounded-xl bg-accent text-accent-fg text-xs font-bold">ثبت هدف</button>
+              <button type="button" onClick={closeGoalModal} className="px-3.5 py-2 text-xs text-ink-2">انصراف</button>
+              <button type="submit" className="px-4 py-2 rounded-xl bg-accent text-accent-fg text-xs font-bold">{editingGoal ? "ذخیره تغییرات" : "ثبت هدف"}</button>
             </div>
           </form>
         </ModalShell>

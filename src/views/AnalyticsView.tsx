@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { BarChart3, CheckCircle2, Flame, PieChart, Timer, TrendingUp } from "lucide-react";
 import Chart from "chart.js/auto";
-import { addDays, getWeekdayIndex, parseKey, parseTimeToMinutes, todayKey, toFaDigits, WEEKDAYS_FA } from "../lib/jalali";
+import { addDays, blockDurationMinutes, getWeekdayIndex, parseKey, todayKey, toFaDigits, WEEKDAYS_FA } from "../lib/jalali";
 import { computeHabitStreak } from "../lib/storage";
 import { usePlannerStore } from "../store/usePlannerStore";
 
@@ -13,7 +13,7 @@ export const AnalyticsView: React.FC = () => {
   const focusRef = useRef<HTMLCanvasElement>(null);
   const allocRef = useRef<HTMLCanvasElement>(null);
 
-  const today = todayKey();
+  const today = usePlannerStore((s) => s.currentTodayKey) || todayKey();
 
   let sum30 = 0;
   let count30 = 0;
@@ -122,7 +122,7 @@ export const AnalyticsView: React.FC = () => {
       for (let i = 0; i < 7; i++) {
         const k = addDays(today, -i);
         (data.days[k]?.blocks || []).forEach((b) => {
-          const dur = Math.max(0, parseTimeToMinutes(b.end) - parseTimeToMinutes(b.start));
+          const dur = blockDurationMinutes(b.start, b.end);
           alloc[b.type in alloc ? b.type : "deep"] += dur;
         });
       }

@@ -26,7 +26,7 @@ export const TasksView: React.FC = () => {
   const setProjectId = usePlannerStore((s) => s.setTasksProjectFilter);
   const [dragTarget, setDragTarget] = useState<string | null>(null);
 
-  const today = todayKey();
+  const today = usePlannerStore((s) => s.currentTodayKey) || todayKey();
   const projectsMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
 
   const filtered = useMemo(() => {

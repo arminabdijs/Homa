@@ -12,7 +12,8 @@ export const ProjectsView: React.FC = () => {
   const deleteProject = usePlannerStore((s) => s.deleteProject);
   const addMilestone = usePlannerStore((s) => s.addMilestone);
   const toggleMilestone = usePlannerStore((s) => s.toggleMilestone);
-  const setGoalModalOpen = usePlannerStore((s) => s.setGoalModalOpen);
+  const deleteMilestone = usePlannerStore((s) => s.deleteMilestone);
+  const openGoalModal = usePlannerStore((s) => s.openGoalModal);
   const stepGoal = usePlannerStore((s) => s.stepGoal);
   const deleteGoal = usePlannerStore((s) => s.deleteGoal);
   const openProjectTasks = usePlannerStore((s) => s.openProjectTasks);
@@ -52,7 +53,7 @@ export const ProjectsView: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setGoalModalOpen(true)}
+            onClick={() => openGoalModal("new")}
             className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-surface-2 border border-line text-xs font-bold text-ink-1 hover:bg-elevated"
           >
             <Flag className="w-3.5 h-3.5 text-warn" />
@@ -86,13 +87,24 @@ export const ProjectsView: React.FC = () => {
                 <div key={g.id} className="rounded-xl bg-app border border-line p-3.5 flex flex-col gap-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-ink-1 truncate">{g.title}</span>
-                    <button
-                      type="button"
-                      onClick={() => deleteGoal(g.id)}
-                      className="text-ink-3 hover:text-danger"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        title="ویرایش هدف"
+                        onClick={() => openGoalModal(g.id)}
+                        className="text-ink-3 hover:text-ink-1"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="حذف هدف"
+                        onClick={() => deleteGoal(g.id)}
+                        className="text-ink-3 hover:text-danger"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-ink-2">
                     <span>{g.quarter}</span>
@@ -175,15 +187,25 @@ export const ProjectsView: React.FC = () => {
                 <div className="flex flex-col gap-1">
                   <div className="text-[11px] text-ink-3">نقاط عطف (Milestones)</div>
                   {p.milestones.map((m) => (
-                    <label key={m.id} className="flex items-center gap-2 text-xs py-0.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={m.done}
-                        onChange={() => toggleMilestone(p.id, m.id)}
-                        className="accent-emerald-500"
-                      />
-                      <span className={m.done ? "line-through text-ink-3" : "text-ink-1"}>{m.title}</span>
-                    </label>
+                    <div key={m.id} className="group flex items-center justify-between gap-2 py-0.5">
+                      <label className="flex items-center gap-2 text-xs cursor-pointer min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          checked={m.done}
+                          onChange={() => toggleMilestone(p.id, m.id)}
+                          className="accent-emerald-500 shrink-0"
+                        />
+                        <span className={clsx("truncate", m.done ? "line-through text-ink-3" : "text-ink-1")}>{m.title}</span>
+                      </label>
+                      <button
+                        type="button"
+                        title="حذف نقطه عطف"
+                        onClick={() => deleteMilestone(p.id, m.id)}
+                        className="text-ink-3 hover:text-danger lg:opacity-0 lg:group-hover:opacity-100 transition"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
                   ))}
                   <form
                     onSubmit={(e) => {

@@ -15,6 +15,7 @@ import { HabitsView } from "./views/HabitsView";
 import { NotesView } from "./views/NotesView";
 import { AnalyticsView } from "./views/AnalyticsView";
 import { SettingsView } from "./views/SettingsView";
+import { syncNetworkTime } from "./lib/clock";
 import { usePlannerStore } from "./store/usePlannerStore";
 
 export const App: React.FC = () => {
@@ -31,23 +32,53 @@ export const App: React.FC = () => {
   const setInspectorTaskId = usePlannerStore((s) => s.setInspectorTaskId);
   const closeTaskModal = usePlannerStore((s) => s.closeTaskModal);
   const closeBlockModal = usePlannerStore((s) => s.closeBlockModal);
-  const setHabitModalOpen = usePlannerStore((s) => s.setHabitModalOpen);
+  const closeHabitModal = usePlannerStore((s) => s.closeHabitModal);
   const closeProjectModal = usePlannerStore((s) => s.closeProjectModal);
-  const setGoalModalOpen = usePlannerStore((s) => s.setGoalModalOpen);
+  const closeGoalModal = usePlannerStore((s) => s.closeGoalModal);
   const setShutdownModalOpen = usePlannerStore((s) => s.setShutdownModalOpen);
+  const checkDayAndClock = usePlannerStore((s) => s.checkDayAndClock);
+  const tickTimer = usePlannerStore((s) => s.tickTimer);
   const undo = usePlannerStore((s) => s.undo);
 
   useEffect(() => {
     boot();
   }, [boot]);
 
+  // Automatic midnight rollover, network time re-sync, and tab-return catch-up
+  useEffect(() => {
+    const dayCheckId = window.setInterval(() => checkDayAndClock(false), 30000);
+    const netSyncId = window.setInterval(() => {
+      syncNetworkTime().then(() => checkDayAndClock(false));
+    }, 30 * 60 * 1000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        tickTimer();
+        checkDayAndClock(false);
+      }
+    };
+    const onOnline = () => {
+      syncNetworkTime().then(() => checkDayAndClock(false));
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.clearInterval(dayCheckId);
+      window.clearInterval(netSyncId);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [checkDayAndClock, tickTimer]);
+
+  // Global keyboard shortcuts using physical e.code so they work on BOTH Persian (fa) and English keyboards!
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = (target?.tagName || "").toLowerCase();
       const inField = tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable;
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if ((e.ctrlKey || e.metaKey) && (e.code === "KeyK" || e.key.toLowerCase() === "k")) {
         e.preventDefault();
         setCmdOpen(true);
         return;
@@ -58,28 +89,33 @@ export const App: React.FC = () => {
         setInspectorTaskId(null);
         closeTaskModal();
         closeBlockModal();
-        setHabitModalOpen(false);
+        closeHabitModal();
         closeProjectModal();
-        setGoalModalOpen(false);
+        closeGoalModal();
         setShutdownModalOpen(false);
         return;
       }
       if (inField) return;
-      const k = e.key.toLowerCase();
-      if (k === "n") {
+      if (e.ctrlKey || e.metaKey) {
+        if (e.code === "KeyZ" || e.key.toLowerCase() === "z") {
+          if (usePlannerStore.getState().undoStack.length > 0) {
+            e.preventDefault();
+            undo();
+          }
+        }
+        return;
+      }
+      if (e.altKey) return;
+
+      if (e.code === "KeyN") {
         e.preventDefault();
         openTaskModal();
-      } else if (k === "b") {
+      } else if (e.code === "KeyB") {
         e.preventDefault();
         openBlockModal({ dateKey: selectedDate });
-      } else if (k === "a") {
+      } else if (e.code === "KeyA") {
         e.preventDefault();
         autoScheduleDay(selectedDate);
-      } else if ((e.ctrlKey || e.metaKey) && k === "z") {
-        if (usePlannerStore.getState().undoStack.length > 0) {
-          e.preventDefault();
-          undo();
-        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -94,9 +130,9 @@ export const App: React.FC = () => {
     setInspectorTaskId,
     closeTaskModal,
     closeBlockModal,
-    setHabitModalOpen,
+    closeHabitModal,
     closeProjectModal,
-    setGoalModalOpen,
+    closeGoalModal,
     setShutdownModalOpen,
     undo,
   ]);

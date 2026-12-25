@@ -10,7 +10,7 @@ import type {
   TaskPriority,
   TimeBlock,
 } from "../types/planner";
-import { addDays, isEvenDay, isOddDay, minutesToTime, pad2, parseKey, parseTimeToMinutes, todayKey } from "./jalali";
+import { addDays, addMonths, blockDurationMinutes, isEvenDay, isOddDay, minutesToTime, pad2, parseKey, parseTimeToMinutes, todayKey } from "./jalali";
 import { safeJsonParse, stripDangerousKeys } from "./security";
 
 export const STORAGE_KEY = "sb_os_v2_state";
@@ -170,6 +170,7 @@ export function createDefaultState(): PlannerState {
       autoStartBreak: false,
       alarmSound: "synth-bell",
       showGregorian: true,
+      timezone: "auto",
     },
     projects: [
       {
@@ -266,6 +267,7 @@ export function createDefaultState(): PlannerState {
     ],
     focusSessions: [],
     history: {},
+    deletedIds: {},
   };
 }
 
@@ -293,10 +295,11 @@ export function computeAutoScheduledBlocks(
   const dayEnd = Math.max(dayStart + 60, Math.min(24, workEndHour) * 60);
 
   const busy = existingBlocks
-    .map((b) => ({
-      start: parseTimeToMinutes(b.start),
-      end: Math.max(parseTimeToMinutes(b.start) + 15, parseTimeToMinutes(b.end)),
-    }))
+    .map((b) => {
+      const s = parseTimeToMinutes(b.start);
+      const dur = Math.max(15, blockDurationMinutes(b.start, b.end));
+      return { start: s, end: Math.min(24 * 60, s + dur) };
+    })
     .sort((a, b) => a.start - b.start);
 
   const created: TimeBlock[] = [];
@@ -502,6 +505,7 @@ export function normalizeState(raw: any): PlannerState {
     notes: Array.isArray(raw.notes) ? raw.notes : [],
     focusSessions: Array.isArray(raw.focusSessions) ? raw.focusSessions : [],
     history: raw.history && typeof raw.history === "object" ? raw.history : {},
+    deletedIds: raw.deletedIds && typeof raw.deletedIds === "object" ? raw.deletedIds : {},
   };
   const today = todayKey();
   if (!s.selectedDate || !parseKey(s.selectedDate)) s.selectedDate = today;
@@ -509,7 +513,21 @@ export function normalizeState(raw: any): PlannerState {
   return s;
 }
 
-function mergeArrayById<T extends { id: string; updatedAt?: number }>(localArr: T[] = [], remoteArr: T[] = []): T[] {
+function mergeDeletedIds(a: Record<string, number> = {}, b: Record<string, number> = {}): Record<string, number> {
+  const cutoff = Date.now() - 30 * 86400000;
+  const out: Record<string, number> = {};
+  for (const [id, ts] of [...Object.entries(a), ...Object.entries(b)]) {
+    const n = Number(ts) || 0;
+    if (n > cutoff) out[id] = Math.max(out[id] || 0, n);
+  }
+  return out;
+}
+
+function mergeArrayById<T extends { id: string; updatedAt?: number }>(
+  localArr: T[] = [],
+  remoteArr: T[] = [],
+  deletedIds: Record<string, number> = {}
+): T[] {
   const map = new Map<string, T>();
   for (const item of remoteArr) if (item?.id) map.set(item.id, item);
   for (const item of localArr) {
@@ -517,10 +535,17 @@ function mergeArrayById<T extends { id: string; updatedAt?: number }>(localArr: 
     const ex = map.get(item.id);
     if (!ex || (item.updatedAt || 0) >= (ex.updatedAt || 0)) map.set(item.id, item);
   }
-  return Array.from(map.values());
+  return Array.from(map.values()).filter((item) => {
+    const delAt = deletedIds[item.id];
+    return !delAt || (item.updatedAt || 0) > delAt;
+  });
 }
 
-function mergeHabits(localArr: Habit[] = [], remoteArr: Habit[] = []): Habit[] {
+function mergeHabits(
+  localArr: Habit[] = [],
+  remoteArr: Habit[] = [],
+  deletedIds: Record<string, number> = {}
+): Habit[] {
   const map = new Map<string, Habit>();
   for (const h of remoteArr) if (h?.id) map.set(h.id, structuredClone(h));
   for (const h of localArr) {
@@ -540,12 +565,16 @@ function mergeHabits(localArr: Habit[] = [], remoteArr: Habit[] = []): Habit[] {
       });
     }
   }
-  return Array.from(map.values());
+  return Array.from(map.values()).filter((h) => {
+    const delAt = deletedIds[h.id];
+    return !delAt || (h.updatedAt || 0) > delAt;
+  });
 }
 
 export function mergeStates(local: PlannerState, remote: PlannerState): PlannerState {
   const L = normalizeState(local);
   const R = normalizeState(remote);
+  const deletedIds = mergeDeletedIds(L.deletedIds, R.deletedIds);
   const mergedDays: Record<string, DayData> = { ...R.days };
   for (const [dKey, dVal] of Object.entries(L.days)) {
     if (!mergedDays[dKey] || (dVal.updatedAt || 0) >= (mergedDays[dKey].updatedAt || 0)) {
@@ -562,15 +591,16 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
     deviceId: getDeviceId(),
     selectedDate: L.selectedDate,
     settings: (L.updatedAt || 0) >= (R.updatedAt || 0) ? L.settings : R.settings,
-    tasks: mergeArrayById(L.tasks, R.tasks),
-    projects: mergeArrayById(L.projects, R.projects),
-    goals: mergeArrayById(L.goals, R.goals),
-    habits: mergeHabits(L.habits, R.habits),
-    notes: mergeArrayById(L.notes, R.notes),
-    templates: mergeArrayById(L.templates, R.templates),
-    focusSessions: mergeArrayById(L.focusSessions, R.focusSessions),
+    tasks: mergeArrayById(L.tasks, R.tasks, deletedIds),
+    projects: mergeArrayById(L.projects, R.projects, deletedIds),
+    goals: mergeArrayById(L.goals, R.goals, deletedIds),
+    habits: mergeHabits(L.habits, R.habits, deletedIds),
+    notes: mergeArrayById(L.notes, R.notes, deletedIds),
+    templates: mergeArrayById(L.templates, R.templates, deletedIds),
+    focusSessions: mergeArrayById(L.focusSessions, R.focusSessions, deletedIds),
     days: mergedDays,
     history: mergedHistory,
+    deletedIds,
   });
 }
 
@@ -630,7 +660,7 @@ export function computeNextRecurrenceDate(currentDate: string, recurrence: Recur
   const base = currentDate || todayKey();
   if (recurrence === "daily") return addDays(base, 1);
   if (recurrence === "weekly") return addDays(base, 7);
-  if (recurrence === "monthly") return addDays(base, 30);
+  if (recurrence === "monthly") return addMonths(base, 1);
   if (recurrence === "even") {
     for (let i = 1; i <= 7; i++) {
       const cand = addDays(base, i);

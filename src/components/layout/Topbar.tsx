@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { Cloud, Menu, Moon, Plus, Search, Sun, Timer } from "lucide-react";
+import { Cloud, Globe, Menu, Moon, Plus, Search, Sun, Timer } from "lucide-react";
 import clsx from "clsx";
 import { ROUTE_META } from "../../lib/constants";
-import { getTehranNowParts, pad2 } from "../../lib/jalali";
+import { getClockState, subscribeClock } from "../../lib/clock";
+import { getNowParts, pad2 } from "../../lib/jalali";
 import { pullAndReconcile } from "../../lib/googleSync";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
@@ -28,17 +29,27 @@ export const Topbar: React.FC = () => {
   const googleProfile = usePlannerStore((s) => s.googleProfile);
   const timer = usePlannerStore((s) => s.timer);
 
+  const [clockInfo, setClockInfo] = useState(() => getClockState());
   const [clock, setClock] = useState(() => {
-    const p = getTehranNowParts();
+    const p = getNowParts();
     return `${pad2(p.h)}:${pad2(p.m)}`;
   });
 
   useEffect(() => {
-    const id = window.setInterval(() => {
-      const p = getTehranNowParts();
+    const refresh = () => {
+      const p = getNowParts();
       setClock(`${pad2(p.h)}:${pad2(p.m)}`);
-    }, 15000);
-    return () => window.clearInterval(id);
+    };
+    refresh();
+    const id = window.setInterval(refresh, 5000);
+    const unsub = subscribeClock((st) => {
+      setClockInfo(st);
+      refresh();
+    });
+    return () => {
+      window.clearInterval(id);
+      unsub();
+    };
   }, []);
 
   const meta = ROUTE_META[route];
@@ -54,6 +65,14 @@ export const Topbar: React.FC = () => {
       : syncStatus === "error"
       ? "bg-danger"
       : "bg-ink-3";
+
+  const clockTooltip = `${clockInfo.timezone} · ${
+    clockInfo.source === "gps"
+      ? "همگام با موقعیت مکانی و ساعت شبکه"
+      : clockInfo.source === "server" || clockInfo.source === "network"
+      ? "همگام با ساعت دقیق شبکه"
+      : "ساعت سیستم"
+  }`;
 
   return (
     <header className="h-[62px] px-4 lg:px-7 border-b border-line bg-app/85 backdrop-blur-md flex items-center justify-between gap-3 shrink-0 z-20">
@@ -118,13 +137,15 @@ export const Topbar: React.FC = () => {
           <Cloud className="w-3.5 h-3.5" />
         </button>
 
-        <div
-          title="ساعت تهران"
-          className="hidden lg:inline-flex items-center h-9 px-3 rounded-xl surface-card text-xs font-bold text-ink-2 font-clock"
-          dir="ltr"
+        <button
+          type="button"
+          onClick={() => setRoute("settings")}
+          title={clockTooltip}
+          className="hidden lg:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl surface-card text-xs font-bold text-ink-2 hover:border-line-strong hover:text-ink-1 transition"
         >
-          {clock}
-        </div>
+          <Globe className={clsx("w-3.5 h-3.5", clockInfo.source !== "device" ? "text-ok" : "text-ink-3")} />
+          <span className="font-clock" dir="ltr">{clock}</span>
+        </button>
 
         <button
           type="button"

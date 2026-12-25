@@ -174,6 +174,7 @@ export interface PlannerSettings {
   autoStartBreak: boolean;
   alarmSound: AlarmSoundType;
   showGregorian: boolean;
+  timezone: string;
 }
 
 export interface PlannerState {
@@ -191,6 +192,7 @@ export interface PlannerState {
   notes: Note[];
   focusSessions: FocusSession[];
   history: Record<string, number>;
+  deletedIds?: Record<string, number>;
 }
 
 export interface GoogleProfile {

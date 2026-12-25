@@ -450,7 +450,7 @@ export async function pullAndReconcile(isSignIn = false, userInitiated = false) 
     if (isSignIn) {
       const localLooksEmpty = local.tasks.length <= 1 && local.notes.length <= 1 && !meta.lastSyncedAt;
       if (localLooksEmpty && remoteTs > 0) {
-        callbacks.replaceState({ ...remote, settings: { ...remote.settings, onboarded: true } }, false);
+        callbacks.replaceState({ ...remote, selectedDate: todayKey(), settings: { ...remote.settings, onboarded: true } }, false);
         setSyncMeta({ lastSyncedAt: Date.now() });
         emitStatus("synced", "همگام‌سازی خودکار فعال");
         return;
@@ -471,7 +471,7 @@ export async function pullAndReconcile(isSignIn = false, userInitiated = false) 
     }
 
     if (remoteTs > localTs) {
-      callbacks.replaceState(remote, false);
+      callbacks.replaceState({ ...remote, selectedDate: callbacks.getState().selectedDate || todayKey() }, false);
       setSyncMeta({ lastSyncedAt: Date.now() });
       emitStatus("synced", "به‌روزرسانی خودکار انجام شد");
       if (userInitiated) callbacks.onToast("اطلاعات از گوگل درایو به‌روزرسانی شد.");
@@ -546,7 +546,7 @@ export async function resolveSyncConflict(strategy: "merge" | "remote" | "local"
     callbacks.replaceState(merged, false);
     await pushToGoogleNow(true);
   } else if (strategy === "remote") {
-    callbacks.replaceState(remote, false);
+    callbacks.replaceState({ ...remote, selectedDate: callbacks.getState().selectedDate || todayKey() }, false);
     setSyncMeta({ lastSyncedAt: Date.now() });
     emitStatus("synced", "نسخه ابری اعمال شد");
   } else {

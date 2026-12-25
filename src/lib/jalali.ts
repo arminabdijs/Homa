@@ -1,3 +1,5 @@
+import { getActiveTimezone, getSyncedDate, getSyncedNowMs } from "./clock";
+
 export const MONTH_NAMES = [
   "فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
   "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند",
@@ -91,25 +93,54 @@ export function monthLength(jy: number, jm: number): number {
 }
 
 export function pad2(n: number): string { return String(n).padStart(2, "0"); }
-export function formatKey(jy: number, jm: number, jd: number): string { return `${jy}/${pad2(jm)}/${pad2(jd)}`; }
+
+export function toEnDigits(value: string | number | null | undefined): string {
+  return String(value ?? "")
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+}
+
+export function toFaDigits(value: string | number | null | undefined): string {
+  return String(value ?? "").replace(/\d/g, (d) => FA_DIGITS[Number(d)]);
+}
+
+export function formatKey(jy: number, jm: number, jd: number): string {
+  return `${jy}/${pad2(jm)}/${pad2(jd)}`;
+}
 
 export function parseKey(key: string): { jy: number; jm: number; jd: number } | null {
   if (!key || typeof key !== "string") return null;
-  const m = key.trim().match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  const ascii = toEnDigits(key).trim();
+  const m = ascii.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
   if (!m) return null;
-  return { jy: parseInt(m[1], 10), jm: parseInt(m[2], 10), jd: parseInt(m[3], 10) };
+  const jy = parseInt(m[1], 10);
+  const jm = parseInt(m[2], 10);
+  const jd = parseInt(m[3], 10);
+  if (jy < 1200 || jy > 1600 || jm < 1 || jm > 12) return null;
+  const maxD = monthLength(jy, jm);
+  if (jd < 1 || jd > maxD) return null;
+  return { jy, jm, jd };
+}
+
+export function normalizeDateKey(raw: string): string {
+  const p = parseKey(raw);
+  return p ? formatKey(p.jy, p.jm, p.jd) : "";
 }
 
 export function keyToDate(key: string): Date {
   const p = parseKey(key);
-  if (!p) return new Date();
+  if (!p) return getSyncedDate();
   const g = toGregorian(p.jy, p.jm, p.jd);
   return new Date(Date.UTC(g.gy, g.gm - 1, g.gd, 12, 0, 0));
 }
 
-export function dateToKey(date: Date): string {
+export function dateToKey(date: Date, timeZone?: string): string {
+  const tz = timeZone || getActiveTimezone();
   const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Tehran", year: "numeric", month: "2-digit", day: "2-digit",
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
   }).formatToParts(date);
   const gy = parseInt(parts.find((p) => p.type === "year")?.value || "2026", 10);
   const gm = parseInt(parts.find((p) => p.type === "month")?.value || "1", 10);
@@ -118,8 +149,9 @@ export function dateToKey(date: Date): string {
   return formatKey(j.jy, j.jm, j.jd);
 }
 
-export function todayKey(offsetDays = 0): string {
-  return dateToKey(new Date(Date.now() + offsetDays * 86400000));
+export function todayKey(offsetDays = 0, timeZone?: string): string {
+  const baseKey = dateToKey(new Date(getSyncedNowMs()), timeZone);
+  return offsetDays === 0 ? baseKey : addDays(baseKey, offsetDays);
 }
 
 export function addDays(key: string, days: number): string {
@@ -129,6 +161,16 @@ export function addDays(key: string, days: number): string {
   return formatKey(j.jy, j.jm, j.jd);
 }
 
+export function addMonths(key: string, deltaMonths: number): string {
+  const p = parseKey(key);
+  if (!p) return todayKey();
+  const total = p.jy * 12 + (p.jm - 1) + deltaMonths;
+  const ny = Math.floor(total / 12);
+  const nm = (((total % 12) + 12) % 12) + 1;
+  const nd = Math.min(p.jd, monthLength(ny, nm));
+  return formatKey(ny, nm, nd);
+}
+
 export function diffDays(keyA: string, keyB: string): number {
   const a = parseKey(keyA);
   const b = parseKey(keyB);
@@ -136,12 +178,25 @@ export function diffDays(keyA: string, keyB: string): number {
   return j2d(a.jy, a.jm, a.jd) - j2d(b.jy, b.jm, b.jd);
 }
 
+/**
+ * Exact Persian weekday index computed directly from Julian Day Number:
+ * 0 = شنبه, 1 = یکشنبه, 2 = دوشنبه, 3 = سه‌شنبه, 4 = چهارشنبه, 5 = پنجشنبه, 6 = جمعه
+ * Completely immune to JS Date timezone/DST shifts.
+ */
 export function getWeekdayIndex(key: string): number {
-  return (keyToDate(key).getUTCDay() + 1) % 7;
+  const p = parseKey(key);
+  if (!p) {
+    const fallback = parseKey(todayKey());
+    if (!fallback) return 0;
+    return (((j2d(fallback.jy, fallback.jm, fallback.jd) + 2) % 7) + 7) % 7;
+  }
+  return (((j2d(p.jy, p.jm, p.jd) + 2) % 7) + 7) % 7;
 }
 
-export function toFaDigits(value: string | number | null | undefined): string {
-  return String(value ?? "").replace(/\d/g, (d) => FA_DIGITS[Number(d)]);
+export function getDayParityLabel(key: string): string {
+  const idx = getWeekdayIndex(key);
+  if (idx === 6) return "جمعه";
+  return idx === 0 || idx === 2 || idx === 4 ? "روز زوج" : "روز فرد";
 }
 
 export function formatFull(key: string): string {
@@ -158,7 +213,10 @@ export function formatShort(key: string): string {
 
 export function formatGregorian(key: string): string {
   return new Intl.DateTimeFormat("en-US", {
-    month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
   }).format(keyToDate(key));
 }
 
@@ -189,20 +247,37 @@ export function getMonthGrid(jy: number, jm: number) {
   return cells;
 }
 
-export function getTehranNowParts() {
+export function getNowParts(timeZone?: string) {
+  const tz = timeZone || getActiveTimezone();
   const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Tehran", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
-  }).formatToParts(new Date());
+    timeZone: tz,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(getSyncedDate());
   const h = parseInt(parts.find((p) => p.type === "hour")?.value || "0", 10) % 24;
   const m = parseInt(parts.find((p) => p.type === "minute")?.value || "0", 10);
   const s = parseInt(parts.find((p) => p.type === "second")?.value || "0", 10);
   return { h, m, s, totalMinutes: h * 60 + m };
 }
 
+/** Backwards-compatible alias that now uses the active location-aware timezone + network-synced time */
+export function getTehranNowParts() {
+  return getNowParts();
+}
+
 export function parseTimeToMinutes(hhmm: string): number {
   if (!hhmm || typeof hhmm !== "string") return 0;
-  const [h, m] = hhmm.split(":").map((x) => parseInt(x, 10) || 0);
+  const [h, m] = toEnDigits(hhmm).split(":").map((x) => parseInt(x, 10) || 0);
   return Math.max(0, Math.min(24 * 60, h * 60 + m));
+}
+
+export function blockDurationMinutes(start: string, end: string): number {
+  const s = parseTimeToMinutes(start);
+  let e = parseTimeToMinutes(end);
+  if (end === "00:00" && s > 0) e = 24 * 60;
+  return Math.max(0, e - s);
 }
 
 export function minutesToTime(mins: number): string {
