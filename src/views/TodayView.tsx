@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import {
   AlertCircle,
+  BookmarkPlus,
   Calendar,
   Check,
   CheckCircle2,
@@ -14,6 +15,7 @@ import {
   MoonStar,
   Play,
   Plus,
+  RotateCcw,
   Sparkles,
   Star,
   Target,
@@ -37,7 +39,7 @@ import {
   todayKey,
   toFaDigits,
 } from "../lib/jalali";
-import { computeDayScore, computeHabitStreak } from "../lib/storage";
+import { computeDayScore, computeHabitStreak, PERSONAL_TEMPLATE_ID } from "../lib/storage";
 import { usePlannerStore } from "../store/usePlannerStore";
 
 function getGreeting(): string {
@@ -63,6 +65,8 @@ export const TodayView: React.FC = () => {
   const openBlockModal = usePlannerStore((s) => s.openBlockModal);
   const autoScheduleDay = usePlannerStore((s) => s.autoScheduleDay);
   const applyTemplateToDay = usePlannerStore((s) => s.applyTemplateToDay);
+  const restorePersonalSchedule = usePlannerStore((s) => s.restorePersonalSchedule);
+  const saveAsPersonalTemplate = usePlannerStore((s) => s.saveAsPersonalTemplate);
   const moveOverdueTasksToDate = usePlannerStore((s) => s.moveOverdueTasksToDate);
   const rolloverUnfinishedTasks = usePlannerStore((s) => s.rolloverUnfinishedTasks);
   const setShutdownModalOpen = usePlannerStore((s) => s.setShutdownModalOpen);
@@ -546,22 +550,60 @@ export const TodayView: React.FC = () => {
                 برنامه‌ریزی شده: {toFaDigits((scheduledMins / 60).toFixed(1))} ساعت · بکشید تا بازه بسازید
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {(day.savedPersonalBlocks?.length || data.templates.some((t) => t.id === PERSONAL_TEMPLATE_ID)) &&
+                day.activeTemplateId &&
+                day.activeTemplateId !== PERSONAL_TEMPLATE_ID && (
+                  <button
+                    type="button"
+                    onClick={() => restorePersonalSchedule(dateKey)}
+                    title="بازگشت به برنامه شخصی خودتان"
+                    className="inline-flex items-center gap-1 h-8 px-2.5 rounded-xl bg-ok-soft border border-ok-border text-ok text-xs font-bold hover:brightness-110 transition"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>برنامه من</span>
+                  </button>
+                )}
+
               <select
-                defaultValue=""
+                value=""
                 onChange={(e) => {
-                  if (e.target.value) {
-                    applyTemplateToDay(dateKey, e.target.value);
-                    e.target.value = "";
-                  }
+                  if (e.target.value) applyTemplateToDay(dateKey, e.target.value);
                 }}
                 className="h-8 rounded-xl bg-app border border-line px-2.5 text-xs text-ink-2 focus:outline-none focus:border-accent"
               >
-                <option value="">قالب آماده...</option>
-                {data.templates.map((tpl) => (
-                  <option key={tpl.id} value={tpl.id}>{tpl.name}</option>
-                ))}
+                <option value="">تغییر قالب...</option>
+                {data.templates.some((t) => !t.isSystem) && (
+                  <optgroup label="قالب‌های شخصی شما">
+                    {data.templates
+                      .filter((t) => !t.isSystem)
+                      .map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {tpl.id === PERSONAL_TEMPLATE_ID ? `★ ${tpl.name}` : tpl.name}
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
+                <optgroup label="قالب‌های آماده سیستم">
+                  {data.templates
+                    .filter((t) => t.isSystem)
+                    .map((tpl) => (
+                      <option key={tpl.id} value={tpl.id}>
+                        {tpl.name}
+                      </option>
+                    ))}
+                </optgroup>
               </select>
+
+              <button
+                type="button"
+                title="ذخیره برنامه فعلی به‌عنوان «برنامه شخصی من»"
+                onClick={() => saveAsPersonalTemplate(dateKey)}
+                className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-2 hover:text-accent inline-flex items-center justify-center transition"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5" />
+              </button>
+
               <button
                 type="button"
                 onClick={() => openBlockModal({ dateKey })}

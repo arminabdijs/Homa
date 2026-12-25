@@ -15,6 +15,14 @@ import { safeJsonParse, stripDangerousKeys } from "./security";
 
 export const STORAGE_KEY = "sb_os_v2_state";
 export const LEGACY_STORAGE_KEY = "google_m3_second_brain_v7_24h";
+export const PERSONAL_TEMPLATE_ID = "tpl_personal_auto";
+
+export function blocksSignature(blocks: Array<{ start: string; end: string; title: string; type: string }>): string {
+  return blocks
+    .map((b) => `${b.start}|${b.end}|${b.title.trim()}|${b.type}`)
+    .sort()
+    .join("||");
+}
 const DB_NAME = "SecondBrainOS_DB";
 const DB_STORE = "kv";
 
@@ -82,6 +90,7 @@ export const DEFAULT_TEMPLATES: RoutineTemplate[] = [
   {
     id: "tpl_standard",
     name: "برنامه روزانه استاندارد",
+    isSystem: true,
     blocks: [
       { start: "07:00", end: "08:00", title: "مطالعه و شروع آرام روز", type: "learning" },
       { start: "08:30", end: "11:00", title: "بلوک اول کار عمیق", type: "deep" },
@@ -95,6 +104,7 @@ export const DEFAULT_TEMPLATES: RoutineTemplate[] = [
   {
     id: "tpl_deep_focus",
     name: "روز تمرکز حداکثری (Deep Work)",
+    isSystem: true,
     blocks: [
       { start: "07:30", end: "10:00", title: "سشن عمیق ۱ — اولویت اصلی", type: "deep" },
       { start: "10:30", end: "13:00", title: "سشن عمیق ۲ — تولید و توسعه", type: "deep" },
@@ -106,6 +116,7 @@ export const DEFAULT_TEMPLATES: RoutineTemplate[] = [
   {
     id: "tpl_light",
     name: "روز سبک و یادگیری",
+    isSystem: true,
     blocks: [
       { start: "08:30", end: "10:00", title: "مطالعه و یادداشت‌برداری", type: "learning" },
       { start: "10:30", end: "12:30", title: "کار روی پروژه شخصی", type: "deep" },
@@ -444,6 +455,18 @@ export function migrateLegacy(raw: any): PlannerState {
     },
   };
 
+  if (blocks.length > 0) {
+    base.templates = [
+      {
+        id: PERSONAL_TEMPLATE_ID,
+        name: "برنامه شخصی من",
+        isPersonal: true,
+        updatedAt: now,
+        blocks: blocks.map((b) => ({ start: b.start, end: b.end, title: b.title, type: b.type })),
+      },
+      ...base.templates.filter((t) => t.id !== PERSONAL_TEMPLATE_ID),
+    ];
+  }
   base.history = raw.history && typeof raw.history === "object" ? { ...raw.history } : {};
   base.selectedDate = todayKey();
   if (!base.days[base.selectedDate]) {
@@ -471,7 +494,11 @@ export function normalizeState(raw: any): PlannerState {
     goals: Array.isArray(raw.goals) ? raw.goals : [],
     habits: Array.isArray(raw.habits) ? raw.habits : [],
     days: raw.days && typeof raw.days === "object" ? raw.days : {},
-    templates: Array.isArray(raw.templates) && raw.templates.length ? raw.templates : def.templates,
+    templates: (Array.isArray(raw.templates) && raw.templates.length ? raw.templates : def.templates).map((t: RoutineTemplate) => ({
+      ...t,
+      isSystem: t.isSystem ?? ["tpl_standard", "tpl_deep_focus", "tpl_light"].includes(t.id),
+      isPersonal: t.isPersonal ?? t.id === PERSONAL_TEMPLATE_ID,
+    })),
     notes: Array.isArray(raw.notes) ? raw.notes : [],
     focusSessions: Array.isArray(raw.focusSessions) ? raw.focusSessions : [],
     history: raw.history && typeof raw.history === "object" ? raw.history : {},

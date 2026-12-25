@@ -19,7 +19,9 @@ import type {
 } from "../types/planner";
 import { addDays, diffDays, getTehranNowParts, pad2, todayKey, toFaDigits } from "../lib/jalali";
 import {
+  blocksSignature,
   computeAutoScheduledBlocks,
+  PERSONAL_TEMPLATE_ID,
   computeDayScore,
   computeHabitStreak,
   computeNextRecurrenceDate,
@@ -143,6 +145,8 @@ interface PlannerStore {
   deleteBlock: (dateKey: string, blockId: string) => void;
   autoScheduleDay: (dateKey: string) => void;
   applyTemplateToDay: (dateKey: string, templateId: string) => void;
+  restorePersonalSchedule: (dateKey: string) => void;
+  saveAsPersonalTemplate: (dateKey: string) => void;
   saveDayAsTemplate: (dateKey: string, name: string) => void;
   deleteTemplate: (templateId: string) => void;
 
@@ -541,6 +545,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             notes: "",
           });
         }
+        day.activeTemplateId = null;
         day.updatedAt = Date.now();
       }, { undoLabel: block.id ? "ویرایش بازه زمانی" : "ثبت بازه زمانی" });
     },
@@ -567,6 +572,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       commit((d) => {
         const day = ensureDay(d, dateKey);
         day.blocks = day.blocks.filter((b) => b.id !== blockId);
+        day.activeTemplateId = null;
         day.updatedAt = Date.now();
       }, { undoLabel: "حذف بازه زمانی" });
       get().addToast("بازه زمانی حذف شد.", { canUndo: true });
@@ -598,34 +604,135 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     applyTemplateToDay(dateKey, templateId) {
       const tpl = get().data.templates.find((t) => t.id === templateId);
       if (!tpl) return;
+      let autoSavedPersonal = false;
+
       commit((d) => {
         const day = ensureDay(d, dateKey);
-        day.blocks = tpl.blocks.map((b) => ({
-          id: uid("blk"),
-          start: b.start,
-          end: b.end,
-          title: b.title,
-          type: b.type,
-          taskId: null,
-          done: false,
-          notes: "",
-        }));
+        const curBlocks = day.blocks || [];
+
+        // If user is switching away from their own custom schedule to another template,
+        // automatically preserve their schedule in BOTH `day.savedPersonalBlocks` and `tpl_personal_auto`!
+        if (curBlocks.length > 0 && templateId !== PERSONAL_TEMPLATE_ID) {
+          const curSig = blocksSignature(curBlocks);
+          const matchesSystemTpl = d.templates.some(
+            (t) => t.isSystem && blocksSignature(t.blocks) === curSig
+          );
+          if (!matchesSystemTpl) {
+            day.savedPersonalBlocks = structuredClone(curBlocks);
+            const personalTpl = {
+              id: PERSONAL_TEMPLATE_ID,
+              name: "برنامه شخصی من",
+              isPersonal: true,
+              isSystem: false,
+              updatedAt: Date.now(),
+              blocks: curBlocks.map((b) => ({
+                start: b.start,
+                end: b.end,
+                title: b.title,
+                type: b.type,
+              })),
+            };
+            d.templates = [personalTpl, ...d.templates.filter((t) => t.id !== PERSONAL_TEMPLATE_ID)];
+            autoSavedPersonal = true;
+          }
+        }
+
+        // If user explicitly chose their personal template and this day has exact savedPersonalBlocks, restore with done/taskId intact!
+        if (templateId === PERSONAL_TEMPLATE_ID && day.savedPersonalBlocks && day.savedPersonalBlocks.length > 0) {
+          day.blocks = structuredClone(day.savedPersonalBlocks);
+          day.activeTemplateId = PERSONAL_TEMPLATE_ID;
+        } else {
+          day.blocks = tpl.blocks.map((b) => ({
+            id: uid("blk"),
+            start: b.start,
+            end: b.end,
+            title: b.title,
+            type: b.type,
+            taskId: null,
+            done: false,
+            notes: "",
+          }));
+          day.activeTemplateId = templateId;
+        }
         day.updatedAt = Date.now();
       }, { undoLabel: `اعمال قالب «${tpl.name}»` });
-      get().addToast(`قالب «${tpl.name}» اعمال شد.`, { canUndo: true });
+
+      get().addToast(
+        autoSavedPersonal
+          ? `قالب «${tpl.name}» اعمال شد. برنامه قبلی شما خودکار در «برنامه شخصی من» ذخیره شد.`
+          : `قالب «${tpl.name}» اعمال شد.`,
+        { canUndo: true }
+      );
+    },
+
+    restorePersonalSchedule(dateKey) {
+      const state = get().data;
+      const day = state.days[dateKey];
+      const personalTpl = state.templates.find((t) => t.id === PERSONAL_TEMPLATE_ID);
+      const hasDaySnapshot = Boolean(day?.savedPersonalBlocks && day.savedPersonalBlocks.length > 0);
+      if (!hasDaySnapshot && !personalTpl) {
+        get().addToast("هنوز برنامه شخصی ذخیره‌شده‌ای وجود ندارد.", { type: "warn" });
+        return;
+      }
+      commit((d) => {
+        const target = ensureDay(d, dateKey);
+        if (target.savedPersonalBlocks && target.savedPersonalBlocks.length > 0) {
+          target.blocks = structuredClone(target.savedPersonalBlocks);
+        } else if (personalTpl) {
+          target.blocks = personalTpl.blocks.map((b) => ({
+            id: uid("blk"),
+            start: b.start,
+            end: b.end,
+            title: b.title,
+            type: b.type,
+            taskId: null,
+            done: false,
+            notes: "",
+          }));
+        }
+        target.activeTemplateId = PERSONAL_TEMPLATE_ID;
+        target.updatedAt = Date.now();
+      }, { undoLabel: "بازگشت به برنامه شخصی" });
+      get().addToast("برنامه شخصی شما بازیابی شد.", { canUndo: true });
+    },
+
+    saveAsPersonalTemplate(dateKey) {
+      const blocks = get().data.days[dateKey]?.blocks || [];
+      if (!blocks.length) {
+        get().addToast("ابتدا حداقل یک بازه زمانی در این روز ثبت کنید.", { type: "warn" });
+        return;
+      }
+      commit((d) => {
+        const day = ensureDay(d, dateKey);
+        day.savedPersonalBlocks = structuredClone(blocks);
+        day.activeTemplateId = PERSONAL_TEMPLATE_ID;
+        const personalTpl = {
+          id: PERSONAL_TEMPLATE_ID,
+          name: "برنامه شخصی من",
+          isPersonal: true,
+          isSystem: false,
+          updatedAt: Date.now(),
+          blocks: blocks.map((b) => ({ start: b.start, end: b.end, title: b.title, type: b.type })),
+        };
+        d.templates = [personalTpl, ...d.templates.filter((t) => t.id !== PERSONAL_TEMPLATE_ID)];
+      });
+      get().addToast("برنامه فعلی به عنوان «برنامه شخصی من» ذخیره شد.");
     },
 
     saveDayAsTemplate(dateKey, name) {
       const blocks = get().data.days[dateKey]?.blocks || [];
       if (!blocks.length || !name.trim()) return;
       commit((d) => {
-        d.templates.push({
+        d.templates.unshift({
           id: uid("tpl"),
           name: name.trim(),
+          isPersonal: false,
+          isSystem: false,
+          updatedAt: Date.now(),
           blocks: blocks.map((b) => ({ start: b.start, end: b.end, title: b.title, type: b.type })),
         });
       });
-      get().addToast(`قالب «${name.trim()}» ذخیره شد.`);
+      get().addToast(`قالب «${name.trim()}» در لیست قالب‌های شما ذخیره شد.`);
     },
 
     deleteTemplate(templateId) {

@@ -117,6 +117,8 @@ export interface DayData {
   journal: DayJournal;
   score: number;
   updatedAt: number;
+  activeTemplateId?: string | null;
+  savedPersonalBlocks?: TimeBlock[];
 }
 
 export interface RoutineTemplateBlock {
@@ -130,6 +132,9 @@ export interface RoutineTemplate {
   id: string;
   name: string;
   blocks: RoutineTemplateBlock[];
+  isPersonal?: boolean;
+  isSystem?: boolean;
+  updatedAt?: number;
 }
 
 export interface Note {

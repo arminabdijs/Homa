@@ -54,6 +54,7 @@ export const SettingsView: React.FC = () => {
   const setTheme = usePlannerStore((s) => s.setTheme);
   const updateSettings = usePlannerStore((s) => s.updateSettings);
   const deleteTemplate = usePlannerStore((s) => s.deleteTemplate);
+  const applyTemplateToDay = usePlannerStore((s) => s.applyTemplateToDay);
   const importJsonBackup = usePlannerStore((s) => s.importJsonBackup);
   const connectGoogleAccount = usePlannerStore((s) => s.connectGoogleAccount);
   const setRoute = usePlannerStore((s) => s.setRoute);
@@ -174,9 +175,15 @@ export const SettingsView: React.FC = () => {
                 : "bg-surface-2 text-ink-2"
             )}
           >
-            {syncMessage}
+            {syncStatus === "error" ? "خطا در همگام‌سازی" : syncMessage}
           </span>
         </div>
+
+        {syncStatus === "error" && syncMessage && (
+          <div className="mb-4 px-4 py-3 rounded-2xl bg-danger-soft border border-danger-border text-xs text-danger leading-6">
+            {syncMessage}
+          </div>
+        )}
 
         {googleProfile ? (
           <div className="flex flex-col gap-4">
@@ -466,23 +473,49 @@ export const SettingsView: React.FC = () => {
             <LayoutTemplate className="w-4 h-4 text-info" />
             <span>قالب‌های برنامه روزانه</span>
           </h3>
-          <div className="flex flex-col gap-2 max-h-48 overflow-y-auto">
+          <div className="flex flex-col gap-2 max-h-56 overflow-y-auto">
             {data.templates.map((tpl) => (
               <div
                 key={tpl.id}
-                className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-app border border-line"
+                className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-app border border-line"
               >
-                <div>
-                  <div className="text-xs font-bold text-ink-1">{tpl.name}</div>
-                  <div className="text-[11px] text-ink-3 font-tnum">{toFaDigits(tpl.blocks.length)} بازه زمانی</div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-bold text-ink-1 truncate">{tpl.name}</span>
+                    <span
+                      className={clsx(
+                        "px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0",
+                        tpl.isPersonal
+                          ? "bg-ok-soft text-ok"
+                          : tpl.isSystem
+                          ? "bg-surface-2 text-ink-3"
+                          : "bg-accent-soft text-accent"
+                      )}
+                    >
+                      {tpl.isPersonal ? "شخصی" : tpl.isSystem ? "آماده" : "سفارشی"}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-ink-3 font-tnum mt-0.5">{toFaDigits(tpl.blocks.length)} بازه زمانی</div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => deleteTemplate(tpl.id)}
-                  className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-danger hover:bg-danger-soft"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      applyTemplateToDay(data.selectedDate || todayKey(), tpl.id);
+                      setRoute("today");
+                    }}
+                    className="h-7 px-2.5 rounded-lg bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1"
+                  >
+                    اعمال
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteTemplate(tpl.id)}
+                    className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-danger hover:bg-danger-soft"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
