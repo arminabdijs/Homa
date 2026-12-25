@@ -55,7 +55,7 @@ export const ProjectsView: React.FC = () => {
             onClick={() => setGoalModalOpen(true)}
             className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-surface-2 border border-line text-xs font-bold text-ink-1 hover:bg-elevated"
           >
-            <Flag className="w-3.5 h-3.5 text-amber-400" />
+            <Flag className="w-3.5 h-3.5 text-warn" />
             <span>هدف کلیدی جدید (OKR)</span>
           </button>
           <button
@@ -73,7 +73,7 @@ export const ProjectsView: React.FC = () => {
       <div className="rounded-2xl surface-card p-4">
         <div className="mb-3">
           <h2 className="flex items-center gap-2 text-sm font-bold text-ink-1">
-            <Flag className="w-4 h-4 text-amber-400" />
+            <Flag className="w-4 h-4 text-warn" />
             <span>اهداف کلیدی و قابل اندازه‌گیری (OKR)</span>
           </h2>
           <p className="text-[11.5px] text-ink-3 mt-0.5">پیگیری پیشرفت عددی اهداف فصلی و ماهانه</p>
@@ -89,7 +89,7 @@ export const ProjectsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => deleteGoal(g.id)}
-                      className="text-ink-3 hover:text-rose-400"
+                      className="text-ink-3 hover:text-danger"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -223,7 +223,7 @@ export const ProjectsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => deleteProject(p.id)}
-                      className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-rose-400 hover:bg-rose-500/15"
+                      className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-danger hover:bg-danger-soft"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

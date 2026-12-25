@@ -128,7 +128,7 @@ export const FocusView: React.FC = () => {
               cy="132"
               r={r}
               fill="none"
-              stroke={isBreak ? "#38c980" : "var(--accent)"}
+              stroke={isBreak ? "var(--ok)" : "var(--accent)"}
               strokeWidth="7"
               strokeLinecap="round"
               strokeDasharray={circ}
@@ -173,7 +173,7 @@ export const FocusView: React.FC = () => {
               onClick={finishStopwatch}
               className="inline-flex items-center gap-1.5 h-11 px-4 rounded-xl bg-surface-2 border border-line text-sm font-bold text-ink-1 hover:bg-elevated"
             >
-              <Check className="w-4 h-4 text-emerald-400" />
+              <Check className="w-4 h-4 text-ok" />
               <span>ثبت زمان</span>
             </button>
           ) : (
@@ -195,7 +195,7 @@ export const FocusView: React.FC = () => {
           <div className="rounded-2xl surface-card p-4">
             <div className="mb-3">
               <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
-                <Headphones className="w-4 h-4 text-sky-400" />
+                <Headphones className="w-4 h-4 text-info" />
                 <span>میکسر صدای محیطی (آفلاین)</span>
               </h3>
               <p className="text-[11px] text-ink-3 mt-0.5">تولید زنده با Web Audio API بدون نیاز به اینترنت</p>
@@ -210,7 +210,7 @@ export const FocusView: React.FC = () => {
                     key={s.id}
                     className={clsx(
                       "flex items-center gap-3 p-2.5 rounded-xl border transition",
-                      active ? "bg-accent-soft border-accent/35" : "bg-app border-line"
+                      active ? "bg-accent-soft border-accent-border" : "bg-app border-line"
                     )}
                   >
                     <button
@@ -218,7 +218,7 @@ export const FocusView: React.FC = () => {
                       onClick={() => { toggleAmbience(s.id, 0.4); forceSoundTick((x) => x + 1); }}
                       className={clsx(
                         "w-9 h-9 rounded-xl border inline-flex items-center justify-center shrink-0 transition",
-                        active ? "bg-accent hover:bg-accent-hover text-accent-fg shadow-sm shadow-accent/20 border-accent" : "bg-surface border-line text-ink-2 hover:text-ink-1"
+                        active ? "bg-accent hover:bg-accent-hover text-accent-fg shadow-sm shadow-none border-accent" : "bg-surface border-line text-ink-2 hover:text-ink-1"
                       )}
                     >
                       <Icon className="w-4 h-4" />
@@ -243,7 +243,7 @@ export const FocusView: React.FC = () => {
           <div className="rounded-2xl surface-card p-4">
             <div className="flex items-center justify-between mb-3">
               <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
-                <History className="w-4 h-4 text-violet-400" />
+                <History className="w-4 h-4 text-purple" />
                 <span>جلسات تمرکز امروز</span>
               </h3>
               <span className="px-2.5 py-0.5 rounded-full bg-accent-soft text-accent text-xs font-bold font-tnum">
@@ -261,7 +261,7 @@ export const FocusView: React.FC = () => {
                       <div className="text-xs text-ink-1 truncate">{s.taskTitle}</div>
                       <div className="text-[11px] text-ink-3 font-tnum">ساعت {s.startTime}</div>
                     </div>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[11px] font-bold font-tnum shrink-0">
+                    <span className="px-2 py-0.5 rounded-full bg-ok-soft text-ok text-[11px] font-bold font-tnum shrink-0">
                       {toFaDigits(s.durationMin)} دقیقه
                     </span>
                   </div>

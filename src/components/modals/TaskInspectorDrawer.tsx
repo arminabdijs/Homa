@@ -34,11 +34,11 @@ export const TaskInspectorDrawer: React.FC = () => {
     <>
       <div
         onClick={() => setInspectorTaskId(null)}
-        className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs"
+        className="fixed inset-0 z-[60] modal-overlay animate-fade"
       />
       <aside
         aria-label="جزئیات وظیفه"
-        className="fixed inset-y-0 left-0 z-50 w-[440px] max-w-[94vw] elevated-card border-r border-line flex flex-col animate-drawer"
+        className="fixed inset-y-0 left-0 z-[65] w-[440px] max-w-[94vw] elevated-card border-r border-line flex flex-col animate-drawer"
       >
         <div className="px-5 py-4 border-b border-line flex items-center justify-between gap-2">
           <h2 className="text-sm font-bold text-ink-1">جزئیات وظیفه</h2>
@@ -172,7 +172,7 @@ export const TaskInspectorDrawer: React.FC = () => {
             </div>
             {subTotal > 0 && (
               <div className="h-1.5 rounded-full bg-surface-2 overflow-hidden mb-2">
-                <div className="h-full bg-emerald-500 transition-all" style={{ width: `${subPct}%` }} />
+                <div className="h-full bg-ok transition-all" style={{ width: `${subPct}%` }} />
               </div>
             )}
             <div className="flex flex-col gap-1.5 mb-2">
@@ -193,7 +193,7 @@ export const TaskInspectorDrawer: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => deleteSubtask(task.id, st.id)}
-                    className="text-ink-3 hover:text-rose-400"
+                    className="text-ink-3 hover:text-danger"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -286,7 +286,7 @@ export const TaskInspectorDrawer: React.FC = () => {
           <button
             type="button"
             onClick={() => deleteTask(task.id)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-400 hover:bg-rose-500 hover:text-white text-xs font-bold transition"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-danger-soft text-danger hover:bg-danger hover:text-white text-xs font-bold transition"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>حذف</span>

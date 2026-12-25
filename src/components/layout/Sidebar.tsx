@@ -54,13 +54,13 @@ export const Sidebar: React.FC = () => {
 
   const syncDotCls =
     syncStatus === "synced"
-      ? "bg-emerald-500"
+      ? "bg-ok"
       : syncStatus === "syncing"
       ? "bg-accent animate-pulse"
       : syncStatus === "offline" || syncStatus === "conflict"
-      ? "bg-amber-500"
+      ? "bg-warn"
       : syncStatus === "error"
-      ? "bg-rose-500"
+      ? "bg-danger"
       : "bg-ink-3";
 
   const renderNavItem = (item: { id: RouteId; label: string; icon: React.FC<{ className?: string }> }, badge?: number) => {
@@ -125,7 +125,7 @@ export const Sidebar: React.FC = () => {
           )}
         >
           <div className={clsx("flex items-center gap-2.5 min-w-0", collapsed && "lg:hidden")}>
-            <div className="w-9 h-9 rounded-xl bg-accent text-accent-fg flex items-center justify-center shadow-md shadow-accent/25 shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-accent text-accent-fg flex items-center justify-center shadow-md shadow-none shrink-0">
               <Brain className="w-5 h-5" />
             </div>
             <div className="min-w-0">

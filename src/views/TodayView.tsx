@@ -137,7 +137,7 @@ export const TodayView: React.FC = () => {
               value={score}
               size={62}
               stroke={5.5}
-              color={score >= 75 ? "#22c55e" : "var(--accent)"}
+              color={score >= 75 ? "var(--ok)" : "var(--accent)"}
               label={
                 <span className="text-sm font-bold font-tnum text-ink-1">{toFaDigits(score)}%</span>
               }
@@ -168,7 +168,7 @@ export const TodayView: React.FC = () => {
             <button
               type="button"
               onClick={() => autoScheduleDay(dateKey)}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold shadow-sm shadow-accent/25 transition"
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold shadow-sm shadow-none transition"
             >
               <Wand2 className="w-3.5 h-3.5" />
               <span>چیدمان خودکار روز</span>
@@ -188,7 +188,7 @@ export const TodayView: React.FC = () => {
               onClick={() => setShutdownModalOpen(true)}
               className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
             >
-              <MoonStar className="w-3.5 h-3.5 text-violet-400" />
+              <MoonStar className="w-3.5 h-3.5 text-purple" />
               <span>جمع‌بندی شبانه</span>
             </button>
           </div>
@@ -218,9 +218,9 @@ export const TodayView: React.FC = () => {
                   className={clsx(
                     "relative py-2 px-1 rounded-xl border flex flex-col items-center justify-center gap-0.5 transition",
                     selected
-                      ? "bg-accent border-accent text-accent-fg shadow-md shadow-accent/20"
+                      ? "bg-accent border-accent text-accent-fg shadow-md shadow-none"
                       : isTod
-                      ? "bg-accent-soft border-accent/40 text-accent"
+                      ? "bg-accent-soft border-accent-border text-accent"
                       : "bg-app/70 border-line text-ink-2 hover:bg-surface-2 hover:text-ink-1"
                   )}
                 >
@@ -232,9 +232,9 @@ export const TodayView: React.FC = () => {
                     className={clsx(
                       "w-1.5 h-1.5 rounded-full mt-0.5",
                       dayScore >= 70
-                        ? selected ? "bg-white" : "bg-emerald-400"
+                        ? selected ? "bg-white" : "bg-ok"
                         : dayScore > 0
-                        ? selected ? "bg-white/60" : "bg-amber-400"
+                        ? selected ? "bg-white/60" : "bg-warn"
                         : "bg-transparent"
                     )}
                   />
@@ -266,8 +266,8 @@ export const TodayView: React.FC = () => {
 
       {/* Automatic Overdue Triage Banner (only when needed) */}
       {isToday && overdueTasks.length > 0 && (
-        <div className="rounded-2xl bg-amber-500/10 border border-amber-500/25 px-4 py-3 flex items-center justify-between flex-wrap gap-3">
-          <div className="flex items-center gap-2.5 text-xs text-amber-300">
+        <div className="rounded-2xl bg-warn-soft border border-warn-border px-4 py-3 flex items-center justify-between flex-wrap gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-warn">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>
               <strong>{toFaDigits(overdueTasks.length)} وظیفه</strong> از روزهای گذشته هنوز تکمیل نشده‌اند.
@@ -276,7 +276,7 @@ export const TodayView: React.FC = () => {
           <button
             type="button"
             onClick={() => moveOverdueTasksToDate(today)}
-            className="h-8 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-xs font-bold transition"
+            className="h-8 px-3 rounded-xl bg-surface border border-warn-border text-warn hover:bg-surface-2 text-xs font-bold transition"
           >
             انتقال همه به امروز
           </button>
@@ -290,7 +290,7 @@ export const TodayView: React.FC = () => {
           {/* Primary Daily Intention */}
           <div className="rounded-2xl surface-card p-5">
             <label htmlFor="dailyFocusField" className="flex items-center gap-2 text-xs font-bold text-ink-2 mb-2.5">
-              <Target className="w-4 h-4 text-amber-400" />
+              <Target className="w-4 h-4 text-warn" />
               <span>هدف محوری امروز</span>
             </label>
             <input
@@ -377,7 +377,7 @@ export const TodayView: React.FC = () => {
                         onClick={(e) => { e.stopPropagation(); toggleTaskDone(t.id); }}
                         className={clsx(
                           "mt-0.5 w-5 h-5 rounded-lg border-2 inline-flex items-center justify-center shrink-0 transition",
-                          t.status === "done" ? "bg-emerald-500 border-emerald-500 text-white" : pMeta.checkBorder
+                          t.status === "done" ? "bg-ok border-ok text-white" : pMeta.checkBorder
                         )}
                       >
                         {t.status === "done" && <Check className="w-3.5 h-3.5" />}
@@ -389,7 +389,7 @@ export const TodayView: React.FC = () => {
                         </div>
                         <div className="flex flex-wrap items-center gap-2 mt-2 text-[11.5px] text-ink-3">
                           {t.isMIT && (
-                            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 font-bold">
+                            <span className="px-2 py-0.5 rounded-full bg-warn-soft text-warn font-bold">
                               اولویت کلیدی
                             </span>
                           )}
@@ -410,7 +410,7 @@ export const TodayView: React.FC = () => {
                             <span className="font-tnum">{toFaDigits(subDone)}/{toFaDigits(subTotal)} زیرکار</span>
                           )}
                           {isOverdue && (
-                            <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-400 font-bold">
+                            <span className="px-2 py-0.5 rounded-full bg-danger-soft text-danger font-bold">
                               عقب‌افتاده ({formatShort(t.dueDate)})
                             </span>
                           )}
@@ -432,7 +432,7 @@ export const TodayView: React.FC = () => {
                           onClick={() => toggleTaskMIT(t.id, dateKey)}
                           className="w-8 h-8 rounded-xl inline-flex items-center justify-center text-ink-2 hover:bg-surface-2"
                         >
-                          <Star className={clsx("w-4 h-4", t.isMIT && "fill-amber-400 text-amber-400")} />
+                          <Star className={clsx("w-4 h-4", t.isMIT && "fill-warn text-warn")} />
                         </button>
                         <button
                           type="button"
@@ -475,7 +475,7 @@ export const TodayView: React.FC = () => {
           <div className="rounded-2xl surface-card p-5">
             <div className="flex items-center justify-between mb-3.5">
               <div className="flex items-center gap-2">
-                <Flame className="w-4 h-4 text-emerald-500" />
+                <Flame className="w-4 h-4 text-ok" />
                 <h3 className="text-[15px] font-bold text-ink-1">عادات امروز</h3>
                 <span className="text-xs font-tnum text-ink-3">
                   ({toFaDigits(habitsDone)} از {toFaDigits(applicableHabits.length)})
@@ -503,12 +503,12 @@ export const TodayView: React.FC = () => {
                       onClick={() => incrementHabit(h.id, dateKey)}
                       className={clsx(
                         "flex items-center justify-between gap-2 px-3.5 py-3 rounded-xl bg-app/80 border text-right transition",
-                        done ? "border-emerald-500/40 bg-emerald-500/5" : "border-line hover:border-line-strong"
+                        done ? "border-ok-border bg-ok-soft" : "border-line hover:border-line-strong"
                       )}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         {done ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <CheckCircle2 className="w-4 h-4 text-ok shrink-0" />
                         ) : (
                           <Circle className="w-4 h-4 text-ink-3 shrink-0" />
                         )}
@@ -519,7 +519,7 @@ export const TodayView: React.FC = () => {
                       <span
                         className={clsx(
                           "px-2 py-0.5 rounded-full text-[11px] font-bold font-tnum shrink-0",
-                          streak > 0 ? "bg-emerald-500/15 text-emerald-400" : "bg-surface-2 text-ink-3"
+                          streak > 0 ? "bg-ok-soft text-ok" : "bg-surface-2 text-ink-3"
                         )}
                       >
                         {toFaDigits(streak)} روز
@@ -539,7 +539,7 @@ export const TodayView: React.FC = () => {
           <div className="flex items-center justify-between flex-wrap gap-2 mb-3.5">
             <div>
               <h3 className="flex items-center gap-2 text-[15px] font-bold text-ink-1">
-                <Clock className="w-4 h-4 text-sky-400" />
+                <Clock className="w-4 h-4 text-info" />
                 <span>تایم‌باکسینگ ۲۴ ساعته</span>
               </h3>
               <p className="text-xs text-ink-3 mt-0.5 font-tnum">
@@ -574,7 +574,7 @@ export const TodayView: React.FC = () => {
           </div>
 
           {day.blocks.length === 0 && (
-            <div className="mb-3 p-3 rounded-xl bg-accent-soft/70 border border-accent/25 flex items-center justify-between gap-2 text-xs">
+            <div className="mb-3 p-3 rounded-xl bg-accent-soft border border-accent-border flex items-center justify-between gap-2 text-xs">
               <span className="text-ink-1">تقویم امروز خالی است.</span>
               <button
                 type="button"

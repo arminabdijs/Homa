@@ -79,7 +79,7 @@ export const TasksView: React.FC = () => {
           onClick={(e) => { e.stopPropagation(); toggleTaskDone(t.id); }}
           className={clsx(
             "mt-0.5 w-5 h-5 rounded-md border-2 inline-flex items-center justify-center shrink-0 transition",
-            t.status === "done" ? "bg-emerald-500 border-emerald-500 text-white" : pMeta.checkBorder
+            t.status === "done" ? "bg-ok border-ok text-white" : pMeta.checkBorder
           )}
         >
           {t.status === "done" && <Check className="w-3.5 h-3.5" />}
@@ -137,7 +137,7 @@ export const TasksView: React.FC = () => {
             type="button"
             title="حذف"
             onClick={() => deleteTask(t.id)}
-            className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-ink-2 hover:bg-surface-2 hover:text-rose-400"
+            className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-ink-2 hover:bg-surface-2 hover:text-danger"
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
@@ -265,7 +265,7 @@ export const TasksView: React.FC = () => {
                 }}
                 className={clsx(
                   "rounded-2xl bg-surface border p-3.5 min-h-[460px] flex flex-col gap-2.5 transition",
-                  dragTarget === `col-${st}` ? "border-accent bg-accent-soft/40" : "border-line"
+                  dragTarget === `col-${st}` ? "border-accent bg-accent-soft" : "border-line"
                 )}
               >
                 <div className="flex items-center justify-between pb-2 border-b border-line">
@@ -298,9 +298,9 @@ export const TasksView: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {(
             [
-              [1, "فوری و مهم — همین الان انجام بده", "bg-rose-500/15 text-rose-400"],
-              [2, "مهم و غیرفوری — زمان‌بندی کن", "bg-amber-500/15 text-amber-400"],
-              [3, "فوری و کمتر مهم — ساده یا واگذار کن", "bg-blue-500/15 text-blue-400"],
+              [1, "فوری و مهم — همین الان انجام بده", "bg-danger-soft text-danger"],
+              [2, "مهم و غیرفوری — زمان‌بندی کن", "bg-warn-soft text-warn"],
+              [3, "فوری و کمتر مهم — ساده یا واگذار کن", "bg-accent-soft text-accent"],
               [4, "جزئی — در وقت آزاد یا حذف", "bg-surface-2 text-ink-2"],
             ] as Array<[TaskPriority, string, string]>
           ).map(([prio, title, badgeCls]) => {

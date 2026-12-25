@@ -32,10 +32,10 @@ export const HabitsView: React.FC = () => {
 
   const lvlCls = [
     "bg-surface-2",
-    "bg-emerald-500/25",
-    "bg-emerald-500/50",
-    "bg-emerald-500/75",
-    "bg-emerald-500",
+    "bg-ok/25",
+    "bg-ok/50",
+    "bg-ok/75",
+    "bg-ok",
   ];
 
   return (
@@ -60,7 +60,7 @@ export const HabitsView: React.FC = () => {
         <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
           <div>
             <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
-              <Grid className="w-4 h-4 text-emerald-500" />
+              <Grid className="w-4 h-4 text-ok" />
               <span>نقشه استمرار ۱۶ هفته اخیر</span>
             </h3>
             <p className="text-[11px] text-ink-3 mt-0.5">هر مربع نشان‌دهنده نسبت عادات تکمیل‌شده در یک روز است</p>
@@ -79,7 +79,7 @@ export const HabitsView: React.FC = () => {
               <div
                 key={cell.key}
                 title={`${formatShort(cell.key)} — ${toFaDigits(cell.done)} از ${toFaDigits(habits.length)} عادت`}
-                className={clsx("w-3.5 h-3.5 rounded-[3px] border border-white/5", lvlCls[cell.lvl])}
+                className={clsx("w-3.5 h-3.5 rounded-[3px] border border-line", lvlCls[cell.lvl])}
               />
             ))}
           </div>
@@ -122,7 +122,7 @@ export const HabitsView: React.FC = () => {
                       className={clsx(
                         "inline-flex items-center gap-1 h-8 px-3 rounded-xl border text-xs font-bold transition",
                         doneToday
-                          ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-400"
+                          ? "bg-ok-soft border-ok-border text-ok"
                           : "bg-surface-2 border-line text-ink-1 hover:bg-elevated"
                       )}
                     >
@@ -134,7 +134,7 @@ export const HabitsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => deleteHabit(h.id)}
-                      className="w-8 h-8 rounded-xl inline-flex items-center justify-center text-rose-400 hover:bg-rose-500/15"
+                      className="w-8 h-8 rounded-xl inline-flex items-center justify-center text-danger hover:bg-danger-soft"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -154,7 +154,7 @@ export const HabitsView: React.FC = () => {
                           className={clsx(
                             "w-7 h-7 rounded-lg border text-[11px] inline-flex items-center justify-center transition",
                             isDone
-                              ? "bg-emerald-500 border-emerald-500 text-white font-bold"
+                              ? "bg-ok border-ok text-white font-bold"
                               : "bg-app border-line text-ink-3 hover:border-line-strong hover:text-ink-1"
                           )}
                         >
@@ -164,7 +164,7 @@ export const HabitsView: React.FC = () => {
                     })}
                   </div>
                   <div className="flex items-center gap-1.5 text-[11px] font-bold font-tnum">
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">
+                    <span className="px-2 py-0.5 rounded-full bg-ok-soft text-ok">
                       زنجیره: {toFaDigits(streak)} روز
                     </span>
                     <span className="px-2 py-0.5 rounded-full bg-surface-2 text-ink-2">

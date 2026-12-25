@@ -167,7 +167,7 @@ export const CalendarView: React.FC = () => {
                     placeholder="نام قالب (مثلاً: روز زوج)..."
                     className="flex-1 rounded-xl bg-app border border-line px-2.5 py-1.5 text-xs text-ink-1 focus:outline-none focus:border-accent"
                   />
-                  <button type="submit" className="px-3 py-1.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg shadow-sm shadow-accent/20 text-xs font-bold">
+                  <button type="submit" className="px-3 py-1.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg shadow-sm shadow-none text-xs font-bold">
                     ذخیره
                   </button>
                 </form>
@@ -191,7 +191,7 @@ export const CalendarView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => autoScheduleDay(dateKey)}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-accent-soft border border-accent/30 text-accent text-xs font-bold hover:bg-accent hover:text-accent-fg transition"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-accent-soft border border-accent-border text-accent text-xs font-bold hover:bg-accent hover:text-accent-fg transition"
               >
                 <Wand2 className="w-3.5 h-3.5" />
                 <span>چیدمان خودکار</span>
@@ -199,7 +199,7 @@ export const CalendarView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openBlockModal({ dateKey })}
-                className="inline-flex items-center gap-1 h-8 px-3 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg shadow-sm shadow-accent/20 text-xs font-bold"
+                className="inline-flex items-center gap-1 h-8 px-3 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg shadow-sm shadow-none text-xs font-bold"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>بازه جدید</span>
@@ -226,7 +226,7 @@ export const CalendarView: React.FC = () => {
                 key={d.key}
                 className={clsx(
                   "rounded-2xl bg-surface border p-3 min-h-[420px] flex flex-col gap-2",
-                  isToday ? "border-accent/50 bg-gradient-to-b from-accent-soft/60 to-surface" : "border-line"
+                  isToday ? "border-accent-border bg-gradient-to-b from-accent-soft to-surface" : "border-line"
                 )}
               >
                 <div
@@ -325,14 +325,14 @@ export const CalendarView: React.FC = () => {
                   onClick={() => openDay(cell.key)}
                   className={clsx(
                     "min-h-[88px] rounded-xl border p-2 text-right flex flex-col gap-1 transition hover:bg-surface-2",
-                    isToday ? "border-accent bg-accent-soft/20" : isSel ? "border-accent/60 bg-app" : "border-line bg-app"
+                    isToday ? "border-accent bg-accent-soft" : isSel ? "border-accent/60 bg-app" : "border-line bg-app"
                   )}
                 >
                   <div className="flex items-center justify-between w-full">
                     <span className={clsx("text-xs font-bold font-tnum", isToday ? "text-accent" : "text-ink-1")}>
                       {toFaDigits(cell.day)}
                     </span>
-                    {sc > 0 && <span className="text-[10.5px] font-tnum text-emerald-400">{toFaDigits(sc)}%</span>}
+                    {sc > 0 && <span className="text-[10.5px] font-tnum text-ok">{toFaDigits(sc)}%</span>}
                   </div>
                   <div className="flex flex-col gap-0.5 w-full">
                     {dayTasks.slice(0, 2).map((t) => (

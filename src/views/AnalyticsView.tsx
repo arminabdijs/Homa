@@ -173,7 +173,7 @@ export const AnalyticsView: React.FC = () => {
         <div className="rounded-2xl surface-card p-4 flex flex-col gap-1">
           <div className="flex items-center justify-between text-xs text-ink-3">
             <span>کار عمیق ۷ روز اخیر</span>
-            <Timer className="w-4 h-4 text-violet-400" />
+            <Timer className="w-4 h-4 text-purple" />
           </div>
           <div className="text-2xl font-bold font-tnum text-ink-1">
             {toFaDigits((focus7 / 60).toFixed(1))} <span className="text-xs font-normal text-ink-3">ساعت</span>
@@ -184,7 +184,7 @@ export const AnalyticsView: React.FC = () => {
         <div className="rounded-2xl surface-card p-4 flex flex-col gap-1">
           <div className="flex items-center justify-between text-xs text-ink-3">
             <span>نرخ تکمیل کل وظایف</span>
-            <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+            <CheckCircle2 className="w-4 h-4 text-ok" />
           </div>
           <div className="text-2xl font-bold font-tnum text-ink-1">{toFaDigits(taskRate)}%</div>
           <div className="text-[11px] text-ink-3">{toFaDigits(doneTasks)} از {toFaDigits(totalTasks)} وظیفه</div>
@@ -193,7 +193,7 @@ export const AnalyticsView: React.FC = () => {
         <div className="rounded-2xl surface-card p-4 flex flex-col gap-1">
           <div className="flex items-center justify-between text-xs text-ink-3">
             <span>طولانی‌ترین زنجیره فعال</span>
-            <Flame className="w-4 h-4 text-amber-400" />
+            <Flame className="w-4 h-4 text-warn" />
           </div>
           <div className="text-2xl font-bold font-tnum text-ink-1">
             {toFaDigits(maxStreak)} <span className="text-xs font-normal text-ink-3">روز</span>
@@ -218,7 +218,7 @@ export const AnalyticsView: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="rounded-2xl surface-card p-4">
           <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1 mb-3">
-            <BarChart3 className="w-4 h-4 text-violet-400" />
+            <BarChart3 className="w-4 h-4 text-purple" />
             <span>ساعات تمرکز عمیق (۷ روز اخیر)</span>
           </h3>
           <div className="h-56 w-full" dir="ltr">
@@ -228,7 +228,7 @@ export const AnalyticsView: React.FC = () => {
 
         <div className="rounded-2xl surface-card p-4">
           <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1 mb-3">
-            <PieChart className="w-4 h-4 text-sky-400" />
+            <PieChart className="w-4 h-4 text-info" />
             <span>توزیع زمان‌بندی بلوک‌ها (۷ روز اخیر)</span>
           </h3>
           <div className="h-56 w-full" dir="ltr">

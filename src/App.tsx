@@ -5,6 +5,7 @@ import { MobileNav } from "./components/layout/MobileNav";
 import { TaskInspectorDrawer } from "./components/modals/TaskInspectorDrawer";
 import { GlobalModals } from "./components/modals/GlobalModals";
 import { WelcomeOnboarding } from "./components/modals/WelcomeOnboarding";
+import { ToastStack } from "./components/modals/ToastStack";
 import { TodayView } from "./views/TodayView";
 import { TasksView } from "./views/TasksView";
 import { CalendarView } from "./views/CalendarView";
@@ -124,7 +125,7 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-app app-ambient text-ink-1">
+    <div className="flex h-dvh w-full overflow-hidden bg-app text-ink-1">
       {!zenMode && <Sidebar />}
 
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
@@ -138,6 +139,7 @@ export const App: React.FC = () => {
       <TaskInspectorDrawer />
       <GlobalModals />
       <WelcomeOnboarding />
+      <ToastStack />
     </div>
   );
 };

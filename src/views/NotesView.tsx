@@ -101,7 +101,7 @@ export const NotesView: React.FC = () => {
           <button
             type="button"
             onClick={() => setShutdownModalOpen(true)}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg shadow-sm shadow-accent/20 text-xs font-bold"
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg shadow-sm shadow-none text-xs font-bold"
           >
             <Pencil className="w-3.5 h-3.5" />
             <span>ثبت یا ویرایش ژورنال امروز</span>
@@ -147,13 +147,13 @@ export const NotesView: React.FC = () => {
                     className={clsx(
                       "w-full text-right p-2.5 rounded-xl border transition flex flex-col gap-1",
                       activeNote?.id === n.id
-                        ? "bg-accent-soft border-accent/35"
+                        ? "bg-accent-soft border-accent-border"
                         : "border-transparent hover:bg-surface-2"
                     )}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-ink-1 truncate">{n.title || "یادداشت بدون عنوان"}</span>
-                      {n.pinned && <Pin className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                      {n.pinned && <Pin className="w-3.5 h-3.5 text-warn shrink-0" />}
                     </div>
                     <div className="text-[11px] text-ink-3 truncate">
                       {n.content.replace(/[#*`>-]/g, "").slice(0, 65) || "خالی"}
@@ -193,7 +193,7 @@ export const NotesView: React.FC = () => {
                       className={clsx(
                         "w-8 h-8 rounded-xl border inline-flex items-center justify-center",
                         activeNote.pinned
-                          ? "bg-amber-500/15 border-amber-500/35 text-amber-400"
+                          ? "bg-warn-soft border-warn-border text-warn"
                           : "bg-surface-2 border-line text-ink-2 hover:text-ink-1"
                       )}
                     >
@@ -207,7 +207,7 @@ export const NotesView: React.FC = () => {
                         setSelectedId(null);
                         deleteNote(id);
                       }}
-                      className="w-8 h-8 rounded-xl bg-surface-2 border border-line text-rose-400 hover:bg-rose-500/15 inline-flex items-center justify-center"
+                      className="w-8 h-8 rounded-xl bg-surface-2 border border-line text-danger hover:bg-danger-soft inline-flex items-center justify-center"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -293,7 +293,7 @@ export const NotesView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setSelectedId(createNote())}
-                  className="mt-1 h-8 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg shadow-sm shadow-accent/20 text-xs font-bold"
+                  className="mt-1 h-8 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg shadow-sm shadow-none text-xs font-bold"
                 >
                   ایجاد یادداشت
                 </button>
@@ -315,12 +315,12 @@ export const NotesView: React.FC = () => {
                       </span>
                     )}
                     {d.journal.energy > 0 && (
-                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">
+                      <span className="px-2.5 py-0.5 rounded-full bg-ok-soft text-ok">
                         انرژی: {toFaDigits(d.journal.energy)}/۵
                       </span>
                     )}
                     {d.score > 0 && (
-                      <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400">
+                      <span className="px-2.5 py-0.5 rounded-full bg-warn-soft text-warn">
                         عملکرد: {toFaDigits(d.score)}%
                       </span>
                     )}

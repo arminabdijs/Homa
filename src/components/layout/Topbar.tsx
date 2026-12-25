@@ -46,13 +46,13 @@ export const Topbar: React.FC = () => {
 
   const syncDotCls =
     syncStatus === "synced"
-      ? "bg-emerald-500"
+      ? "bg-ok"
       : syncStatus === "syncing"
       ? "bg-accent animate-pulse"
       : syncStatus === "offline" || syncStatus === "conflict"
-      ? "bg-amber-500"
+      ? "bg-warn"
       : syncStatus === "error"
-      ? "bg-rose-500"
+      ? "bg-danger"
       : "bg-ink-3";
 
   return (
@@ -78,7 +78,7 @@ export const Topbar: React.FC = () => {
             type="button"
             onClick={() => setRoute("focus")}
             title="بازگشت به تایمر فعال"
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-accent-soft border border-accent/35 text-accent text-xs font-bold"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-accent-soft border border-accent-border text-accent text-xs font-bold"
           >
             <Timer className="w-3.5 h-3.5" />
             <span className="font-clock" dir="ltr">{timerStr}</span>
@@ -102,7 +102,7 @@ export const Topbar: React.FC = () => {
           type="button"
           onClick={() => openTaskModal()}
           title="وظیفه جدید (N)"
-          className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold shadow-sm shadow-accent/25 transition"
+          className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold shadow-sm shadow-none transition"
         >
           <Plus className="w-4 h-4" />
           <span>وظیفه جدید</span>

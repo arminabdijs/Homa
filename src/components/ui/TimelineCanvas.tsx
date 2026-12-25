@@ -252,7 +252,7 @@ export const TimelineCanvas: React.FC<Props> = ({ dateKey, blocks, heightClass =
               onDrop={(e) => handleDropOnHour(e, h)}
               className={clsx(
                 "absolute inset-x-0 flex items-start border-t border-line first:border-t-0 transition-colors",
-                dragHour === h ? "bg-accent-soft border-t-accent" : "hover:bg-white/[0.02]"
+                dragHour === h ? "bg-accent-soft border-t-accent" : "hover:bg-surface-2/60"
               )}
             >
               <div className="w-14 shrink-0 pt-1.5 text-center text-[11px] text-ink-3 font-tnum">
@@ -280,7 +280,7 @@ export const TimelineCanvas: React.FC<Props> = ({ dateKey, blocks, heightClass =
               top: `${(previewRange.start / 60) * HOUR_H}px`,
               height: `${Math.max(20, ((previewRange.end - previewRange.start) / 60) * HOUR_H)}px`,
             }}
-            className="pointer-events-none absolute right-14 left-2.5 z-30 rounded-xl border-2 border-dashed border-accent bg-accent-soft/70 px-3 py-1 flex items-center justify-between text-xs font-bold text-accent"
+            className="pointer-events-none absolute right-14 left-2.5 z-30 rounded-xl border-2 border-dashed border-accent bg-accent-soft px-3 py-1 flex items-center justify-between text-xs font-bold text-accent"
           >
             <span>بازه جدید</span>
             <span className="font-tnum" dir="ltr">
@@ -341,10 +341,10 @@ export const TimelineCanvas: React.FC<Props> = ({ dateKey, blocks, heightClass =
                         e.stopPropagation();
                         toggleBlockDone(dateKey, b.id);
                       }}
-                      className="text-ink-2 hover:text-emerald-400 transition"
+                      className="text-ink-2 hover:text-ok transition"
                     >
                       {b.done ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                        <CheckCircle2 className="w-3.5 h-3.5 text-ok" />
                       ) : (
                         <Circle className="w-3.5 h-3.5" />
                       )}
@@ -370,7 +370,7 @@ export const TimelineCanvas: React.FC<Props> = ({ dateKey, blocks, heightClass =
                   onClick={(e) => e.stopPropagation()}
                   className="absolute inset-x-0 bottom-0 h-2 cursor-ns-resize opacity-0 group-hover:opacity-100 flex items-center justify-center"
                 >
-                  <span className="w-8 h-1 rounded-full bg-white/35" />
+                  <span className="w-8 h-1 rounded-full bg-ink-3/40" />
                 </div>
               </div>
             );
@@ -381,9 +381,9 @@ export const TimelineCanvas: React.FC<Props> = ({ dateKey, blocks, heightClass =
         {isToday && (
           <div
             style={{ top: `${(nowMin / 60) * HOUR_H}px` }}
-            className="pointer-events-none absolute right-14 left-0 h-0.5 bg-rose-500 z-20"
+            className="pointer-events-none absolute right-14 left-0 h-0.5 bg-danger z-20"
           >
-            <span className="absolute -right-1.5 -top-1 w-2.5 h-2.5 rounded-full bg-rose-500" />
+            <span className="absolute -right-1.5 -top-1 w-2.5 h-2.5 rounded-full bg-danger" />
           </div>
         )}
       </div>

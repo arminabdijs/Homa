@@ -18,8 +18,7 @@ const CLOUD_FILE_NAME = "second-brain-cloud-v2.json";
 const CLOUD_SNAPSHOT_PREFIX = "sb-snapshot-";
 const GOOGLE_SCOPES = "https://www.googleapis.com/auth/drive.appdata openid email profile";
 
-// Configured once at build/deploy time via .env (VITE_GOOGLE_CLIENT_ID) — never asked from end users.
-const SITE_GOOGLE_CLIENT_ID = (import.meta.env?.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() || "";
+import { SITE_GOOGLE_CLIENT_ID } from "./googleConfig";
 
 interface TokenResponse {
   access_token?: string;
@@ -418,7 +417,7 @@ export async function pullAndReconcile(isSignIn = false) {
 export async function signInGoogle(): Promise<GoogleProfile | null> {
   if (!isGoogleAuthConfigured()) {
     console.info("[SecondBrain] Set VITE_GOOGLE_CLIENT_ID in .env to enable 1-click Google OAuth sync.");
-    callbacks?.onToast("ورود گوگل روی این نسخه پیش‌نمایش فعال نشده است؛ می‌توانید با حالت مهمان ادامه دهید.", "warn");
+    callbacks?.onToast("ورود با گوگل هنوز روی این دامنه پیکربندی نشده است (Secret مربوط به VITE_GOOGLE_CLIENT_ID تنظیم نشده). فعلاً با حالت محلی ادامه دهید.", "warn");
     return null;
   }
   try {

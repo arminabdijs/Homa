@@ -168,9 +168,9 @@ export const SettingsView: React.FC = () => {
             className={clsx(
               "px-3 py-1 rounded-full text-xs font-bold shrink-0",
               syncStatus === "synced"
-                ? "bg-emerald-500/15 text-emerald-400"
+                ? "bg-ok-soft text-ok"
                 : syncStatus === "error"
-                ? "bg-rose-500/15 text-rose-400"
+                ? "bg-danger-soft text-danger"
                 : "bg-surface-2 text-ink-2"
             )}
           >
@@ -216,7 +216,7 @@ export const SettingsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={signOutGoogle}
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-rose-500/12 text-rose-400 hover:bg-rose-500 hover:text-white text-xs font-bold transition"
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-danger-soft text-danger hover:bg-danger hover:text-white text-xs font-bold transition"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>خروج</span>
@@ -314,7 +314,7 @@ export const SettingsView: React.FC = () => {
 
         <section className="rounded-3xl surface-card p-5 flex flex-col gap-4">
           <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
-            <Clock className="w-4 h-4 text-sky-400" />
+            <Clock className="w-4 h-4 text-info" />
             <span>ساعات کاری برای چیدمان خودکار</span>
           </h3>
 
@@ -356,7 +356,7 @@ export const SettingsView: React.FC = () => {
 
           <div>
             <label className="block text-xs font-bold text-ink-2 mb-2 flex items-center gap-1.5">
-              <Palette className="w-3.5 h-3.5 text-violet-400" />
+              <Palette className="w-3.5 h-3.5 text-purple" />
               <span>پوسته رنگی رابط کاربری</span>
             </label>
             <div className="grid grid-cols-2 gap-2.5">
@@ -395,7 +395,7 @@ export const SettingsView: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         <section className="rounded-3xl surface-card p-5 flex flex-col gap-3.5">
           <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
-            <Timer className="w-4 h-4 text-amber-400" />
+            <Timer className="w-4 h-4 text-warn" />
             <span>تایمر تمرکز و هشدار صوتی</span>
           </h3>
           <div className="grid grid-cols-3 gap-2.5">
@@ -463,7 +463,7 @@ export const SettingsView: React.FC = () => {
 
         <section className="rounded-3xl surface-card p-5 flex flex-col gap-3">
           <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
-            <LayoutTemplate className="w-4 h-4 text-sky-400" />
+            <LayoutTemplate className="w-4 h-4 text-info" />
             <span>قالب‌های برنامه روزانه</span>
           </h3>
           <div className="flex flex-col gap-2 max-h-48 overflow-y-auto">
@@ -479,7 +479,7 @@ export const SettingsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => deleteTemplate(tpl.id)}
-                  className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-rose-400 hover:bg-rose-500/15"
+                  className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-danger hover:bg-danger-soft"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -493,11 +493,11 @@ export const SettingsView: React.FC = () => {
       <section className="rounded-3xl surface-card p-5 flex flex-col gap-4">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <ShieldCheck className="w-4 h-4 text-ok" />
             <span>حریم خصوصی و مدیریت داده‌ها</span>
           </h3>
           {encryptionActive && (
-            <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[11px] font-bold">
+            <span className="px-2.5 py-0.5 rounded-full bg-ok-soft text-ok text-[11px] font-bold">
               رمزنگاری شخصی فعال است
             </span>
           )}
@@ -543,7 +543,7 @@ export const SettingsView: React.FC = () => {
             <button
               type="button"
               onClick={() => handleExportJson(true)}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-emerald-400"
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ok"
             >
               <Lock className="w-3.5 h-3.5" />
               <span>بکاپ رمزنگاری‌شده</span>

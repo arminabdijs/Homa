@@ -30,14 +30,14 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     return (
       <div className="flex min-h-dvh items-center justify-center bg-app p-6 text-ink-1">
         <div className="w-full max-w-md rounded-3xl elevated-card p-6 text-right">
-          <div className="flex items-center gap-2.5 text-rose-400 mb-3">
+          <div className="flex items-center gap-2.5 text-danger mb-3">
             <AlertTriangle className="w-5 h-5" />
             <h1 className="text-base font-bold text-ink-1">خطا در نمایش برنامه</h1>
           </div>
           <p className="text-sm leading-6 text-ink-2">
             داده‌های شما در حافظه مرورگر کاملاً محفوظ مانده‌اند. می‌توانید صفحه را بازنشانی کنید یا نسخه پشتیبان اضطراری دانلود کنید.
           </p>
-          <pre className="mt-3 overflow-x-auto rounded-xl bg-app border border-line p-3 text-xs text-rose-400" dir="ltr">
+          <pre className="mt-3 overflow-x-auto rounded-xl bg-app border border-line p-3 text-xs text-danger" dir="ltr">
             {this.state.message}
           </pre>
           <div className="mt-5 flex gap-2">

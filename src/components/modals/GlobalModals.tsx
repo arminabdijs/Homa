@@ -11,7 +11,6 @@ import {
   FolderPlus,
   MoonStar,
   Plus,
-  RotateCcw,
   Search,
   X,
 } from "lucide-react";
@@ -30,7 +29,7 @@ const ModalShell: React.FC<{
 }> = ({ title, icon, onClose, children }) => (
   <div
     onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-    className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 animate-fade"
+    className="fixed inset-0 z-[80] modal-overlay flex items-center justify-center p-4 animate-fade"
   >
     <div className="w-full max-w-md max-h-[88vh] overflow-y-auto rounded-3xl elevated-card p-6 animate-pop">
       <div className="flex items-center justify-between mb-4">
@@ -96,9 +95,6 @@ export const GlobalModals: React.FC = () => {
   const connectGoogleAccount = usePlannerStore((s) => s.connectGoogleAccount);
   const autoScheduleDay = usePlannerStore((s) => s.autoScheduleDay);
 
-  const toasts = usePlannerStore((s) => s.toasts);
-  const undo = usePlannerStore((s) => s.undo);
-  const canUndo = usePlannerStore((s) => s.undoStack.length > 0);
   const addToast = usePlannerStore((s) => s.addToast);
 
   // Task Modal Form
@@ -454,7 +450,7 @@ export const GlobalModals: React.FC = () => {
                       deleteBlock(blockModalDraft.dateKey, blockModalDraft.blockId!);
                       closeBlockModal();
                     }}
-                    className="px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-400 hover:bg-rose-500 hover:text-white text-xs font-bold transition"
+                    className="px-3 py-1.5 rounded-xl bg-danger-soft text-danger hover:bg-danger hover:text-white text-xs font-bold transition"
                   >
                     حذف بازه
                   </button>
@@ -769,7 +765,7 @@ export const GlobalModals: React.FC = () => {
                       className={clsx(
                         "w-8 h-8 rounded-lg border text-xs font-bold font-tnum transition",
                         sdEnergy === n
-                          ? "bg-emerald-500 border-emerald-500 text-white"
+                          ? "bg-ok border-ok text-white"
                           : "bg-app border-line text-ink-2 hover:border-line-strong"
                       )}
                     >
@@ -789,7 +785,7 @@ export const GlobalModals: React.FC = () => {
 
       {/* Sync Conflict Modal */}
       {conflictRemote && (
-        <ModalShell title="تضاد نسخه در همگام‌سازی ابری" icon={<AlertTriangle className="w-4 h-4 text-amber-400" />} onClose={() => setConflictRemote(null)}>
+        <ModalShell title="تضاد نسخه در همگام‌سازی ابری" icon={<AlertTriangle className="w-4 h-4 text-warn" />} onClose={() => setConflictRemote(null)}>
           <p className="text-xs text-ink-2 leading-relaxed mb-4">
             تغییرات جدیدی هم‌زمان در این دستگاه و دستگاه دیگر شما ثبت شده است. کدام روش را ترجیح می‌دهید؟
           </p>
@@ -839,7 +835,7 @@ export const GlobalModals: React.FC = () => {
               ? "زمان استراحت تمام شد"
               : "جلسه تمرکز با موفقیت کامل شد"
           }
-          icon={<BellRing className="w-4 h-4 text-amber-400" />}
+          icon={<BellRing className="w-4 h-4 text-warn" />}
           onClose={() => dismissTimerAlarm(false)}
         >
           <p className="text-sm text-ink-2 leading-relaxed mb-5">
@@ -872,9 +868,9 @@ export const GlobalModals: React.FC = () => {
       {cmdOpen && (
         <div
           onClick={(e) => { if (e.target === e.currentTarget) setCmdOpen(false); }}
-          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-start justify-center pt-[10vh] p-4"
+          className="fixed inset-0 z-[90] modal-overlay flex items-start justify-center pt-[10vh] p-4 animate-fade"
         >
-          <div className="w-full max-w-lg rounded-2xl bg-surface border border-line-strong shadow-2xl overflow-hidden">
+          <div className="w-full max-w-lg rounded-3xl elevated-card overflow-hidden animate-pop">
             <div className="flex items-center gap-2.5 px-4 py-3 border-b border-line">
               <Search className="w-4 h-4 text-ink-3 shrink-0" />
               <input
@@ -925,31 +921,6 @@ export const GlobalModals: React.FC = () => {
           </div>
         </div>
       )}
-
-      {/* Toasts */}
-      <div className="fixed bottom-20 lg:bottom-5 left-4 right-4 lg:right-auto lg:w-96 z-50 flex flex-col gap-2 pointer-events-none">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className={clsx(
-              "pointer-events-auto flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-surface-2 border shadow-lg text-xs text-ink-1",
-              t.type === "warn" ? "border-amber-500/45" : t.type === "error" ? "border-rose-500/45" : "border-line-strong"
-            )}
-          >
-            <span>{t.message}</span>
-            {t.canUndo && canUndo && (
-              <button
-                type="button"
-                onClick={undo}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface border border-line text-[11px] font-bold text-accent hover:bg-elevated shrink-0"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>بازگردانی</span>
-              </button>
-            )}
-          </div>
-        ))}
-      </div>
     </>
   );
 };
