@@ -10,19 +10,20 @@ import {
   sha256Hex,
   stripDangerousKeys,
 } from "./security";
+import { SITE_GOOGLE_CLIENT_ID } from "./googleConfig";
 
 const PROFILE_KEY = "sb_google_profile_v2";
 const SYNC_META_KEY = "sb_google_sync_meta_v2";
 const GIS_SCRIPT_URL = "https://accounts.google.com/gsi/client";
 const CLOUD_FILE_NAME = "second-brain-cloud-v2.json";
 const CLOUD_SNAPSHOT_PREFIX = "sb-snapshot-";
-const GOOGLE_SCOPES = "https://www.googleapis.com/auth/drive.appdata openid email profile";
-
-import { SITE_GOOGLE_CLIENT_ID } from "./googleConfig";
+const DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
+const GOOGLE_SCOPES = `${DRIVE_APPDATA_SCOPE} openid email profile`;
 
 interface TokenResponse {
   access_token?: string;
   expires_in?: number;
+  scope?: string;
   error?: string;
   error_description?: string;
 }
@@ -62,6 +63,7 @@ let callbacks: SyncCallbacks | null = null;
 let tokenClient: TokenClient | null = null;
 let accessToken: string | null = null;
 let tokenExpiresAt = 0;
+let grantedDriveScope = false;
 let gisLoaded = false;
 let pushTimer: number | null = null;
 let lastPullAt = 0;
@@ -171,6 +173,9 @@ function requestToken(promptMode = ""): Promise<string> {
       }
       accessToken = resp.access_token;
       tokenExpiresAt = Date.now() + (Number(resp.expires_in) || 3500) * 1000 - 60000;
+      grantedDriveScope = typeof resp.scope === "string"
+        ? resp.scope.includes("drive.appdata")
+        : true;
       resolve(accessToken);
     };
     client.error_callback = (err) => reject(new Error(err?.message || "پنجره ورود گوگل بسته شد."));
@@ -178,23 +183,63 @@ function requestToken(promptMode = ""): Promise<string> {
   });
 }
 
-async function getValidToken(interactive = false): Promise<string | null> {
-  if (accessToken && Date.now() < tokenExpiresAt) return accessToken;
+async function getValidToken(interactive = false, forceConsent = false): Promise<string | null> {
+  if (!forceConsent && accessToken && Date.now() < tokenExpiresAt) return accessToken;
   if (!navigator.onLine) {
     emitStatus("offline", "آفلاین — ذخیره خودکار محلی");
     return null;
   }
   try {
-    return await requestToken(interactive ? "select_account" : "");
+    const promptMode = forceConsent ? "consent" : interactive ? "select_account consent" : "";
+    return await requestToken(promptMode);
   } catch (e) {
-    if (interactive) throw e;
+    if (interactive || forceConsent) throw e;
     emitStatus("disconnected", "نیاز به تمدید نشست گوگل");
     return null;
   }
 }
 
-async function driveFetch(url: string, options: RequestInit = {}): Promise<Response> {
-  const token = await getValidToken(false);
+async function parseGoogleApiError(res: Response, fallback: string): Promise<Error> {
+  try {
+    const body = await res.json();
+    const errObj = body?.error;
+    const reason: string = errObj?.errors?.[0]?.reason || errObj?.status || "";
+    const msg: string = String(errObj?.message || "");
+
+    if (
+      reason === "accessNotConfigured" ||
+      msg.includes("has not been used in project") ||
+      msg.includes("is disabled")
+    ) {
+      return new Error(
+        "سرویس Google Drive API در پروژه Google Cloud شما فعال (Enable) نیست. در پنل گوگل کلود بخش Library آن را فعال کنید."
+      );
+    }
+
+    if (
+      reason === "insufficientPermissions" ||
+      reason === "PERMISSION_DENIED" ||
+      msg.toLowerCase().includes("insufficient")
+    ) {
+      accessToken = null;
+      grantedDriveScope = false;
+      return new Error(
+        "مجوز دسترسی به فضای ابری گوگل درایو تایید نشده است. روی «همگام‌سازی فوری» کلیک کرده و تیک دسترسی گوگل درایو را بزنید."
+      );
+    }
+
+    if (res.status === 401) {
+      accessToken = null;
+      return new Error("نشست گوگل منقضی شده است؛ لطفاً دوباره روی «همگام‌سازی فوری» کلیک کنید.");
+    }
+
+    if (msg) return new Error(`${fallback}: ${msg}`);
+  } catch {}
+  return new Error(`${fallback} (کد ${res.status})`);
+}
+
+async function driveFetch(url: string, options: RequestInit = {}, interactive = false): Promise<Response> {
+  const token = await getValidToken(interactive, false);
   if (!token) throw new Error("نشست گوگل فعال نیست");
   const res = await fetch(url, {
     ...options,
@@ -202,7 +247,7 @@ async function driveFetch(url: string, options: RequestInit = {}): Promise<Respo
   });
   if (res.status === 401) {
     accessToken = null;
-    throw new Error("نشست گوگل منقضی شد");
+    throw new Error("نشست گوگل منقضی شد؛ مجدداً همگام‌سازی کنید.");
   }
   return res;
 }
@@ -222,18 +267,22 @@ async function fetchUserProfile(): Promise<GoogleProfile | null> {
 }
 
 async function findAppDataFile(name: string): Promise<{ id: string } | null> {
-  const q = encodeURIComponent(`name='${name}' and 'appDataFolder' in parents and trashed=false`);
+  const q = encodeURIComponent(`name='${name}' and trashed=false`);
   const res = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc`
+    `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime)&pageSize=5`
   );
-  if (!res.ok) throw new Error("خطا در دسترسی به حافظه ابری");
+  if (!res.ok) throw await parseGoogleApiError(res, "خطا در دسترسی به حافظه ابری");
   const data = await res.json();
-  return data.files?.[0] || null;
+  const files = Array.isArray(data.files) ? data.files : [];
+  files.sort((a: { modifiedTime?: string }, b: { modifiedTime?: string }) =>
+    String(b.modifiedTime || "").localeCompare(String(a.modifiedTime || ""))
+  );
+  return files[0] || null;
 }
 
 async function downloadFileById(fileId: string): Promise<PlannerState> {
   const res = await driveFetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`);
-  if (!res.ok) throw new Error("خطا در دریافت اطلاعات ابری");
+  if (!res.ok) throw await parseGoogleApiError(res, "خطا در دریافت اطلاعات ابری");
   const parsed = safeJsonParse<unknown>(await res.text());
   if (isEncryptedEnvelope(parsed)) {
     if (!cloudEncryptionPassphrase) {
@@ -260,7 +309,7 @@ async function uploadAppDataJson(name: string, obj: unknown, existingFileId: str
       `https://www.googleapis.com/upload/drive/v3/files/${existingFileId}?uploadType=media`,
       { method: "PATCH", headers: { "Content-Type": "application/json; charset=UTF-8" }, body: bodyText }
     );
-    if (!res.ok) throw new Error("خطا در ذخیره ابری");
+    if (!res.ok) throw await parseGoogleApiError(res, "خطا در ذخیره ابری");
     return await res.json();
   }
   const boundary = "sb_b_" + Date.now().toString(36);
@@ -273,21 +322,27 @@ async function uploadAppDataJson(name: string, obj: unknown, existingFileId: str
     "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime",
     { method: "POST", headers: { "Content-Type": `multipart/related; boundary=${boundary}` }, body: multipart }
   );
-  if (!res.ok) throw new Error("خطا در ایجاد فایل ابری");
+  if (!res.ok) throw await parseGoogleApiError(res, "خطا در ایجاد فایل ابری");
   return await res.json();
 }
 
 export async function listCloudSnapshots(): Promise<CloudSnapshot[]> {
   try {
-    if (!accessToken) await getValidToken(true);
-    const q = encodeURIComponent(`name contains '${CLOUD_SNAPSHOT_PREFIX}' and 'appDataFolder' in parents and trashed=false`);
+    if (!accessToken || !grantedDriveScope) await getValidToken(true, !grantedDriveScope);
+    const q = encodeURIComponent(`name contains '${CLOUD_SNAPSHOT_PREFIX}' and trashed=false`);
     const res = await driveFetch(
-      `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime,size)&orderBy=modifiedTime desc&pageSize=10`
+      `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime,size)&pageSize=10`
     );
-    if (!res.ok) return [];
+    if (!res.ok) {
+      const err = await parseGoogleApiError(res, "خطا در دریافت فهرست پشتیبان‌ها");
+      callbacks?.onToast(err.message, "error");
+      return [];
+    }
     const data = await res.json();
-    return (data.files || []) as CloudSnapshot[];
-  } catch {
+    const list = (Array.isArray(data.files) ? data.files : []) as CloudSnapshot[];
+    return list.sort((a, b) => String(b.modifiedTime || "").localeCompare(String(a.modifiedTime || "")));
+  } catch (err) {
+    callbacks?.onToast(err instanceof Error ? err.message : "خطا در دسترسی به نسخه‌های ابری", "error");
     return [];
   }
 }
@@ -313,7 +368,7 @@ export async function pushToGoogleNow(force = false) {
     emitStatus("offline", "آفلاین — در صف همگام‌سازی");
     return;
   }
-  const token = await getValidToken(false);
+  const token = await getValidToken(false, false);
   if (!token) return;
   try {
     const state = callbacks.getState();
@@ -334,8 +389,9 @@ export async function pushToGoogleNow(force = false) {
     setSyncMeta({ fileId: uploaded.id || fileId, lastSyncedAt: Date.now() });
     emitStatus("synced", "همگام‌سازی خودکار فعال");
     createDailySnapshotIfNeeded(state);
-  } catch {
-    emitStatus("error", "خطا در همگام‌سازی ابری");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "خطا در همگام‌سازی ابری";
+    emitStatus("error", msg);
   }
 }
 
@@ -350,14 +406,30 @@ export function scheduleGooglePush() {
   pushTimer = window.setTimeout(() => { pushToGoogleNow(false); }, 1800);
 }
 
-export async function pullAndReconcile(isSignIn = false) {
+export async function pullAndReconcile(isSignIn = false, userInitiated = false) {
   if (!callbacks) return;
   if (!navigator.onLine) {
     emitStatus("offline", "آفلاین — ذخیره خودکار محلی");
     return;
   }
-  const token = await getValidToken(isSignIn);
+  let token: string | null = null;
+  try {
+    token = await getValidToken(isSignIn || userInitiated, userInitiated && !grantedDriveScope);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "خطا در تایید مجوز گوگل";
+    emitStatus("error", msg);
+    if (userInitiated || isSignIn) callbacks.onToast(msg, "error");
+    return;
+  }
   if (!token) return;
+
+  if (!grantedDriveScope) {
+    const msg = "مجوز دسترسی به گوگل درایو انتخاب نشده است. لطفاً هنگام ورود تیک دسترسی گوگل درایو را بزنید.";
+    emitStatus("error", msg);
+    callbacks.onToast(msg, "warn");
+    return;
+  }
+
   lastPullAt = Date.now();
   try {
     emitStatus("syncing", "همگام‌سازی با حساب گوگل...");
@@ -365,6 +437,7 @@ export async function pullAndReconcile(isSignIn = false) {
     const file = await findAppDataFile(CLOUD_FILE_NAME);
     if (!file) {
       await pushToGoogleNow(true);
+      if (userInitiated) callbacks.onToast("همگام‌سازی اولیه با گوگل درایو انجام شد.");
       return;
     }
     setSyncMeta({ fileId: file.id });
@@ -401,11 +474,14 @@ export async function pullAndReconcile(isSignIn = false) {
       callbacks.replaceState(remote, false);
       setSyncMeta({ lastSyncedAt: Date.now() });
       emitStatus("synced", "به‌روزرسانی خودکار انجام شد");
+      if (userInitiated) callbacks.onToast("اطلاعات از گوگل درایو به‌روزرسانی شد.");
     } else if (localTs > remoteTs) {
       await pushToGoogleNow(true);
+      if (userInitiated) callbacks.onToast("تغییرات شما در گوگل درایو ذخیره شد.");
     } else {
       setSyncMeta({ lastSyncedAt: Date.now() });
       emitStatus("synced", "همگام‌سازی خودکار فعال");
+      if (userInitiated) callbacks.onToast("اطلاعات شما کاملاً به‌روز و همگام است.");
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : "خطا در همگام‌سازی ابری";
@@ -416,17 +492,17 @@ export async function pullAndReconcile(isSignIn = false) {
 
 export async function signInGoogle(): Promise<GoogleProfile | null> {
   if (!isGoogleAuthConfigured()) {
-    console.info("[SecondBrain] Set VITE_GOOGLE_CLIENT_ID in .env to enable 1-click Google OAuth sync.");
-    callbacks?.onToast("ورود با گوگل هنوز روی این دامنه پیکربندی نشده است (Secret مربوط به VITE_GOOGLE_CLIENT_ID تنظیم نشده). فعلاً با حالت محلی ادامه دهید.", "warn");
+    callbacks?.onToast("ورود با گوگل هنوز روی این دامنه پیکربندی نشده است.", "warn");
     return null;
   }
   try {
     emitStatus("syncing", "در حال ورود با حساب گوگل...");
-    await requestToken("select_account");
+    // Always request consent on explicit sign-in so Google shows the Drive AppData permission checkbox cleanly
+    await requestToken("select_account consent");
     const profile = await fetchUserProfile();
-    await pullAndReconcile(true);
-    if (profile) {
-      callbacks?.onToast(`خوش آمدید ${profile.name}! اطلاعات شما خودکار همگام‌سازی شد.`);
+    await pullAndReconcile(true, true);
+    if (profile && grantedDriveScope) {
+      callbacks?.onToast(`خوش آمدید ${profile.name}! همگام‌سازی ابری گوگل فعال شد.`);
     }
     return profile;
   } catch (err) {
@@ -443,6 +519,7 @@ export function signOutGoogle() {
   }
   accessToken = null;
   tokenExpiresAt = 0;
+  grantedDriveScope = false;
   lastUploadedHash = "";
   setStoredProfile(null);
   setSyncMeta({ fileId: null, lastSyncedAt: null });
@@ -481,21 +558,16 @@ export function initGoogleSync(cbs: SyncCallbacks) {
   callbacks = cbs;
   const profile = getStoredProfile();
   if (profile) {
-    emitStatus(navigator.onLine ? "synced" : "offline", navigator.onLine ? "همگام‌سازی خودکار فعال" : "آفلاین — ذخیره محلی");
-    loadGisScript().then((ok) => {
-      // Silently attempt background sync if returning user has an active Google session
-      if (ok && navigator.onLine) {
-        pullAndReconcile(false).catch(() => {});
-      }
-    });
+    emitStatus(navigator.onLine ? "synced" : "offline", navigator.onLine ? "متصل به گوگل" : "آفلاین — ذخیره محلی");
+    loadGisScript();
   } else {
     emitStatus("disconnected", "ذخیره روی این دستگاه");
     if (isGoogleAuthConfigured()) loadGisScript();
   }
 
-  window.addEventListener("online", () => { if (getStoredProfile()) pullAndReconcile(false); });
+  window.addEventListener("online", () => { if (getStoredProfile() && accessToken) pullAndReconcile(false, false); });
   window.addEventListener("offline", () => { if (getStoredProfile()) emitStatus("offline", "آفلاین — ذخیره محلی"); });
   window.addEventListener("focus", () => {
-    if (getStoredProfile() && accessToken && Date.now() - lastPullAt > 60000) pullAndReconcile(false);
+    if (getStoredProfile() && accessToken && Date.now() - lastPullAt > 60000) pullAndReconcile(false, false);
   });
 }

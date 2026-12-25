@@ -199,7 +199,7 @@ export const SettingsView: React.FC = () => {
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => pullAndReconcile(false)}
+                  onClick={() => pullAndReconcile(false, true)}
                   className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />

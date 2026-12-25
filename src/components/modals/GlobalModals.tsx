@@ -223,7 +223,7 @@ export const GlobalModals: React.FC = () => {
         label: "همگام‌سازی فوری با گوگل",
         hint: "",
         icon: <Cloud className="w-4 h-4" />,
-        run: () => (googleProfile ? pullAndReconcile(false) : connectGoogleAccount()),
+        run: () => (googleProfile ? pullAndReconcile(false, true) : connectGoogleAccount()),
       },
       ...(Object.keys(ROUTE_META) as RouteId[]).map((r) => ({
         label: `رفتن به بخش «${ROUTE_META[r].title}»`,

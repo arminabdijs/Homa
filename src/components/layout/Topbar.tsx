@@ -110,7 +110,7 @@ export const Topbar: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => (googleProfile ? pullAndReconcile(false) : setAuthModalOpen(true))}
+          onClick={() => (googleProfile ? pullAndReconcile(false, true) : setAuthModalOpen(true))}
           title={googleProfile ? `${syncMessage} — کلیک برای همگام‌سازی فوری` : "ورود با حساب گوگل"}
           className="hidden sm:inline-flex items-center gap-1.5 h-9 px-2.5 rounded-xl surface-card text-xs text-ink-2 hover:border-line-strong hover:text-ink-1 transition"
         >
