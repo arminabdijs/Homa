@@ -267,7 +267,7 @@ export const FocusView: React.FC = () => {
           <select
             value={timer.linkedTaskId}
             onChange={(e) => setTimerLinkedTask(e.target.value)}
-            className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1 focus:outline-none focus:border-accent"
+            className="sb-field"
           >
             <option value="">تمرکز آزاد (بدون اتصال به وظیفه)</option>
             {openTasks.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}

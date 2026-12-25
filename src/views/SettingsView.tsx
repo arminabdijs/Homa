@@ -2,12 +2,12 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Cloud,
   Clock,
-  Globe,
-  LocateFixed,
   Database,
   Download,
+  Globe,
   History,
   LayoutTemplate,
+  LocateFixed,
   Lock,
   LogOut,
   Moon,
@@ -74,6 +74,7 @@ export const SettingsView: React.FC = () => {
   const syncStatus = usePlannerStore((s) => s.syncStatus);
   const syncMessage = usePlannerStore((s) => s.syncMessage);
   const googleProfile = usePlannerStore((s) => s.googleProfile);
+  const checkDayAndClock = usePlannerStore((s) => s.checkDayAndClock);
 
   const [passphraseInput, setPassphraseInput] = useState("");
   const [encryptionActive, setEncryptionActive] = useState(() => hasCloudPassphrase());
@@ -86,7 +87,12 @@ export const SettingsView: React.FC = () => {
     return `${pad2(p.h)}:${pad2(p.m)}:${pad2(p.s)}`;
   });
   const [locating, setLocating] = useState(false);
-  const checkDayAndClock = usePlannerStore((s) => s.checkDayAndClock);
+  const [customAlarmName, setCustomAlarmName] = useState(() =>
+    localStorage.getItem("custom_alarm_data_url") ? "فایل صوتی ذخیره شده" : ""
+  );
+
+  const importRef = useRef<HTMLInputElement>(null);
+  const alarmFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const update = () => {
@@ -104,7 +110,6 @@ export const SettingsView: React.FC = () => {
       unsub();
     };
   }, []);
-  const importRef = useRef<HTMLInputElement>(null);
 
   const cfg = data.settings;
   const meta = getSyncMeta();
@@ -178,6 +183,7 @@ export const SettingsView: React.FC = () => {
     reader.onload = () => {
       try {
         localStorage.setItem("custom_alarm_data_url", String(reader.result || ""));
+        setCustomAlarmName(file.name);
         updateSettings({ alarmSound: "custom-file" });
         addToast("زنگ هشدار اختصاصی ذخیره شد.");
       } catch {
@@ -185,34 +191,35 @@ export const SettingsView: React.FC = () => {
       }
     };
     reader.readAsDataURL(file);
+    e.target.value = "";
   };
 
   return (
     <div className="max-w-4xl mx-auto flex flex-col gap-6">
       {/* 1. Google Account & Automatic Cloud Sync */}
       <section className="rounded-3xl surface-card p-6">
-        <div className="flex items-start justify-between flex-wrap gap-3 mb-5">
-          <div>
+        <div className="flex flex-col gap-1.5 mb-5">
+          <div className="flex items-center justify-between gap-3">
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
-              <Cloud className="w-5 h-5 text-accent" />
+              <Cloud className="w-5 h-5 text-accent shrink-0" />
               <span>حساب کاربری و همگام‌سازی خودکار</span>
             </h2>
-            <p className="text-xs text-ink-2 mt-1 leading-6">
-              با اتصال به حساب گوگل، تمام برنامه‌ها، وظایف و عادات شما به‌صورت خودکار و خصوصی همگام می‌شوند تا روی گوشی و سیستم‌های دیگر همیشه در دسترس باشند.
-            </p>
+            <span
+              className={clsx(
+                "px-3 py-1 rounded-full text-xs font-bold shrink-0",
+                syncStatus === "synced"
+                  ? "bg-ok-soft text-ok"
+                  : syncStatus === "error"
+                  ? "bg-danger-soft text-danger"
+                  : "bg-surface-2 text-ink-2"
+              )}
+            >
+              {syncStatus === "error" ? "خطا در همگام‌سازی" : syncMessage}
+            </span>
           </div>
-          <span
-            className={clsx(
-              "px-3 py-1 rounded-full text-xs font-bold shrink-0",
-              syncStatus === "synced"
-                ? "bg-ok-soft text-ok"
-                : syncStatus === "error"
-                ? "bg-danger-soft text-danger"
-                : "bg-surface-2 text-ink-2"
-            )}
-          >
-            {syncStatus === "error" ? "خطا در همگام‌سازی" : syncMessage}
-          </span>
+          <p className="text-xs text-ink-2 leading-6">
+            با اتصال به حساب گوگل، تمام برنامه‌ها، وظایف و عادات شما به‌صورت خودکار و خصوصی همگام می‌شوند تا روی گوشی و سیستم‌های دیگر همیشه در دسترس باشند.
+          </p>
         </div>
 
         {syncStatus === "error" && syncMessage && (
@@ -223,23 +230,23 @@ export const SettingsView: React.FC = () => {
 
         {googleProfile ? (
           <div className="flex flex-col gap-4">
-            <div className="flex items-center justify-between flex-wrap gap-4 p-4 rounded-2xl bg-app border border-line">
-              <div className="flex items-center gap-3.5">
-                <div className="w-12 h-12 rounded-full bg-accent-soft text-accent border border-line flex items-center justify-center font-bold overflow-hidden">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-app border border-line">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-12 h-12 rounded-full bg-accent-soft text-accent border border-line flex items-center justify-center font-bold overflow-hidden shrink-0">
                   {googleProfile.picture ? (
                     <img src={googleProfile.picture} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                   ) : (
                     googleProfile.name.charAt(0).toUpperCase()
                   )}
                 </div>
-                <div>
-                  <div className="text-sm font-bold text-ink-1">{googleProfile.name}</div>
-                  <div className="text-xs text-ink-2 font-tnum">{googleProfile.email}</div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-ink-1 truncate">{googleProfile.name}</div>
+                  <div className="text-xs text-ink-2 font-tnum truncate">{googleProfile.email}</div>
                   <div className="text-[11px] text-ink-3 mt-0.5">آخرین همگام‌سازی: {formatSyncTime(meta.lastSyncedAt)}</div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
                 <button
                   type="button"
                   onClick={() => pullAndReconcile(false, true)}
@@ -280,7 +287,7 @@ export const SettingsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => restoreCloudSnapshot(sn.id)}
-                          className="px-3 py-1 rounded-lg bg-surface-2 hover:bg-elevated border border-line text-ink-1 font-bold"
+                          className="h-7 px-3 rounded-lg bg-surface-2 hover:bg-elevated border border-line text-ink-1 font-bold"
                         >
                           بازیابی
                         </button>
@@ -292,7 +299,7 @@ export const SettingsView: React.FC = () => {
             )}
           </div>
         ) : (
-          <div className="flex items-center justify-between flex-wrap gap-4 p-5 rounded-2xl bg-app border border-line">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-app border border-line">
             <div>
               <div className="text-sm font-bold text-ink-1">حساب گوگل خود را متصل کنید</div>
               <div className="text-xs text-ink-2 mt-1">
@@ -303,7 +310,7 @@ export const SettingsView: React.FC = () => {
               type="button"
               disabled={signingIn}
               onClick={handleConnectGoogle}
-              className="inline-flex items-center gap-2.5 h-11 px-5 rounded-2xl bg-ink-1 text-app hover:opacity-90 text-xs font-bold shadow-md transition disabled:opacity-60"
+              className="inline-flex items-center justify-center gap-2.5 h-10 px-5 rounded-xl bg-ink-1 text-app hover:opacity-90 text-xs font-bold shadow-md transition disabled:opacity-60 shrink-0"
             >
               <GoogleLogo className="w-4 h-4" />
               <span>{signingIn ? "در حال اتصال..." : "ورود با حساب گوگل"}</span>
@@ -314,47 +321,58 @@ export const SettingsView: React.FC = () => {
 
       {/* 1.5. Automatic Time, Weekday & Location Timezone */}
       <section className="rounded-3xl surface-card p-6">
-        <div className="flex items-start justify-between flex-wrap gap-3 mb-4">
-          <div>
+        <div className="flex flex-col gap-1.5 mb-4">
+          <div className="flex items-center justify-between gap-3">
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
-              <Globe className="w-5 h-5 text-info" />
+              <Globe className="w-5 h-5 text-info shrink-0" />
               <span>ساعت دقیق، تاریخ و موقعیت مکانی</span>
             </h2>
-            <p className="text-xs text-ink-2 mt-1 leading-6">
-              ساعت و روز هفته به‌طور خودکار با سرور شبکه همگام می‌شوند تا حتی در صورت عقب یا جلو بودن ساعت سیستم شما، زمان و تاریخ کاملاً دقیق باشند.
-            </p>
+            <span
+              className={clsx(
+                "px-3 py-1 rounded-full text-xs font-bold shrink-0",
+                clockSt.source !== "device" ? "bg-ok-soft text-ok" : "bg-surface-2 text-ink-2"
+              )}
+            >
+              {clockSt.source === "gps"
+                ? "پایش زنده موقعیت مکانی"
+                : clockSt.source === "ip"
+                ? "همگام با موقعیت شبکه"
+                : clockSt.source === "server"
+                ? "همگام با ساعت شبکه"
+                : "ساعت سیستم"}
+            </span>
           </div>
-          <span
-            className={clsx(
-              "px-3 py-1 rounded-full text-xs font-bold shrink-0",
-              clockSt.source !== "device" ? "bg-ok-soft text-ok" : "bg-surface-2 text-ink-2"
-            )}
-          >
-            {clockSt.source === "gps"
-              ? "پایش زنده موقعیت مکانی (GPS)"
-              : clockSt.source === "ip"
-              ? "همگام با موقعیت شبکه و ساعت دقیق"
-              : clockSt.source === "server"
-              ? "همگام با ساعت دقیق شبکه"
-              : "ساعت سیستم"}
-          </span>
+          <p className="text-xs text-ink-2 leading-6">
+            ساعت، روز هفته و منطقه زمانی به‌صورت خودکار با شبکه و موقعیت شما همگام می‌شوند تا با تغییر کشور یا عقب بودن ساعت سیستم، همیشه دقیق بمانند.
+          </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center p-4 rounded-2xl bg-app border border-line mb-4">
-          <div className="md:col-span-5 flex items-center gap-3.5">
-            <div className="px-3.5 py-2 rounded-xl bg-surface border border-line font-clock text-2xl font-bold text-accent" dir="ltr">
+        {/* Live Clock + Action Buttons Row */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 rounded-2xl bg-app border border-line mb-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div
+              className="h-12 px-4 rounded-xl bg-surface border border-line font-clock text-2xl font-bold text-accent inline-flex items-center justify-center shrink-0"
+              dir="ltr"
+            >
               {liveTimeStr}
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-bold text-ink-1 truncate">{formatFull(todayKey())}</div>
-              <div className="text-[11px] text-ink-3 mt-0.5 truncate">
-                {getDayParityLabel(todayKey())} · <span className="font-tnum" dir="ltr">{clockSt.timezone}</span>
-                {clockSt.locationLabel ? ` (${clockSt.locationLabel})` : ""}
+              <div className="text-sm font-bold text-ink-1 leading-snug">{formatFull(todayKey())}</div>
+              <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-xs text-ink-3 mt-0.5">
+                <span>{getDayParityLabel(todayKey())}</span>
+                <span>·</span>
+                <span className="font-tnum text-ink-2" dir="ltr">{clockSt.timezone}</span>
+                {clockSt.locationLabel && clockSt.locationLabel !== "GPS" && (
+                  <>
+                    <span>·</span>
+                    <span className="text-ink-3 truncate max-w-[180px]" dir="ltr">{clockSt.locationLabel}</span>
+                  </>
+                )}
               </div>
             </div>
           </div>
 
-          <div className="md:col-span-7 flex flex-wrap items-center justify-end gap-2">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
             <button
               type="button"
               disabled={locating}
@@ -368,10 +386,10 @@ export const SettingsView: React.FC = () => {
                 }
                 addToast(res.message, { type: res.ok ? "default" : "warn" });
               }}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition disabled:opacity-60"
+              className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition disabled:opacity-60"
             >
-              <LocateFixed className="w-3.5 h-3.5" />
-              <span>{locating ? "در حال تشخیص مکان..." : "تنظیم خودکار با موقعیت مکانی"}</span>
+              <LocateFixed className="w-4 h-4 shrink-0" />
+              <span>{locating ? "در حال تشخیص..." : "تنظیم خودکار با موقعیت مکانی"}</span>
             </button>
 
             <button
@@ -381,21 +399,23 @@ export const SettingsView: React.FC = () => {
                 const isAuto = (cfg.timezone || "auto") === "auto";
                 const st = await syncNetworkTime(isAuto);
                 checkDayAndClock(true);
-                const tzNote = isAuto ? ` · منطقه زمانی: ${st.timezone}` : "";
+                const tzNote = isAuto ? ` · ${st.timezone}` : "";
                 addToast(`${formatOffsetBadge(st.offsetMs)}${tzNote}`);
               }}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition disabled:opacity-60"
+              className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition disabled:opacity-60"
             >
-              <RefreshCw className={clsx("w-3.5 h-3.5", clockSt.syncing && "animate-spin")} />
+              <RefreshCw className={clsx("w-4 h-4 shrink-0", clockSt.syncing && "animate-spin")} />
               <span>همگام‌سازی ساعت</span>
             </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+        {/* Pixel-Aligned 2-Column Row: Both columns have identical .sb-label + h-10 control */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
           <div>
-            <label className="block text-xs font-bold text-ink-2 mb-1.5">منطقه زمانی فعال</label>
+            <label htmlFor="tzSelectField" className="sb-label">منطقه زمانی فعال</label>
             <select
+              id="tzSelectField"
               value={cfg.timezone || "auto"}
               onChange={(e) => {
                 if (e.target.value !== "auto") stopLocationWatch();
@@ -403,7 +423,7 @@ export const SettingsView: React.FC = () => {
                 checkDayAndClock(true);
                 addToast("منطقه زمانی و تاریخ به‌روزرسانی شد.");
               }}
-              className="w-full h-10 rounded-xl bg-app border border-line px-3 text-xs text-ink-1 focus:outline-none focus:border-accent"
+              className="sb-field"
             >
               {COMMON_TIMEZONES.map((tz) => (
                 <option key={tz.value} value={tz.value}>
@@ -412,9 +432,15 @@ export const SettingsView: React.FC = () => {
               ))}
             </select>
           </div>
-          <div className="text-xs text-ink-2 bg-app border border-line rounded-xl px-3.5 py-2.5 leading-5">
-            <span className="font-bold text-ink-1">وضعیت دقت ساعت: </span>
-            <span>{formatOffsetBadge(clockSt.offsetMs)}</span>
+
+          <div>
+            <span className="sb-label">وضعیت دقت ساعت</span>
+            <div className="h-10 w-full rounded-xl bg-app border border-line px-3.5 flex items-center justify-between gap-2 text-xs text-ink-2">
+              <span className="truncate">{formatOffsetBadge(clockSt.offsetMs)}</span>
+              <span className="font-tnum text-[11px] text-ink-3 shrink-0" dir="ltr">
+                {clockSt.timezone}
+              </span>
+            </div>
           </div>
         </div>
       </section>
@@ -428,17 +454,18 @@ export const SettingsView: React.FC = () => {
           </h3>
 
           <div>
-            <label className="block text-xs font-bold text-ink-2 mb-1.5">نام نمایشی</label>
+            <label htmlFor="displayNameField" className="sb-label">نام نمایشی</label>
             <input
+              id="displayNameField"
               value={cfg.displayName}
               onChange={(e) => updateSettings({ displayName: e.target.value })}
               placeholder="نام شما برای خوش‌آمدگویی روزانه"
-              className="w-full h-10 rounded-xl bg-app border border-line px-3.5 text-sm text-ink-1 focus:outline-none focus:border-accent"
+              className="sb-field"
             />
           </div>
 
           <div className="flex items-center justify-between gap-3 py-1">
-            <div>
+            <div className="min-w-0">
               <div className="text-xs font-bold text-ink-1">انتقال خودکار کارهای ناتمام</div>
               <div className="text-[11px] text-ink-3 mt-0.5">کارهای انجام‌نشده دیروز صبح خودکار به امروز منتقل شوند</div>
             </div>
@@ -450,7 +477,7 @@ export const SettingsView: React.FC = () => {
           </div>
 
           <div className="flex items-center justify-between gap-3 py-1">
-            <div>
+            <div className="min-w-0">
               <div className="text-xs font-bold text-ink-1">نمایش تاریخ میلادی کنار شمسی</div>
               <div className="text-[11px] text-ink-3 mt-0.5">مناسب برای هماهنگی با جلسات و پروژه‌های بین‌المللی</div>
             </div>
@@ -465,56 +492,62 @@ export const SettingsView: React.FC = () => {
         <section className="rounded-3xl surface-card p-5 flex flex-col gap-4">
           <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
             <Clock className="w-4 h-4 text-info" />
-            <span>ساعات کاری برای چیدمان خودکار</span>
+            <span>ساعات کاری و ظاهر</span>
           </h3>
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-3 gap-2.5 items-end">
             <div>
-              <label className="block text-[11px] font-bold text-ink-2 mb-1.5">شروع روز (ساعت)</label>
+              <label htmlFor="workStartField" className="sb-label truncate">شروع روز</label>
               <input
+                id="workStartField"
                 type="number"
+                dir="ltr"
                 min={4}
                 max={14}
                 value={cfg.workStartHour}
                 onChange={(e) => updateSettings({ workStartHour: Math.max(4, Math.min(14, Number(e.target.value) || 8)) })}
-                className="w-full h-10 rounded-xl bg-app border border-line px-3 text-sm font-tnum text-ink-1"
+                className="sb-field font-tnum text-center"
               />
             </div>
             <div>
-              <label className="block text-[11px] font-bold text-ink-2 mb-1.5">پایان روز (ساعت)</label>
+              <label htmlFor="workEndField" className="sb-label truncate">پایان روز</label>
               <input
+                id="workEndField"
                 type="number"
+                dir="ltr"
                 min={14}
                 max={24}
                 value={cfg.workEndHour}
                 onChange={(e) => updateSettings({ workEndHour: Math.max(14, Math.min(24, Number(e.target.value) || 22)) })}
-                className="w-full h-10 rounded-xl bg-app border border-line px-3 text-sm font-tnum text-ink-1"
+                className="sb-field font-tnum text-center"
               />
             </div>
             <div>
-              <label className="block text-[11px] font-bold text-ink-2 mb-1.5">فاصله بین بازه‌ها</label>
+              <label htmlFor="workBufField" className="sb-label truncate">فاصله (دقیقه)</label>
               <input
+                id="workBufField"
                 type="number"
+                dir="ltr"
                 min={0}
                 max={45}
                 value={cfg.blockBufferMin}
                 onChange={(e) => updateSettings({ blockBufferMin: Math.max(0, Math.min(45, Number(e.target.value) || 10)) })}
-                className="w-full h-10 rounded-xl bg-app border border-line px-3 text-sm font-tnum text-ink-1"
+                className="sb-field font-tnum text-center"
               />
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-bold text-ink-2 mb-2 flex items-center gap-1.5">
+          <div className="mt-auto">
+            <span className="sb-label flex items-center gap-1.5">
               <Palette className="w-3.5 h-3.5 text-purple" />
               <span>پوسته رنگی رابط کاربری</span>
-            </label>
+            </span>
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => setTheme("dark")}
                 className={clsx(
-                  "flex items-center justify-center gap-2 h-11 rounded-xl border text-xs font-bold transition",
+                  "flex items-center justify-center gap-2 h-10 rounded-xl border text-xs font-bold transition",
                   cfg.theme === "dark"
                     ? "bg-accent-soft border-accent text-accent"
                     : "bg-app border-line text-ink-2 hover:border-line-strong"
@@ -527,7 +560,7 @@ export const SettingsView: React.FC = () => {
                 type="button"
                 onClick={() => setTheme("light")}
                 className={clsx(
-                  "flex items-center justify-center gap-2 h-11 rounded-xl border text-xs font-bold transition",
+                  "flex items-center justify-center gap-2 h-10 rounded-xl border text-xs font-bold transition",
                   cfg.theme === "light"
                     ? "bg-accent-soft border-accent text-accent"
                     : "bg-app border-line text-ink-2 hover:border-line-strong"
@@ -543,80 +576,102 @@ export const SettingsView: React.FC = () => {
 
       {/* 3. Pomodoro & Templates */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        <section className="rounded-3xl surface-card p-5 flex flex-col gap-3.5">
+        <section className="rounded-3xl surface-card p-5 flex flex-col gap-4">
           <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
             <Timer className="w-4 h-4 text-warn" />
             <span>تایمر تمرکز و هشدار صوتی</span>
           </h3>
-          <div className="grid grid-cols-3 gap-2.5">
+
+          <div className="grid grid-cols-3 gap-2.5 items-end">
             <div>
-              <label className="block text-[11px] font-bold text-ink-2 mb-1">تمرکز (دقیقه)</label>
+              <label htmlFor="pomoMinField" className="sb-label truncate">تمرکز (دقیقه)</label>
               <input
+                id="pomoMinField"
                 type="number"
+                dir="ltr"
                 min={5}
                 max={120}
                 value={cfg.pomodoroMin}
                 onChange={(e) => updateSettings({ pomodoroMin: Math.max(5, Number(e.target.value) || 25) })}
-                className="w-full h-9 rounded-xl bg-app border border-line px-2.5 text-xs font-tnum text-ink-1"
+                className="sb-field font-tnum text-center"
               />
             </div>
             <div>
-              <label className="block text-[11px] font-bold text-ink-2 mb-1">استراحت کوتاه</label>
+              <label htmlFor="shortBreakField" className="sb-label truncate">استراحت کوتاه</label>
               <input
+                id="shortBreakField"
                 type="number"
+                dir="ltr"
                 min={1}
                 max={30}
                 value={cfg.shortBreakMin}
                 onChange={(e) => updateSettings({ shortBreakMin: Math.max(1, Number(e.target.value) || 5) })}
-                className="w-full h-9 rounded-xl bg-app border border-line px-2.5 text-xs font-tnum text-ink-1"
+                className="sb-field font-tnum text-center"
               />
             </div>
             <div>
-              <label className="block text-[11px] font-bold text-ink-2 mb-1">استراحت بلند</label>
+              <label htmlFor="longBreakField" className="sb-label truncate">استراحت بلند</label>
               <input
+                id="longBreakField"
                 type="number"
+                dir="ltr"
                 min={5}
                 max={60}
                 value={cfg.longBreakMin}
                 onChange={(e) => updateSettings({ longBreakMin: Math.max(5, Number(e.target.value) || 15) })}
-                className="w-full h-9 rounded-xl bg-app border border-line px-2.5 text-xs font-tnum text-ink-1"
+                className="sb-field font-tnum text-center"
               />
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <select
-              value={cfg.alarmSound}
-              onChange={(e) => updateSettings({ alarmSound: e.target.value as AlarmSoundType })}
-              className="flex-1 h-9 rounded-xl bg-app border border-line px-3 text-xs text-ink-1"
-            >
-              <option value="synth-bell">زنگ کلاسیک ملایم</option>
-              <option value="synth-digital">هشدار دیجیتال شفاف</option>
-              <option value="synth-zen">نوای ذن آرام</option>
-              <option value="custom-file">فایل صوتی انتخابی</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => playChimeOnce(cfg.alarmSound)}
-              className="inline-flex items-center gap-1 h-9 px-3 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1"
-            >
-              <Volume2 className="w-3.5 h-3.5" />
-              <span>تست</span>
-            </button>
+          <div>
+            <label htmlFor="alarmSoundField" className="sb-label">صدای هشدار پایان تایمر</label>
+            <div className="flex items-center gap-2">
+              <select
+                id="alarmSoundField"
+                value={cfg.alarmSound}
+                onChange={(e) => updateSettings({ alarmSound: e.target.value as AlarmSoundType })}
+                className="sb-field flex-1"
+              >
+                <option value="synth-bell">زنگ کلاسیک ملایم</option>
+                <option value="synth-digital">هشدار دیجیتال شفاف</option>
+                <option value="synth-zen">نوای ذن آرام</option>
+                <option value="custom-file">فایل صوتی انتخابی</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => playChimeOnce(cfg.alarmSound)}
+                className="inline-flex items-center justify-center gap-1.5 h-10 px-3.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 shrink-0"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>تست</span>
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2 text-[11px] text-ink-3 pt-1">
-            <span>فایل صوتی دلخواه (MP3/WAV)</span>
-            <input type="file" accept="audio/*" onChange={handleUploadAlarm} className="max-w-[175px] text-[11px]" />
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <div className="min-w-0">
+              <div className="text-xs text-ink-2">فایل صوتی دلخواه (MP3/WAV)</div>
+              {customAlarmName && <div className="text-[11px] text-ok truncate mt-0.5">{customAlarmName}</div>}
+            </div>
+            <button
+              type="button"
+              onClick={() => alarmFileRef.current?.click()}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 shrink-0"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>انتخاب فایل</span>
+            </button>
+            <input ref={alarmFileRef} type="file" accept="audio/*" onChange={handleUploadAlarm} className="hidden" />
           </div>
         </section>
 
-        <section className="rounded-3xl surface-card p-5 flex flex-col gap-3">
+        <section className="rounded-3xl surface-card p-5 flex flex-col gap-3.5">
           <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
             <LayoutTemplate className="w-4 h-4 text-info" />
             <span>قالب‌های برنامه روزانه</span>
           </h3>
-          <div className="flex flex-col gap-2 max-h-56 overflow-y-auto">
+          <div className="flex flex-col gap-2 max-h-60 overflow-y-auto">
             {data.templates.map((tpl) => (
               <div
                 key={tpl.id}
@@ -640,21 +695,22 @@ export const SettingsView: React.FC = () => {
                   </div>
                   <div className="text-[11px] text-ink-3 font-tnum mt-0.5">{toFaDigits(tpl.blocks.length)} بازه زمانی</div>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => {
                       applyTemplateToDay(data.selectedDate || todayKey(), tpl.id);
                       setRoute("today");
                     }}
-                    className="h-7 px-2.5 rounded-lg bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1"
+                    className="h-8 px-3 rounded-lg bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1"
                   >
                     اعمال
                   </button>
                   <button
                     type="button"
+                    aria-label="حذف قالب"
                     onClick={() => deleteTemplate(tpl.id)}
-                    className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-danger hover:bg-danger-soft"
+                    className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-danger hover:bg-danger-soft"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -679,13 +735,13 @@ export const SettingsView: React.FC = () => {
           )}
         </div>
 
-        <div className="p-3.5 rounded-2xl bg-app border border-line flex flex-col sm:flex-row sm:items-center gap-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
           <input
             type="password"
             value={passphraseInput}
             onChange={(e) => setPassphraseInput(e.target.value)}
             placeholder="رمزعبور رمزنگاری شخصی (اختیاری برای قفل داده‌های ابری و بکاپ)..."
-            className="flex-1 h-9 rounded-xl bg-surface border border-line px-3 text-xs text-ink-1 focus:outline-none focus:border-accent"
+            className="sb-field flex-1"
           />
           <button
             type="button"
@@ -696,13 +752,13 @@ export const SettingsView: React.FC = () => {
               addToast(active ? "رمزنگاری شخصی فعال شد." : "رمزنگاری شخصی غیرفعال شد.");
               if (googleProfile && active) pushToGoogleNow(true);
             }}
-            className="h-9 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 shrink-0"
+            className="h-10 px-5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 shrink-0"
           >
             اعمال رمز
           </button>
         </div>
 
-        <div className="flex items-center justify-between flex-wrap gap-3 pt-1">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-line">
           <div className="flex items-center gap-2 text-xs text-ink-2">
             <Database className="w-4 h-4 text-ink-3" />
             <span>خروجی و بازیابی کامل اطلاعات</span>

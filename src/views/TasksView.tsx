@@ -216,13 +216,13 @@ export const TasksView: React.FC = () => {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="جستجو در عنوان، توضیحات یا برچسب..."
-            className="w-full rounded-xl bg-surface border border-line pr-9 pl-3 py-2 text-xs text-ink-1 placeholder:text-ink-3 focus:outline-none focus:border-accent"
+            className="w-full h-10 rounded-xl bg-surface border border-line pr-9 pl-3 text-xs text-ink-1 placeholder:text-ink-3 focus:outline-none focus:border-accent"
           />
         </div>
         <select
           value={projectId}
           onChange={(e) => setProjectId(e.target.value)}
-          className="rounded-xl bg-surface border border-line px-3 py-2 text-xs text-ink-1 focus:outline-none focus:border-accent"
+          className="h-10 min-w-[180px] rounded-xl bg-surface border border-line px-3 text-xs text-ink-1 focus:outline-none focus:border-accent"
         >
           <option value="">همه پروژه‌ها</option>
           {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}

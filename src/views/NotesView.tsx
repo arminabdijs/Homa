@@ -120,7 +120,7 @@ export const NotesView: React.FC = () => {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="جستجوی یادداشت..."
-                  className="w-full rounded-xl bg-app border border-line pr-9 pl-3 py-2 text-xs text-ink-1 focus:outline-none focus:border-accent"
+                  className="w-full h-9 rounded-xl bg-app border border-line pr-9 pl-3 text-xs text-ink-1 focus:outline-none focus:border-accent"
                 />
               </div>
               <button
@@ -220,7 +220,7 @@ export const NotesView: React.FC = () => {
                     <select
                       value={activeNote.projectId || ""}
                       onChange={(e) => updateNote(activeNote.id, { projectId: e.target.value || null })}
-                      className="rounded-lg bg-app border border-line px-2.5 py-1 text-xs text-ink-2 focus:outline-none"
+                      className="h-8 rounded-lg bg-app border border-line px-2.5 text-xs text-ink-2 focus:outline-none focus:border-accent"
                     >
                       <option value="">پروژه مرتبط: هیچ‌کدام</option>
                       {data.projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
@@ -230,12 +230,12 @@ export const NotesView: React.FC = () => {
 
                   {!preview && (
                     <div className="flex items-center gap-1">
-                      <button type="button" title="تیتر" onClick={() => insertSyntax("## ")} className="w-7 h-7 rounded-lg bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"><Heading2 className="w-3.5 h-3.5" /></button>
-                      <button type="button" title="بولد" onClick={() => insertSyntax("**", "**")} className="w-7 h-7 rounded-lg bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"><Bold className="w-3.5 h-3.5" /></button>
-                      <button type="button" title="ایتالیک" onClick={() => insertSyntax("*", "*")} className="w-7 h-7 rounded-lg bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"><Italic className="w-3.5 h-3.5" /></button>
-                      <button type="button" title="کد" onClick={() => insertSyntax("`", "`")} className="w-7 h-7 rounded-lg bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"><Code className="w-3.5 h-3.5" /></button>
-                      <button type="button" title="نقل‌قول" onClick={() => insertSyntax("> ")} className="w-7 h-7 rounded-lg bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"><Quote className="w-3.5 h-3.5" /></button>
-                      <button type="button" title="چک‌لیست" onClick={() => insertSyntax("- [ ] ")} className="w-7 h-7 rounded-lg bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"><ListChecks className="w-3.5 h-3.5" /></button>
+                      <button type="button" title="تیتر" onClick={() => insertSyntax("## ")} className="w-8 h-8 rounded-lg bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"><Heading2 className="w-3.5 h-3.5" /></button>
+                      <button type="button" title="بولد" onClick={() => insertSyntax("**", "**")} className="w-8 h-8 rounded-lg bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"><Bold className="w-3.5 h-3.5" /></button>
+                      <button type="button" title="ایتالیک" onClick={() => insertSyntax("*", "*")} className="w-8 h-8 rounded-lg bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"><Italic className="w-3.5 h-3.5" /></button>
+                      <button type="button" title="کد" onClick={() => insertSyntax("`", "`")} className="w-8 h-8 rounded-lg bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"><Code className="w-3.5 h-3.5" /></button>
+                      <button type="button" title="نقل‌قول" onClick={() => insertSyntax("> ")} className="w-8 h-8 rounded-lg bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"><Quote className="w-3.5 h-3.5" /></button>
+                      <button type="button" title="چک‌لیست" onClick={() => insertSyntax("- [ ] ")} className="w-8 h-8 rounded-lg bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"><ListChecks className="w-3.5 h-3.5" /></button>
                     </div>
                   )}
                 </div>

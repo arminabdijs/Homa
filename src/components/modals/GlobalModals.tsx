@@ -297,22 +297,22 @@ export const GlobalModals: React.FC = () => {
             className="flex flex-col gap-3"
           >
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1">عنوان وظیفه</label>
+              <label className="sb-label">عنوان وظیفه</label>
               <input
                 autoFocus
                 value={tTitle}
                 onChange={(e) => setTTitle(e.target.value)}
                 placeholder="مثال: طراحی معماری ماژول احراز هویت"
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1 focus:outline-none focus:border-accent"
+                className="sb-field"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-3 items-end">
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">اولویت</label>
+                <label className="sb-label">اولویت</label>
                 <select
                   value={tPrio}
                   onChange={(e) => setTPrio(Number(e.target.value) as TaskPriority)}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                  className="sb-field"
                 >
                   {([1, 2, 3, 4] as TaskPriority[]).map((p) => (
                     <option key={p} value={p}>{PRIORITY_META[p].label}</option>
@@ -320,33 +320,33 @@ export const GlobalModals: React.FC = () => {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">پروژه</label>
+                <label className="sb-label">پروژه</label>
                 <select
                   value={tProj}
                   onChange={(e) => setTProj(e.target.value)}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                  className="sb-field"
                 >
                   <option value="">بدون پروژه</option>
                   {state.projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
                 </select>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-3 items-end">
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">سررسید (شمسی)</label>
+                <label className="sb-label">سررسید (شمسی)</label>
                 <input
                   dir="ltr"
                   value={tDue}
                   onChange={(e) => setTDue(e.target.value)}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs font-tnum text-ink-1"
+                  className="sb-field font-tnum text-center"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">تخمین زمان</label>
+                <label className="sb-label">تخمین زمان</label>
                 <select
                   value={tEst}
                   onChange={(e) => setTEst(Number(e.target.value))}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                  className="sb-field"
                 >
                   {[15, 30, 45, 60, 90, 120].map((m) => (
                     <option key={m} value={m}>{toFaDigits(m)} دقیقه</option>
@@ -354,13 +354,13 @@ export const GlobalModals: React.FC = () => {
                 </select>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-3 items-end">
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">تکرار خودکار</label>
+                <label className="sb-label">تکرار خودکار</label>
                 <select
                   value={tRec}
                   onChange={(e) => setTRec(e.target.value as RecurrenceType)}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                  className="sb-field"
                 >
                   {(Object.keys(RECURRENCE_LABELS) as RecurrenceType[]).map((k) => (
                     <option key={k} value={k}>{RECURRENCE_LABELS[k]}</option>
@@ -368,30 +368,30 @@ export const GlobalModals: React.FC = () => {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">برچسب‌ها (با ویرگول)</label>
+                <label className="sb-label">برچسب‌ها (با ویرگول)</label>
                 <input
                   value={tTags}
                   onChange={(e) => setTTags(e.target.value)}
                   placeholder="توسعه، فوری"
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                  className="sb-field"
                 />
               </div>
             </div>
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1">توضیحات</label>
+              <label className="sb-label">توضیحات</label>
               <textarea
                 rows={2}
                 value={tNotes}
                 onChange={(e) => setTNotes(e.target.value)}
                 placeholder="نکات تکمیلی..."
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                className="sb-textarea"
               />
             </div>
             <div className="flex justify-end gap-2 pt-3 border-t border-line">
-              <button type="button" onClick={closeTaskModal} className="px-3.5 py-2 rounded-xl text-xs text-ink-2 hover:text-ink-1">
+              <button type="button" onClick={closeTaskModal} className="h-9 px-4 rounded-xl text-xs font-bold text-ink-2 hover:bg-surface-2 hover:text-ink-1 transition hover:text-ink-1">
                 انصراف
               </button>
-              <button type="submit" className="px-4 py-2 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold">
+              <button type="submit" className="h-9 px-5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold">
                 ثبت وظیفه
               </button>
             </div>
@@ -423,41 +423,43 @@ export const GlobalModals: React.FC = () => {
             className="flex flex-col gap-3"
           >
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1">عنوان فعالیت</label>
+              <label className="sb-label">عنوان فعالیت</label>
               <input
                 autoFocus
                 value={bTitle}
                 onChange={(e) => setBTitle(e.target.value)}
                 placeholder="مثال: توسعه هسته و بازبینی کدها"
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1 focus:outline-none focus:border-accent"
+                className="sb-field"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2.5" dir="ltr">
+            <div className="grid grid-cols-2 gap-3 items-end">
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1 text-right">ساعت شروع</label>
+                <label className="sb-label">ساعت شروع</label>
                 <input
                   type="time"
+                  dir="ltr"
                   value={bStart}
                   onChange={(e) => setBStart(e.target.value)}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs font-tnum text-ink-1"
+                  className="sb-field font-tnum text-center"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1 text-right">ساعت پایان</label>
+                <label className="sb-label">ساعت پایان</label>
                 <input
                   type="time"
+                  dir="ltr"
                   value={bEnd}
                   onChange={(e) => setBEnd(e.target.value)}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs font-tnum text-ink-1"
+                  className="sb-field font-tnum text-center"
                 />
               </div>
             </div>
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1">دسته‌بندی</label>
+              <label className="sb-label">دسته‌بندی</label>
               <select
                 value={bType}
                 onChange={(e) => setBType(e.target.value as BlockType)}
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                className="sb-field"
               >
                 {(Object.keys(BLOCK_TYPES) as BlockType[]).map((k) => (
                   <option key={k} value={k}>{BLOCK_TYPES[k].label}</option>
@@ -480,10 +482,10 @@ export const GlobalModals: React.FC = () => {
                 )}
               </div>
               <div className="flex gap-2">
-                <button type="button" onClick={closeBlockModal} className="px-3.5 py-2 rounded-xl text-xs text-ink-2">
+                <button type="button" onClick={closeBlockModal} className="h-9 px-4 rounded-xl text-xs font-bold text-ink-2 hover:bg-surface-2 hover:text-ink-1 transition">
                   انصراف
                 </button>
-                <button type="submit" className="px-4 py-2 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold">
+                <button type="submit" className="h-9 px-5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold">
                   {blockModalDraft.blockId ? "ذخیره تغییرات" : "ثبت بازه"}
                 </button>
               </div>
@@ -505,22 +507,22 @@ export const GlobalModals: React.FC = () => {
             className="flex flex-col gap-3"
           >
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1">نام عادت</label>
+              <label className="sb-label">نام عادت</label>
               <input
                 autoFocus
                 value={hTitle}
                 onChange={(e) => setHTitle(e.target.value)}
                 placeholder="مثال: ۱ ساعت تمرین زبان انگلیسی"
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1 focus:outline-none focus:border-accent"
+                className="sb-field"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-3 items-end">
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">تکرار</label>
+                <label className="sb-label">تکرار</label>
                 <select
                   value={hFreq}
                   onChange={(e) => setHFreq(e.target.value as HabitFrequency)}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                  className="sb-field"
                 >
                   <option value="daily">روزانه</option>
                   <option value="even">روزهای زوج</option>
@@ -529,40 +531,40 @@ export const GlobalModals: React.FC = () => {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">هدف عددی روزانه</label>
+                <label className="sb-label">هدف عددی روزانه</label>
                 <input
                   type="number"
                   min={1}
                   max={50}
                   value={hTarget}
                   onChange={(e) => setHTarget(Math.max(1, Number(e.target.value) || 1))}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs font-tnum text-ink-1"
+                  className="sb-field font-tnum text-center"
                 />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-3 items-end">
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">دسته‌بندی</label>
+                <label className="sb-label">دسته‌بندی</label>
                 <input
                   value={hCat}
                   onChange={(e) => setHCat(e.target.value)}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                  className="sb-field"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">رنگ شاخص</label>
+                <label className="sb-label">رنگ شاخص</label>
                 <select
                   value={hColor}
                   onChange={(e) => setHColor(e.target.value)}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                  className="sb-field"
                 >
                   {COLOR_SWATCHES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                 </select>
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-3 border-t border-line">
-              <button type="button" onClick={closeHabitModal} className="px-3.5 py-2 text-xs text-ink-2">انصراف</button>
-              <button type="submit" className="px-4 py-2 rounded-xl bg-accent text-accent-fg text-xs font-bold">{editingHabit ? "ذخیره تغییرات" : "ثبت عادت"}</button>
+              <button type="button" onClick={closeHabitModal} className="h-9 px-4 rounded-xl text-xs font-bold text-ink-2 hover:bg-surface-2 hover:text-ink-1 transition">انصراف</button>
+              <button type="submit" className="h-9 px-5 rounded-xl bg-accent text-accent-fg text-xs font-bold">{editingHabit ? "ذخیره تغییرات" : "ثبت عادت"}</button>
             </div>
           </form>
         </ModalShell>
@@ -593,30 +595,30 @@ export const GlobalModals: React.FC = () => {
             className="flex flex-col gap-3"
           >
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1">نام پروژه</label>
+              <label className="sb-label">نام پروژه</label>
               <input
                 autoFocus
                 value={pTitle}
                 onChange={(e) => setPTitle(e.target.value)}
                 placeholder="مثال: راه‌اندازی نسخه ۳ وب‌اپ"
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1 focus:outline-none focus:border-accent"
+                className="sb-field"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-3 items-end">
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">حوزه (Area)</label>
+                <label className="sb-label">حوزه (Area)</label>
                 <input
                   value={pArea}
                   onChange={(e) => setPArea(e.target.value)}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                  className="sb-field"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">وضعیت</label>
+                <label className="sb-label">وضعیت</label>
                 <select
                   value={pStatus}
                   onChange={(e) => setPStatus(e.target.value as ProjectStatus)}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                  className="sb-field"
                 >
                   <option value="active">فعال</option>
                   <option value="paused">متوقف</option>
@@ -624,40 +626,40 @@ export const GlobalModals: React.FC = () => {
                 </select>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-3 items-end">
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">موعد تحویل (شمسی)</label>
+                <label className="sb-label">موعد تحویل (شمسی)</label>
                 <input
                   dir="ltr"
                   value={pDeadline}
                   onChange={(e) => setPDeadline(e.target.value)}
                   placeholder="1405/12/20"
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs font-tnum text-ink-1"
+                  className="sb-field font-tnum text-center"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">رنگ پروژه</label>
+                <label className="sb-label">رنگ پروژه</label>
                 <select
                   value={pColor}
                   onChange={(e) => setPColor(e.target.value)}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                  className="sb-field"
                 >
                   {COLOR_SWATCHES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                 </select>
               </div>
             </div>
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1">توضیحات</label>
+              <label className="sb-label">توضیحات</label>
               <textarea
                 rows={3}
                 value={pDesc}
                 onChange={(e) => setPDesc(e.target.value)}
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                className="sb-textarea"
               />
             </div>
             <div className="flex justify-end gap-2 pt-3 border-t border-line">
-              <button type="button" onClick={closeProjectModal} className="px-3.5 py-2 text-xs text-ink-2">انصراف</button>
-              <button type="submit" className="px-4 py-2 rounded-xl bg-accent text-accent-fg text-xs font-bold">
+              <button type="button" onClick={closeProjectModal} className="h-9 px-4 rounded-xl text-xs font-bold text-ink-2 hover:bg-surface-2 hover:text-ink-1 transition">انصراف</button>
+              <button type="submit" className="h-9 px-5 rounded-xl bg-accent text-accent-fg text-xs font-bold">
                 {editingProject ? "ذخیره تغییرات" : "ایجاد پروژه"}
               </button>
             </div>
@@ -678,46 +680,60 @@ export const GlobalModals: React.FC = () => {
             className="flex flex-col gap-3"
           >
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1">عنوان هدف</label>
+              <label className="sb-label">عنوان هدف</label>
               <input
                 autoFocus
                 value={gTitle}
                 onChange={(e) => setGTitle(e.target.value)}
                 placeholder="مثال: ۶۰ ساعت مطالعه زبان انگلیسی"
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                className="sb-field"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className={clsx("grid gap-3 items-end", editingGoal ? "grid-cols-3" : "grid-cols-2")}>
+              {editingGoal && (
+                <div>
+                  <label className="sb-label">مقدار فعلی</label>
+                  <input
+                    type="number"
+                    dir="ltr"
+                    min={0}
+                    value={gCurrent}
+                    onChange={(e) => setGCurrent(Math.max(0, Number(e.target.value) || 0))}
+                    className="sb-field font-tnum text-center"
+                  />
+                </div>
+              )}
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">مقدار هدف</label>
+                <label className="sb-label">مقدار هدف</label>
                 <input
                   type="number"
+                  dir="ltr"
                   min={1}
                   value={gTarget}
                   onChange={(e) => setGTarget(Math.max(1, Number(e.target.value) || 1))}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs font-tnum text-ink-1"
+                  className="sb-field font-tnum text-center"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1">واحد</label>
+                <label className="sb-label">واحد</label>
                 <input
                   value={gUnit}
                   onChange={(e) => setGUnit(e.target.value)}
-                  className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                  className="sb-field"
                 />
               </div>
             </div>
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1">بازه زمانی</label>
+              <label className="sb-label">بازه زمانی</label>
               <input
                 value={gQuarter}
                 onChange={(e) => setGQuarter(e.target.value)}
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                className="sb-field"
               />
             </div>
             <div className="flex justify-end gap-2 pt-3 border-t border-line">
-              <button type="button" onClick={closeGoalModal} className="px-3.5 py-2 text-xs text-ink-2">انصراف</button>
-              <button type="submit" className="px-4 py-2 rounded-xl bg-accent text-accent-fg text-xs font-bold">{editingGoal ? "ذخیره تغییرات" : "ثبت هدف"}</button>
+              <button type="button" onClick={closeGoalModal} className="h-9 px-4 rounded-xl text-xs font-bold text-ink-2 hover:bg-surface-2 hover:text-ink-1 transition">انصراف</button>
+              <button type="submit" className="h-9 px-5 rounded-xl bg-accent text-accent-fg text-xs font-bold">{editingGoal ? "ذخیره تغییرات" : "ثبت هدف"}</button>
             </div>
           </form>
         </ModalShell>
@@ -736,28 +752,28 @@ export const GlobalModals: React.FC = () => {
           >
             <p className="text-xs text-ink-2">ثبت بازتاب روزانه برای {formatFull(selDate)}</p>
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1">مهم‌ترین دستاوردهای امروز</label>
+              <label className="sb-label">مهم‌ترین دستاوردهای امروز</label>
               <textarea
                 rows={3}
                 value={sdWins}
                 onChange={(e) => setSdWins(e.target.value)}
                 placeholder="چه کارهایی امروز به خوبی پیش رفت؟"
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                className="sb-textarea"
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1">درس‌ها و بهبود برای فردا</label>
+              <label className="sb-label">درس‌ها و بهبود برای فردا</label>
               <textarea
                 rows={3}
                 value={sdLessons}
                 onChange={(e) => setSdLessons(e.target.value)}
                 placeholder="فردا چه چیزی را بهتر انجام می‌دهم؟"
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1"
+                className="sb-textarea"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1.5">حال روحی (۱ تا ۵)</label>
+                <label className="sb-label">حال روحی (۱ تا ۵)</label>
                 <div className="flex gap-1.5">
                   {[1, 2, 3, 4, 5].map((n) => (
                     <button
@@ -777,7 +793,7 @@ export const GlobalModals: React.FC = () => {
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-bold text-ink-2 mb-1.5">سطح انرژی (۱ تا ۵)</label>
+                <label className="sb-label">سطح انرژی (۱ تا ۵)</label>
                 <div className="flex gap-1.5">
                   {[1, 2, 3, 4, 5].map((n) => (
                     <button
@@ -798,8 +814,8 @@ export const GlobalModals: React.FC = () => {
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-3 border-t border-line">
-              <button type="button" onClick={() => setShutdownModalOpen(false)} className="px-3.5 py-2 text-xs text-ink-2">انصراف</button>
-              <button type="submit" className="px-4 py-2 rounded-xl bg-accent text-accent-fg text-xs font-bold">ذخیره جمع‌بندی</button>
+              <button type="button" onClick={() => setShutdownModalOpen(false)} className="h-9 px-4 rounded-xl text-xs font-bold text-ink-2 hover:bg-surface-2 hover:text-ink-1 transition">انصراف</button>
+              <button type="submit" className="h-9 px-5 rounded-xl bg-accent text-accent-fg text-xs font-bold">ذخیره جمع‌بندی</button>
             </div>
           </form>
         </ModalShell>
@@ -876,7 +892,7 @@ export const GlobalModals: React.FC = () => {
             <button
               type="button"
               onClick={() => dismissTimerAlarm(true)}
-              className="px-4 py-2 rounded-xl bg-accent text-accent-fg text-xs font-bold"
+              className="h-9 px-5 rounded-xl bg-accent text-accent-fg text-xs font-bold"
             >
               {timer.alarmFinishedMode === "shortBreak" || timer.alarmFinishedMode === "longBreak"
                 ? "قطع صدا و شروع تمرکز"

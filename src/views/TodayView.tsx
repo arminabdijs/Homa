@@ -303,7 +303,7 @@ export const TodayView: React.FC = () => {
               value={day.focus}
               onChange={(e) => updateDayFocus(dateKey, e.target.value)}
               placeholder="اگر امروز فقط یک دستاورد بزرگ داشته باشید، چیست؟"
-              className="w-full rounded-xl bg-app border border-line px-4 py-3 text-sm text-ink-1 placeholder:text-ink-3 focus:outline-none focus:border-accent transition"
+              className="sb-field h-11 px-4 text-sm"
             />
           </div>
 

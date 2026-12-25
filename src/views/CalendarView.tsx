@@ -170,9 +170,9 @@ export const CalendarView: React.FC = () => {
                     value={tplName}
                     onChange={(e) => setTplName(e.target.value)}
                     placeholder="نام قالب (مثلاً: روز زوج)..."
-                    className="flex-1 rounded-xl bg-app border border-line px-2.5 py-1.5 text-xs text-ink-1 focus:outline-none focus:border-accent"
+                    className="sb-field-sm flex-1"
                   />
-                  <button type="submit" className="px-3 py-1.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg shadow-sm shadow-none text-xs font-bold">
+                  <button type="submit" className="h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold shrink-0">
                     ذخیره
                   </button>
                 </form>

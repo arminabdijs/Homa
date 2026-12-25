@@ -53,21 +53,21 @@ export const TaskInspectorDrawer: React.FC = () => {
 
         <div className="flex-1 overflow-y-auto p-5 flex flex-col gap-4">
           <div>
-            <label className="block text-xs font-bold text-ink-2 mb-1.5">عنوان وظیفه</label>
+            <label className="sb-label">عنوان وظیفه</label>
             <input
               value={task.title}
               onChange={(e) => updateTask(task.id, { title: e.target.value })}
-              className="w-full rounded-xl bg-app border border-line px-3 py-2 text-sm text-ink-1 focus:outline-none focus:border-accent"
+              className="sb-field text-sm font-bold"
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 items-start">
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1.5">وضعیت</label>
+              <label className="sb-label">وضعیت</label>
               <select
                 value={task.status}
                 onChange={(e) => updateTask(task.id, { status: e.target.value as TaskStatus })}
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1 focus:outline-none focus:border-accent"
+                className="sb-field"
               >
                 {(Object.keys(STATUS_META) as TaskStatus[]).map((k) => (
                   <option key={k} value={k}>{STATUS_META[k].label}</option>
@@ -75,11 +75,11 @@ export const TaskInspectorDrawer: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1.5">اولویت</label>
+              <label className="sb-label">اولویت</label>
               <select
                 value={task.priority}
                 onChange={(e) => updateTask(task.id, { priority: Number(e.target.value) as TaskPriority })}
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1 focus:outline-none focus:border-accent"
+                className="sb-field"
               >
                 {([1, 2, 3, 4] as TaskPriority[]).map((p) => (
                   <option key={p} value={p}>{PRIORITY_META[p].label}</option>
@@ -88,13 +88,13 @@ export const TaskInspectorDrawer: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 items-start">
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1.5">پروژه</label>
+              <label className="sb-label">پروژه</label>
               <select
                 value={task.projectId || ""}
                 onChange={(e) => updateTask(task.id, { projectId: e.target.value || null })}
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1 focus:outline-none focus:border-accent"
+                className="sb-field"
               >
                 <option value="">بدون پروژه</option>
                 {projects.map((p) => (
@@ -103,11 +103,11 @@ export const TaskInspectorDrawer: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1.5">تخمین زمان</label>
+              <label className="sb-label">تخمین زمان</label>
               <select
                 value={task.estimateMin}
                 onChange={(e) => updateTask(task.id, { estimateMin: Number(e.target.value) })}
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1 focus:outline-none focus:border-accent"
+                className="sb-field"
               >
                 {[15, 30, 45, 60, 90, 120, 180].map((m) => (
                   <option key={m} value={m}>{toFaDigits(m)} دقیقه</option>
@@ -116,9 +116,9 @@ export const TaskInspectorDrawer: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 items-start">
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1.5">سررسید (شمسی)</label>
+              <label className="sb-label">سررسید (شمسی)</label>
               <input
                 dir="ltr"
                 value={task.dueDate}
@@ -130,7 +130,7 @@ export const TaskInspectorDrawer: React.FC = () => {
                   const norm = normalizeDateKey(raw);
                   if (norm) updateTask(task.id, { dueDate: norm });
                 }}
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs font-tnum text-ink-1 focus:outline-none focus:border-accent"
+                className="sb-field font-tnum text-center"
               />
               <div className="flex gap-1.5 mt-1.5">
                 <button
@@ -157,11 +157,11 @@ export const TaskInspectorDrawer: React.FC = () => {
               </div>
             </div>
             <div>
-              <label className="block text-xs font-bold text-ink-2 mb-1.5">تکرار خودکار</label>
+              <label className="sb-label">تکرار خودکار</label>
               <select
                 value={task.recurrence}
                 onChange={(e) => updateTask(task.id, { recurrence: e.target.value as RecurrenceType })}
-                className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs text-ink-1 focus:outline-none focus:border-accent"
+                className="sb-field"
               >
                 {(Object.keys(RECURRENCE_LABELS) as RecurrenceType[]).map((k) => (
                   <option key={k} value={k}>{RECURRENCE_LABELS[k]}</option>
@@ -219,11 +219,11 @@ export const TaskInspectorDrawer: React.FC = () => {
                 value={subInput}
                 onChange={(e) => setSubInput(e.target.value)}
                 placeholder="افزودن زیرکار جدید..."
-                className="flex-1 rounded-xl bg-app border border-line px-3 py-1.5 text-xs text-ink-1 focus:outline-none focus:border-accent"
+                className="sb-field-sm flex-1"
               />
               <button
                 type="submit"
-                className="px-3 py-1.5 rounded-xl bg-surface-2 border border-line text-xs font-bold text-ink-1 hover:bg-elevated"
+                className="h-9 px-3.5 rounded-xl bg-surface-2 border border-line text-xs font-bold text-ink-1 hover:bg-elevated shrink-0"
               >
                 افزودن
               </button>
@@ -232,7 +232,7 @@ export const TaskInspectorDrawer: React.FC = () => {
 
           {/* Tags */}
           <div>
-            <label className="block text-xs font-bold text-ink-2 mb-1.5">برچسب‌ها</label>
+            <label className="sb-label">برچسب‌ها</label>
             <div className="flex flex-wrap gap-1.5 mb-2">
               {task.tags.map((tg) => (
                 <span
@@ -259,11 +259,11 @@ export const TaskInspectorDrawer: React.FC = () => {
                 value={tagInput}
                 onChange={(e) => setTagInput(e.target.value)}
                 placeholder="نام برچسب (مثلاً: توسعه، فوری)..."
-                className="flex-1 rounded-xl bg-app border border-line px-3 py-1.5 text-xs text-ink-1 focus:outline-none focus:border-accent"
+                className="sb-field-sm flex-1"
               />
               <button
                 type="submit"
-                className="px-3 py-1.5 rounded-xl bg-surface-2 border border-line text-xs font-bold text-ink-1 hover:bg-elevated"
+                className="h-9 px-3.5 rounded-xl bg-surface-2 border border-line text-xs font-bold text-ink-1 hover:bg-elevated shrink-0"
               >
                 افزودن
               </button>
@@ -272,13 +272,13 @@ export const TaskInspectorDrawer: React.FC = () => {
 
           {/* Notes */}
           <div>
-            <label className="block text-xs font-bold text-ink-2 mb-1.5">توضیحات و یادداشت‌های مرتبط</label>
+            <label className="sb-label">توضیحات و یادداشت‌های مرتبط</label>
             <textarea
               rows={4}
               value={task.notes}
               onChange={(e) => updateTask(task.id, { notes: e.target.value })}
               placeholder="جزئیات، لینک‌ها یا نکات کلیدی..."
-              className="w-full rounded-xl bg-app border border-line px-3 py-2 text-xs leading-relaxed text-ink-1 focus:outline-none focus:border-accent resize-y"
+              className="sb-textarea resize-y"
             />
           </div>
 
