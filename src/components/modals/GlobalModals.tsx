@@ -841,7 +841,7 @@ export const GlobalModals: React.FC = () => {
           <p className="text-sm text-ink-2 leading-relaxed mb-5">
             {timer.alarmFinishedMode === "shortBreak" || timer.alarmFinishedMode === "longBreak"
               ? "آماده شروع بلوک تمرکز بعدی هستید؟"
-              : `${toFaDigits(timer.alarmDurationMin)} دقیقه کار عمیق ثبت شد. چند دقیقه استراحت کنید.`}
+              : timer.alarmDurationMin >= 1 ? `${toFaDigits(timer.alarmDurationMin)} دقیقه کار عمیق ثبت شد. چند دقیقه استراحت کنید.` : "زمان تایمر دلخواه شما به پایان رسید."}
           </p>
           <div className="flex justify-end gap-2">
             <button

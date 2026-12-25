@@ -206,6 +206,7 @@ interface PlannerStore {
   // Focus Timer
   setTimerMode: (mode: TimerMode) => void;
   setTimerCustomMin: (mins: number) => void;
+  setTimerCustomSeconds: (totalSec: number) => void;
   setTimerLinkedTask: (taskId: string) => void;
   startFocusWithTask: (taskId: string) => void;
   toggleTimerRun: () => void;
@@ -1096,7 +1097,13 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
     setTimerCustomMin(mins) {
       stopTimerLoop();
-      const sec = Math.max(1, mins) * 60;
+      const sec = Math.max(1, Math.round(mins)) * 60;
+      set((s) => ({ timer: { ...s.timer, mode: "custom", running: false, totalSec: sec, remainingSec: sec } }));
+    },
+
+    setTimerCustomSeconds(totalSec) {
+      stopTimerLoop();
+      const sec = Math.max(1, Math.min(23 * 3600 + 59 * 60 + 59, Math.round(totalSec)));
       set((s) => ({ timer: { ...s.timer, mode: "custom", running: false, totalSec: sec, remainingSec: sec } }));
     },
 
@@ -1175,11 +1182,13 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         if (rem <= 0) {
           stopTimerLoop();
           const finishedMode = timer.mode;
-          const durMin = Math.max(1, Math.round(timer.totalSec / 60));
+          const durMin = Math.round(timer.totalSec / 60);
           let nextCycle = timer.cycleCount;
           if (finishedMode === "pomodoro" || finishedMode === "custom") {
             nextCycle++;
-            logFocusSession(durMin, finishedMode, timer.linkedTaskId);
+            if (timer.totalSec >= 60) {
+              logFocusSession(Math.max(1, durMin), finishedMode, timer.linkedTaskId);
+            }
           }
           playAlarmLoop(data.settings.alarmSound || "synth-bell");
           set({

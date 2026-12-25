@@ -7,19 +7,31 @@ import {
   History,
   Maximize2,
   Minimize2,
+  Minus,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   Sparkles,
+  Volume2,
+  VolumeX,
   Waves,
 } from "lucide-react";
 import clsx from "clsx";
 import type { AmbienceKind, TimerMode } from "../types/planner";
-import { getAmbienceVolume, isAmbienceActive, setAmbienceVolume, toggleAmbience } from "../lib/audio";
+import {
+  getActiveAmbienceCount,
+  getAmbienceVolume,
+  isAmbienceActive,
+  playChimeOnce,
+  setAmbienceVolume,
+  stopAllAmbience,
+  toggleAmbience,
+} from "../lib/audio";
 import { pad2, todayKey, toFaDigits } from "../lib/jalali";
 import { usePlannerStore } from "../store/usePlannerStore";
 
-function formatMMSS(sec: number): string {
+function formatClock(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
@@ -27,18 +39,27 @@ function formatMMSS(sec: number): string {
   return h > 0 ? `${pad2(h)}:${pad2(m)}:${pad2(rem)}` : `${pad2(m)}:${pad2(rem)}`;
 }
 
-const SOUNDS: Array<{ id: AmbienceKind; name: string; icon: React.FC<{ className?: string }> }> = [
-  { id: "rain", name: "باران ملایم", icon: CloudRain },
-  { id: "brown", name: "نویز قهوه‌ای عمیق", icon: AudioLines },
-  { id: "pink", name: "نویز صورتی متعادل", icon: Waves },
-  { id: "drone", name: "فضای آرام ذن", icon: Sparkles },
+const SOUNDS: Array<{ id: AmbienceKind; name: string; desc: string; icon: React.FC<{ className?: string }> }> = [
+  { id: "rain", name: "باران ملایم", desc: "ریزش یکنواخت باران", icon: CloudRain },
+  { id: "brown", name: "نویز قهوه‌ای عمیق", desc: "حذف حواس‌پرتی محیط", icon: AudioLines },
+  { id: "pink", name: "نویز صورتی متعادل", desc: "ملایم برای مطالعه", icon: Waves },
+  { id: "drone", name: "فضای آرام ذن", desc: "آکورد هارمونیک آرامش‌بخش", icon: Sparkles },
+];
+
+const CUSTOM_PRESETS = [
+  { label: "۵ دقیقه", sec: 5 * 60 },
+  { label: "۱۵ دقیقه", sec: 15 * 60 },
+  { label: "۲۵ دقیقه", sec: 25 * 60 },
+  { label: "۴۵ دقیقه", sec: 45 * 60 },
+  { label: "۱ ساعت", sec: 60 * 60 },
+  { label: "۹۰ دقیقه", sec: 90 * 60 },
 ];
 
 export const FocusView: React.FC = () => {
   const data = usePlannerStore((s) => s.data);
   const timer = usePlannerStore((s) => s.timer);
   const setTimerMode = usePlannerStore((s) => s.setTimerMode);
-  const setTimerCustomMin = usePlannerStore((s) => s.setTimerCustomMin);
+  const setTimerCustomSeconds = usePlannerStore((s) => s.setTimerCustomSeconds);
   const setTimerLinkedTask = usePlannerStore((s) => s.setTimerLinkedTask);
   const toggleTimerRun = usePlannerStore((s) => s.toggleTimerRun);
   const resetTimer = usePlannerStore((s) => s.resetTimer);
@@ -46,13 +67,29 @@ export const FocusView: React.FC = () => {
   const toggleZenMode = usePlannerStore((s) => s.toggleZenMode);
 
   const [, forceSoundTick] = useState(0);
+  const bumpSound = () => forceSoundTick((x) => x + 1);
 
   const today = todayKey();
   const todaySessions = data.focusSessions.filter((s) => s.date === today);
   const totalMinToday = todaySessions.reduce((a, b) => a + (Number(b.durationMin) || 0), 0);
   const openTasks = data.tasks.filter((t) => t.status !== "done");
 
-  const displayStr = timer.mode === "stopwatch" ? formatMMSS(timer.elapsedSec) : formatMMSS(timer.remainingSec);
+  const activeSoundsCount = getActiveAmbienceCount();
+
+  // Derive H / M / S from timer.totalSec for Custom mode inputs
+  const curH = Math.floor(timer.totalSec / 3600);
+  const curM = Math.floor((timer.totalSec % 3600) / 60);
+  const curS = timer.totalSec % 60;
+
+  const updateHMS = (nextH: number, nextM: number, nextS: number) => {
+    const h = Math.max(0, Math.min(23, Number.isFinite(nextH) ? nextH : 0));
+    const m = Math.max(0, Math.min(59, Number.isFinite(nextM) ? nextM : 0));
+    const s = Math.max(0, Math.min(59, Number.isFinite(nextS) ? nextS : 0));
+    const total = h * 3600 + m * 60 + s;
+    setTimerCustomSeconds(Math.max(1, total));
+  };
+
+  const displayStr = timer.mode === "stopwatch" ? formatClock(timer.elapsedSec) : formatClock(timer.remainingSec);
   const r = 122;
   const circ = 2 * Math.PI * r;
   const pct =
@@ -67,7 +104,12 @@ export const FocusView: React.FC = () => {
   return (
     <div className="max-w-[1380px] mx-auto grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
       {/* Main Focus Stage */}
-      <div className={clsx("rounded-2xl surface-card p-6 flex flex-col items-center text-center", timer.zenMode ? "xl:col-span-12 min-h-[82vh] justify-center" : "xl:col-span-8")}>
+      <div
+        className={clsx(
+          "rounded-2xl surface-card p-6 flex flex-col items-center text-center",
+          timer.zenMode ? "xl:col-span-12 min-h-[82vh] justify-center" : "xl:col-span-8"
+        )}
+      >
         <div className="w-full flex items-center justify-between flex-wrap gap-2 mb-4">
           <div className="inline-flex items-center bg-surface-2 border border-line rounded-xl p-1 gap-0.5 flex-wrap">
             {(
@@ -103,24 +145,93 @@ export const FocusView: React.FC = () => {
           </button>
         </div>
 
+        {/* Custom Hours : Minutes : Seconds Picker */}
         {timer.mode === "custom" && !timer.running && (
-          <div className="flex items-center gap-2 mb-2 flex-wrap justify-center">
-            <span className="text-xs text-ink-2">مدت زمان (دقیقه):</span>
-            {[15, 30, 45, 60, 90].map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setTimerCustomMin(m)}
-                className="h-7 px-2.5 rounded-lg bg-surface-2 border border-line text-xs font-bold font-tnum text-ink-1 hover:border-accent"
-              >
-                {toFaDigits(m)}
-              </button>
-            ))}
+          <div className="w-full max-w-md rounded-2xl bg-app border border-line p-4 mb-3 flex flex-col items-center gap-3">
+            <div className="flex items-center justify-center gap-2 sm:gap-3" dir="ltr">
+              {(
+                [
+                  {
+                    label: "ساعت",
+                    val: curH,
+                    max: 23,
+                    onChange: (v: number) => updateHMS(v, curM, curS),
+                  },
+                  {
+                    label: "دقیقه",
+                    val: curM,
+                    max: 59,
+                    onChange: (v: number) => updateHMS(curH, v, curS),
+                  },
+                  {
+                    label: "ثانیه",
+                    val: curS,
+                    max: 59,
+                    onChange: (v: number) => updateHMS(curH, curM, v),
+                  },
+                ] as const
+              ).map((unit, idx) => (
+                <React.Fragment key={unit.label}>
+                  {idx > 0 && <span className="text-xl font-bold text-ink-3 -mt-5">:</span>}
+                  <div className="flex flex-col items-center gap-1">
+                    <div className="flex items-center gap-1 rounded-xl bg-surface border border-line px-1.5 py-1">
+                      <button
+                        type="button"
+                        aria-label={`کاهش ${unit.label}`}
+                        onClick={() => unit.onChange(unit.val > 0 ? unit.val - 1 : unit.max)}
+                        className="w-6 h-7 rounded-lg text-ink-3 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <input
+                        type="number"
+                        min={0}
+                        max={unit.max}
+                        value={pad2(unit.val)}
+                        onFocus={(e) => e.target.select()}
+                        onChange={(e) => {
+                          const parsed = parseInt(e.target.value, 10);
+                          unit.onChange(Number.isNaN(parsed) ? 0 : parsed);
+                        }}
+                        className="w-11 bg-transparent text-center font-clock text-xl font-bold text-ink-1 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`افزایش ${unit.label}`}
+                        onClick={() => unit.onChange(unit.val < unit.max ? unit.val + 1 : 0)}
+                        className="w-6 h-7 rounded-lg text-ink-3 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <span className="text-[11px] text-ink-3">{unit.label}</span>
+                  </div>
+                </React.Fragment>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-center flex-wrap gap-1.5">
+              {CUSTOM_PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => setTimerCustomSeconds(p.sec)}
+                  className={clsx(
+                    "h-7 px-2.5 rounded-lg border text-[11px] font-bold transition",
+                    timer.totalSec === p.sec
+                      ? "bg-accent-soft border-accent-border text-accent"
+                      : "bg-surface border-line text-ink-2 hover:text-ink-1 hover:border-line-strong"
+                  )}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
         {/* Progress Ring */}
-        <div className="relative w-[264px] h-[264px] flex items-center justify-center my-4">
+        <div className="relative w-[264px] h-[264px] flex items-center justify-center my-3">
           <svg className="absolute inset-0 -rotate-90" viewBox="0 0 264 264">
             <circle cx="132" cy="132" r={r} fill="none" stroke="var(--bg-surface-2)" strokeWidth="7" />
             <circle
@@ -137,7 +248,13 @@ export const FocusView: React.FC = () => {
             />
           </svg>
           <div className="flex flex-col items-center">
-            <div className="text-[54px] font-bold font-clock leading-none text-ink-1" dir="ltr">
+            <div
+              className={clsx(
+                "font-bold font-clock leading-none text-ink-1",
+                displayStr.length > 5 ? "text-[42px]" : "text-[54px]"
+              )}
+              dir="ltr"
+            >
               {displayStr}
             </div>
             <div className="text-xs text-ink-3 mt-2">
@@ -193,47 +310,99 @@ export const FocusView: React.FC = () => {
       {!timer.zenMode && (
         <div className="xl:col-span-4 flex flex-col gap-4">
           <div className="rounded-2xl surface-card p-4">
-            <div className="mb-3">
-              <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
-                <Headphones className="w-4 h-4 text-info" />
-                <span>میکسر صدای محیطی (آفلاین)</span>
-              </h3>
-              <p className="text-[11px] text-ink-3 mt-0.5">تولید زنده با Web Audio API بدون نیاز به اینترنت</p>
+            <div className="flex items-start justify-between gap-2 mb-3">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
+                  <Headphones className="w-4 h-4 text-info" />
+                  <span>میکسر صدای محیطی (آفلاین)</span>
+                </h3>
+                <p className="text-[11px] text-ink-3 mt-0.5">
+                  برای پخش روی هر صدا کلیک کنید یا اسلایدر را حرکت دهید
+                </p>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  title="تست خروجی صدای مرورگر"
+                  onClick={() => playChimeOnce(data.settings.alarmSound)}
+                  className="h-7 px-2 rounded-lg bg-surface-2 hover:bg-elevated border border-line text-[11px] text-ink-2 hover:text-ink-1 inline-flex items-center gap-1"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>تست</span>
+                </button>
+                {activeSoundsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => { stopAllAmbience(); bumpSound(); }}
+                    className="h-7 px-2 rounded-lg bg-danger-soft text-danger text-[11px] font-bold inline-flex items-center gap-1"
+                  >
+                    <VolumeX className="w-3.5 h-3.5" />
+                    <span>قطع همه</span>
+                  </button>
+                )}
+              </div>
             </div>
+
             <div className="flex flex-col gap-2">
               {SOUNDS.map((s) => {
                 const Icon = s.icon;
                 const active = isAmbienceActive(s.id);
-                const vol = Math.round(getAmbienceVolume(s.id) * 100);
+                const volPct = Math.round(getAmbienceVolume(s.id) * 100);
                 return (
                   <div
                     key={s.id}
                     className={clsx(
-                      "flex items-center gap-3 p-2.5 rounded-xl border transition",
-                      active ? "bg-accent-soft border-accent-border" : "bg-app border-line"
+                      "flex flex-col gap-2 p-3 rounded-xl border transition",
+                      active ? "bg-accent-soft border-accent-border" : "bg-app border-line hover:border-line-strong"
                     )}
                   >
                     <button
                       type="button"
-                      onClick={() => { toggleAmbience(s.id, 0.4); forceSoundTick((x) => x + 1); }}
-                      className={clsx(
-                        "w-9 h-9 rounded-xl border inline-flex items-center justify-center shrink-0 transition",
-                        active ? "bg-accent hover:bg-accent-hover text-accent-fg shadow-sm shadow-none border-accent" : "bg-surface border-line text-ink-2 hover:text-ink-1"
-                      )}
+                      onClick={() => {
+                        toggleAmbience(s.id);
+                        bumpSound();
+                      }}
+                      className="w-full flex items-center justify-between gap-2.5 text-right"
                     >
-                      <Icon className="w-4 h-4" />
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className={clsx(
+                            "w-9 h-9 rounded-xl border inline-flex items-center justify-center shrink-0 transition",
+                            active
+                              ? "bg-accent text-accent-fg border-accent"
+                              : "bg-surface border-line text-ink-2"
+                          )}
+                        >
+                          <Icon className="w-4 h-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-ink-1 truncate">{s.name}</div>
+                          <div className="text-[11px] text-ink-3 truncate">{s.desc}</div>
+                        </div>
+                      </div>
+
+                      <span
+                        className={clsx(
+                          "px-2 py-0.5 rounded-full text-[10.5px] font-bold shrink-0",
+                          active ? "bg-accent text-accent-fg" : "bg-surface-2 text-ink-3"
+                        )}
+                      >
+                        {active ? `در حال پخش · ${toFaDigits(volPct)}%` : "خاموش"}
+                      </span>
                     </button>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-xs font-bold text-ink-1">{s.name}</div>
-                      <input
-                        type="range"
-                        min={5}
-                        max={100}
-                        defaultValue={vol}
-                        onChange={(e) => setAmbienceVolume(s.id, Number(e.target.value) / 100)}
-                        className="sb-range w-full mt-1.5"
-                      />
-                    </div>
+
+                    <input
+                      type="range"
+                      min={5}
+                      max={100}
+                      value={volPct}
+                      onChange={(e) => {
+                        const v = Number(e.target.value) / 100;
+                        setAmbienceVolume(s.id, v, true);
+                        bumpSound();
+                      }}
+                      className="sb-range w-full"
+                    />
                   </div>
                 );
               })}
