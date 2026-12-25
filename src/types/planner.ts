@@ -1,0 +1,216 @@
+export type RouteId =
+  | "today"
+  | "tasks"
+  | "calendar"
+  | "focus"
+  | "projects"
+  | "habits"
+  | "notes"
+  | "analytics"
+  | "settings";
+
+export type TaskStatus = "todo" | "doing" | "review" | "done";
+export type TaskPriority = 1 | 2 | 3 | 4;
+export type RecurrenceType = "none" | "daily" | "even" | "odd" | "weekly" | "monthly";
+export type BlockType = "deep" | "meeting" | "learning" | "fitness" | "routine" | "rest";
+export type ProjectStatus = "active" | "paused" | "completed" | "archived";
+export type HabitFrequency = "daily" | "even" | "odd" | "weekly";
+export type ThemeMode = "dark" | "light";
+export type AlarmSoundType = "synth-bell" | "synth-digital" | "synth-zen" | "custom-file";
+export type TimerMode = "pomodoro" | "shortBreak" | "longBreak" | "custom" | "stopwatch";
+export type SyncStatus = "disconnected" | "synced" | "syncing" | "offline" | "error" | "conflict";
+export type AmbienceKind = "rain" | "brown" | "pink" | "drone";
+
+export interface Subtask {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  notes: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  projectId: string | null;
+  tags: string[];
+  dueDate: string;
+  estimateMin: number;
+  spentMin: number;
+  pomodoros: number;
+  subtasks: Subtask[];
+  recurrence: RecurrenceType;
+  isMIT: boolean;
+  mitDate: string;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
+}
+
+export interface Milestone {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
+export interface Project {
+  id: string;
+  title: string;
+  area: string;
+  color: string;
+  status: ProjectStatus;
+  deadline: string;
+  description: string;
+  milestones: Milestone[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface Goal {
+  id: string;
+  title: string;
+  quarter: string;
+  unit: string;
+  current: number;
+  target: number;
+  projectId: string | null;
+  color: string;
+  updatedAt: number;
+}
+
+export interface Habit {
+  id: string;
+  title: string;
+  category: string;
+  frequency: HabitFrequency;
+  targetPerDay: number;
+  color: string;
+  logs: Record<string, number>;
+  bestStreak: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TimeBlock {
+  id: string;
+  start: string;
+  end: string;
+  title: string;
+  type: BlockType;
+  taskId: string | null;
+  done: boolean;
+  notes: string;
+}
+
+export interface DayJournal {
+  morning: string;
+  wins: string;
+  lessons: string;
+  mood: number;
+  energy: number;
+}
+
+export interface DayData {
+  focus: string;
+  blocks: TimeBlock[];
+  journal: DayJournal;
+  score: number;
+  updatedAt: number;
+}
+
+export interface RoutineTemplateBlock {
+  start: string;
+  end: string;
+  title: string;
+  type: BlockType;
+}
+
+export interface RoutineTemplate {
+  id: string;
+  name: string;
+  blocks: RoutineTemplateBlock[];
+}
+
+export interface Note {
+  id: string;
+  title: string;
+  content: string;
+  tags: string[];
+  projectId: string | null;
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface FocusSession {
+  id: string;
+  date: string;
+  startTime: string;
+  durationMin: number;
+  taskId: string | null;
+  taskTitle: string;
+  mode: TimerMode;
+  updatedAt: number;
+}
+
+export interface PlannerSettings {
+  theme: ThemeMode;
+  displayName: string;
+  onboarded: boolean;
+  workStartHour: number;
+  workEndHour: number;
+  blockBufferMin: number;
+  autoRollover: boolean;
+  pomodoroMin: number;
+  shortBreakMin: number;
+  longBreakMin: number;
+  longBreakAfter: number;
+  autoStartBreak: boolean;
+  alarmSound: AlarmSoundType;
+  showGregorian: boolean;
+}
+
+export interface PlannerState {
+  version: 2;
+  updatedAt: number;
+  deviceId: string;
+  selectedDate: string;
+  settings: PlannerSettings;
+  projects: Project[];
+  goals: Goal[];
+  tasks: Task[];
+  habits: Habit[];
+  days: Record<string, DayData>;
+  templates: RoutineTemplate[];
+  notes: Note[];
+  focusSessions: FocusSession[];
+  history: Record<string, number>;
+}
+
+export interface GoogleProfile {
+  sub?: string;
+  name: string;
+  email: string;
+  picture: string;
+}
+
+export interface SyncMeta {
+  fileId?: string | null;
+  lastSyncedAt?: number | null;
+  lastSnapshotDay?: string | null;
+}
+
+export interface CloudSnapshot {
+  id: string;
+  name: string;
+  modifiedTime?: string;
+  size?: string;
+}
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  type?: "default" | "warn" | "error";
+  canUndo?: boolean;
+}

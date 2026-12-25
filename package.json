@@ -1,26 +1,30 @@
 {
   "name": "second-brain-planner",
-  "version": "1.0.0",
-  "description": "",
-  "homepage": "https://github.com/arminabdijs/second-brain-planner#readme",
-  "bugs": {
-    "url": "https://github.com/arminabdijs/second-brain-planner/issues"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/arminabdijs/second-brain-planner.git"
-  },
-  "license": "ISC",
-  "author": "",
-  "type": "commonjs",
-  "main": "index.js",
+  "private": true,
+  "version": "4.0.0",
+  "type": "module",
+  "description": "ذهن دوم — پلتفرم حرفه‌ای برنامه‌ریزی روزانه، تایم‌باکسینگ خودکار، کار عمیق و همگام‌سازی ابری گوگل",
   "scripts": {
-    "dev": "npx @tailwindcss/cli -i ./src/input.css -o ./public/styles/app.css --watch",
-    "build": "npx @tailwindcss/cli -i ./src/input.css -o ./public/styles/app.css --minify"
+    "dev": "vite --port 3000",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview --port 3000"
   },
   "dependencies": {
-    "@tailwindcss/cli": "^4.3.3",
-    "tailwind-scrollbar": "^4.0.2",
-    "tailwindcss": "^4.3.3"
+    "chart.js": "^4.4.7",
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.469.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.9",
+    "@types/react": "^19.0.8",
+    "@types/react-dom": "^19.0.3",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tailwindcss": "^4.0.9",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
   }
 }

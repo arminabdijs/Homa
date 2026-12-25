@@ -1,0 +1,680 @@
+import type {
+  BlockType,
+  DayData,
+  Habit,
+  PlannerState,
+  RecurrenceType,
+  RoutineTemplate,
+  RoutineTemplateBlock,
+  Task,
+  TaskPriority,
+  TimeBlock,
+} from "../types/planner";
+import { addDays, isEvenDay, isOddDay, minutesToTime, pad2, parseKey, parseTimeToMinutes, todayKey } from "./jalali";
+import { safeJsonParse, stripDangerousKeys } from "./security";
+
+export const STORAGE_KEY = "sb_os_v2_state";
+export const LEGACY_STORAGE_KEY = "google_m3_second_brain_v7_24h";
+const DB_NAME = "SecondBrainOS_DB";
+const DB_STORE = "kv";
+
+export function uid(prefix = "id"): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function getDeviceId(): string {
+  let id = localStorage.getItem("sb_device_id");
+  if (!id) {
+    id = uid("dev");
+    localStorage.setItem("sb_device_id", id);
+  }
+  return id;
+}
+
+function openIDB(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === "undefined") return resolve(null);
+    try {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function idbGet<T = unknown>(key: string): Promise<T | null> {
+  const db = await openIDB();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(DB_STORE, "readonly");
+      const req = tx.objectStore(DB_STORE).get(key);
+      req.onsuccess = () => resolve((req.result as T) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function idbSet(key: string, val: unknown): Promise<boolean> {
+  const db = await openIDB();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(DB_STORE, "readwrite");
+      tx.objectStore(DB_STORE).put(val, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+export const DEFAULT_TEMPLATES: RoutineTemplate[] = [
+  {
+    id: "tpl_standard",
+    name: "برنامه روزانه استاندارد",
+    blocks: [
+      { start: "07:00", end: "08:00", title: "مطالعه و شروع آرام روز", type: "learning" },
+      { start: "08:30", end: "11:00", title: "بلوک اول کار عمیق", type: "deep" },
+      { start: "11:15", end: "12:45", title: "پیشبرد پروژه و وظایف اولویت‌دار", type: "deep" },
+      { start: "13:00", end: "14:00", title: "ناهار و استراحت", type: "rest" },
+      { start: "14:30", end: "17:00", title: "اجرای تسک‌ها و ارتباطات", type: "meeting" },
+      { start: "17:30", end: "18:30", title: "ورزش و تحرک", type: "fitness" },
+      { start: "21:30", end: "22:00", title: "مرور روز و آماده کردن فردا", type: "routine" },
+    ],
+  },
+  {
+    id: "tpl_deep_focus",
+    name: "روز تمرکز حداکثری (Deep Work)",
+    blocks: [
+      { start: "07:30", end: "10:00", title: "سشن عمیق ۱ — اولویت اصلی", type: "deep" },
+      { start: "10:30", end: "13:00", title: "سشن عمیق ۲ — تولید و توسعه", type: "deep" },
+      { start: "13:00", end: "14:15", title: "ناهار و ریکاوری ذهنی", type: "rest" },
+      { start: "14:30", end: "17:00", title: "سشن عمیق ۳ — تکمیل خروجی‌ها", type: "deep" },
+      { start: "17:30", end: "18:30", title: "کارهای اداری و هماهنگی", type: "routine" },
+    ],
+  },
+  {
+    id: "tpl_light",
+    name: "روز سبک و یادگیری",
+    blocks: [
+      { start: "08:30", end: "10:00", title: "مطالعه و یادداشت‌برداری", type: "learning" },
+      { start: "10:30", end: "12:30", title: "کار روی پروژه شخصی", type: "deep" },
+      { start: "13:00", end: "14:30", title: "ناهار و استراحت", type: "rest" },
+      { start: "16:30", end: "18:00", title: "مرور هفتگی و سازمان‌دهی", type: "routine" },
+      { start: "18:30", end: "19:30", title: "ورزش و پیاده‌روی", type: "fitness" },
+    ],
+  },
+];
+
+export function createEmptyDay(defaultBlocks: RoutineTemplateBlock[] = []): DayData {
+  return {
+    focus: "",
+    blocks: defaultBlocks.map((b) => ({
+      id: uid("blk"),
+      start: b.start,
+      end: b.end,
+      title: b.title,
+      type: b.type || "deep",
+      taskId: null,
+      done: false,
+      notes: "",
+    })),
+    journal: { morning: "", wins: "", lessons: "", mood: 0, energy: 0 },
+    score: 0,
+    updatedAt: Date.now(),
+  };
+}
+
+export function createDefaultState(): PlannerState {
+  const today = todayKey();
+  const now = Date.now();
+  const defaultProjId = uid("prj");
+  return {
+    version: 2,
+    updatedAt: now,
+    deviceId: getDeviceId(),
+    selectedDate: today,
+    settings: {
+      theme: "dark",
+      displayName: "",
+      onboarded: false,
+      workStartHour: 8,
+      workEndHour: 22,
+      blockBufferMin: 10,
+      autoRollover: true,
+      pomodoroMin: 25,
+      shortBreakMin: 5,
+      longBreakMin: 15,
+      longBreakAfter: 4,
+      autoStartBreak: false,
+      alarmSound: "synth-bell",
+      showGregorian: true,
+    },
+    projects: [
+      {
+        id: defaultProjId,
+        title: "رشد فردی و مهارت‌ها",
+        area: "شخصی",
+        color: "#638cff",
+        status: "active",
+        deadline: "",
+        description: "تثبیت عادت‌های مطالعه، توسعه مهارت‌های تخصصی و پیگیری اهداف فصلی.",
+        milestones: [{ id: uid("ms"), title: "تثبیت روتین روزانه کار عمیق", done: false }],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    goals: [
+      {
+        id: uid("goal"),
+        title: "ساعات کار عمیق ماهانه",
+        quarter: "فصل جاری",
+        unit: "ساعت",
+        current: 0,
+        target: 60,
+        projectId: defaultProjId,
+        color: "#638cff",
+        updatedAt: now,
+      },
+    ],
+    tasks: [
+      {
+        id: uid("tsk"),
+        title: "تعیین ۳ اولویت کلیدی امروز و چیدمان خودکار تقویم",
+        notes: "مهم‌ترین کارهای امروز را ستاره‌دار کنید و با یک کلیک روی تایم‌لاین بچینید.",
+        status: "todo",
+        priority: 1,
+        projectId: defaultProjId,
+        tags: ["برنامه‌ریزی"],
+        dueDate: today,
+        estimateMin: 30,
+        spentMin: 0,
+        pomodoros: 0,
+        subtasks: [
+          { id: uid("sub"), title: "مشخص کردن هدف اصلی روز", done: false },
+          { id: uid("sub"), title: "زمان‌بندی بلوک‌های کار عمیق", done: false },
+        ],
+        recurrence: "none",
+        isMIT: true,
+        mitDate: today,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      },
+    ],
+    habits: [
+      {
+        id: uid("hab"),
+        title: "خواب منظم و کافی",
+        category: "سلامت",
+        frequency: "daily",
+        targetPerDay: 1,
+        color: "#22c55e",
+        logs: {},
+        bestStreak: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: uid("hab"),
+        title: "۶۰ دقیقه مطالعه یا یادگیری عمیق",
+        category: "رشد",
+        frequency: "daily",
+        targetPerDay: 1,
+        color: "#638cff",
+        logs: {},
+        bestStreak: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    days: { [today]: createEmptyDay(DEFAULT_TEMPLATES[0].blocks) },
+    templates: structuredClone(DEFAULT_TEMPLATES),
+    notes: [
+      {
+        id: uid("note"),
+        title: "یادداشت شروع — نقشه ذهن دوم",
+        content:
+          "## خوش آمدید به فضای کاری جدید\n\nاینجا تمام کارها، تقویم و یادداشت‌های شما در یک سیستم یکپارچه کنار هم قرار می‌گیرند.\n\n- با میانبر `Ctrl + K` هر بخش یا دستوری را فوری اجرا کنید.\n- با دکمه **چیدمان خودکار**، کارهای امروزتان خودکار در زمان‌های خالی تقویم چیده می‌شوند.\n- با یک کلیک به حساب گوگل متصل شوید تا همه چیز خودکار بین لپ‌تاپ و گوشی همگام شود.",
+        tags: ["شروع"],
+        projectId: null,
+        pinned: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    focusSessions: [],
+    history: {},
+  };
+}
+
+/**
+ * Deterministic Auto-Scheduler:
+ * Automatically places unscheduled tasks for `dateKey` into free intervals
+ * between [workStartHour, workEndHour] respecting existing blocks & buffer.
+ */
+export function computeAutoScheduledBlocks(
+  dateKey: string,
+  existingBlocks: TimeBlock[],
+  tasks: Task[],
+  workStartHour: number,
+  workEndHour: number,
+  bufferMin: number
+): TimeBlock[] {
+  const alreadyLinkedTaskIds = new Set(existingBlocks.map((b) => b.taskId).filter(Boolean));
+  const candidates = tasks
+    .filter((t) => t.status !== "done" && t.dueDate === dateKey && !alreadyLinkedTaskIds.has(t.id))
+    .sort((a, b) => Number(b.isMIT) - Number(a.isMIT) || a.priority - b.priority || (b.estimateMin || 30) - (a.estimateMin || 30));
+
+  if (!candidates.length) return [];
+
+  const dayStart = Math.max(0, Math.min(22, workStartHour)) * 60;
+  const dayEnd = Math.max(dayStart + 60, Math.min(24, workEndHour) * 60);
+
+  const busy = existingBlocks
+    .map((b) => ({
+      start: parseTimeToMinutes(b.start),
+      end: Math.max(parseTimeToMinutes(b.start) + 15, parseTimeToMinutes(b.end)),
+    }))
+    .sort((a, b) => a.start - b.start);
+
+  const created: TimeBlock[] = [];
+
+  for (const task of candidates) {
+    const dur = Math.max(15, Math.min(240, Number(task.estimateMin) || 45));
+    let cursor = dayStart;
+    let placedStart: number | null = null;
+
+    // Sort busy intervals dynamically as we add blocks
+    busy.sort((a, b) => a.start - b.start);
+    for (const slot of busy) {
+      if (slot.end <= cursor) continue;
+      if (slot.start - cursor >= dur) {
+        placedStart = cursor;
+        break;
+      }
+      cursor = Math.max(cursor, slot.end + bufferMin);
+    }
+
+    if (placedStart === null && dayEnd - cursor >= dur) {
+      placedStart = cursor;
+    }
+
+    if (placedStart !== null && placedStart + dur <= 23 * 60 + 55) {
+      const endMin = placedStart + dur;
+      busy.push({ start: placedStart, end: endMin });
+      created.push({
+        id: uid("blk"),
+        start: minutesToTime(placedStart),
+        end: minutesToTime(endMin),
+        title: task.title,
+        type: task.priority === 1 ? "deep" : "routine",
+        taskId: task.id,
+        done: false,
+        notes: "",
+      });
+    }
+  }
+
+  return created;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function migrateLegacy(raw: any): PlannerState {
+  const base = createDefaultState();
+  base.settings.onboarded = true;
+  const today = raw.activeDate && parseKey(raw.activeDate) ? raw.activeDate : todayKey();
+  const now = Date.now();
+  const prioMap: Record<string, TaskPriority> = { high: 1, medium: 2, low: 3 };
+  const projectIdMap = new Map<string, string>();
+  const palette = ["#638cff", "#8b5cf6", "#22c55e", "#f59e0b", "#0ea5e9", "#f43f5e"];
+
+  base.projects = (Array.isArray(raw.projects) ? raw.projects : []).map(
+    (p: { id?: string | number; title?: string; category?: string }, idx: number) => {
+      const newId = uid("prj");
+      if (p.id !== undefined) projectIdMap.set(String(p.id), newId);
+      return {
+        id: newId,
+        title: p.title || "پروژه بدون عنوان",
+        area: p.category || "عمومی",
+        color: palette[idx % palette.length],
+        status: "active" as const,
+        deadline: "",
+        description: "",
+        milestones: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+  );
+
+  base.tasks = (Array.isArray(raw.tasks) ? raw.tasks : []).map(
+    (t: { title?: string; done?: boolean; priority?: string; projectId?: string | number | null }) => ({
+      id: uid("tsk"),
+      title: t.title || "کار بدون عنوان",
+      notes: "",
+      status: t.done ? ("done" as const) : ("todo" as const),
+      priority: prioMap[t.priority || "medium"] || 2,
+      projectId: t.projectId ? projectIdMap.get(String(t.projectId)) || null : null,
+      tags: [],
+      dueDate: today,
+      estimateMin: 30,
+      spentMin: 0,
+      pomodoros: 0,
+      subtasks: [],
+      recurrence: "none" as const,
+      isMIT: false,
+      mitDate: "",
+      createdAt: now,
+      updatedAt: now,
+      completedAt: t.done ? now : null,
+    })
+  );
+
+  base.habits = (Array.isArray(raw.habits) ? raw.habits : []).map(
+    (h: { title?: string; doneToday?: boolean; streak?: number }, idx: number) => {
+      const logs: Record<string, number> = {};
+      if (h.doneToday) logs[today] = 1;
+      const streak = Number(h.streak) || 0;
+      for (let i = 1; i < Math.min(streak, 60); i++) logs[addDays(today, -i)] = 1;
+      return {
+        id: uid("hab"),
+        title: h.title || "عادت",
+        category: "روتین",
+        frequency: "daily" as const,
+        targetPerDay: 1,
+        color: palette[idx % palette.length],
+        logs,
+        bestStreak: streak,
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+  );
+
+  const blocks: TimeBlock[] = [];
+  if (Array.isArray(raw.customSpans) && raw.customSpans.length > 0) {
+    for (const sp of raw.customSpans) {
+      blocks.push({
+        id: uid("blk"),
+        start: sp.start || "09:00",
+        end: sp.end || "10:00",
+        title: sp.title || "فعالیت",
+        type: (sp.type || "deep") as BlockType,
+        taskId: null,
+        done: Boolean(sp.done),
+        notes: "",
+      });
+    }
+  } else if (raw.timeBlocks && typeof raw.timeBlocks === "object") {
+    for (const [hour, blk] of Object.entries(raw.timeBlocks as Record<string, { text?: string; type?: BlockType }>)) {
+      if (!blk || !blk.text) continue;
+      const h = parseInt(hour, 10);
+      if (Number.isNaN(h)) continue;
+      blocks.push({
+        id: uid("blk"),
+        start: `${pad2(h)}:00`,
+        end: `${pad2(Math.min(23, h + 1))}:00`,
+        title: blk.text,
+        type: blk.type || "deep",
+        taskId: null,
+        done: false,
+        notes: "",
+      });
+    }
+  }
+
+  base.days = {
+    [today]: {
+      focus: raw.dailyFocus || "",
+      blocks,
+      journal: { morning: "", wins: "", lessons: "", mood: 0, energy: 0 },
+      score: raw.history?.[today] || 0,
+      updatedAt: now,
+    },
+  };
+
+  base.history = raw.history && typeof raw.history === "object" ? { ...raw.history } : {};
+  base.selectedDate = todayKey();
+  if (!base.days[base.selectedDate]) {
+    base.days[base.selectedDate] = createEmptyDay(blocks.map((b) => ({ start: b.start, end: b.end, title: b.title, type: b.type })));
+  }
+  return base;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function normalizeState(raw: any): PlannerState {
+  if (!raw || typeof raw !== "object") return createDefaultState();
+  raw = stripDangerousKeys(raw);
+  if (raw.version !== 2 && (Array.isArray(raw.customSpans) || raw.timeBlocks || raw.dailyFocus !== undefined)) {
+    return migrateLegacy(raw);
+  }
+  const def = createDefaultState();
+  const s: PlannerState = {
+    ...def,
+    ...raw,
+    version: 2,
+    deviceId: getDeviceId(),
+    settings: { ...def.settings, ...(raw.settings || {}) },
+    tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
+    projects: Array.isArray(raw.projects) ? raw.projects : [],
+    goals: Array.isArray(raw.goals) ? raw.goals : [],
+    habits: Array.isArray(raw.habits) ? raw.habits : [],
+    days: raw.days && typeof raw.days === "object" ? raw.days : {},
+    templates: Array.isArray(raw.templates) && raw.templates.length ? raw.templates : def.templates,
+    notes: Array.isArray(raw.notes) ? raw.notes : [],
+    focusSessions: Array.isArray(raw.focusSessions) ? raw.focusSessions : [],
+    history: raw.history && typeof raw.history === "object" ? raw.history : {},
+  };
+  const today = todayKey();
+  if (!s.selectedDate || !parseKey(s.selectedDate)) s.selectedDate = today;
+  if (!s.days[today]) s.days[today] = createEmptyDay([]);
+  return s;
+}
+
+function mergeArrayById<T extends { id: string; updatedAt?: number }>(localArr: T[] = [], remoteArr: T[] = []): T[] {
+  const map = new Map<string, T>();
+  for (const item of remoteArr) if (item?.id) map.set(item.id, item);
+  for (const item of localArr) {
+    if (!item?.id) continue;
+    const ex = map.get(item.id);
+    if (!ex || (item.updatedAt || 0) >= (ex.updatedAt || 0)) map.set(item.id, item);
+  }
+  return Array.from(map.values());
+}
+
+function mergeHabits(localArr: Habit[] = [], remoteArr: Habit[] = []): Habit[] {
+  const map = new Map<string, Habit>();
+  for (const h of remoteArr) if (h?.id) map.set(h.id, structuredClone(h));
+  for (const h of localArr) {
+    if (!h?.id) continue;
+    const ex = map.get(h.id);
+    if (!ex) map.set(h.id, structuredClone(h));
+    else {
+      const mergedLogs: Record<string, number> = { ...(ex.logs || {}) };
+      for (const [k, v] of Object.entries(h.logs || {})) {
+        mergedLogs[k] = Math.max(Number(mergedLogs[k]) || 0, Number(v) || 0);
+      }
+      const winner = (h.updatedAt || 0) >= (ex.updatedAt || 0) ? h : ex;
+      map.set(h.id, {
+        ...winner,
+        logs: mergedLogs,
+        bestStreak: Math.max(Number(h.bestStreak) || 0, Number(ex.bestStreak) || 0),
+      });
+    }
+  }
+  return Array.from(map.values());
+}
+
+export function mergeStates(local: PlannerState, remote: PlannerState): PlannerState {
+  const L = normalizeState(local);
+  const R = normalizeState(remote);
+  const mergedDays: Record<string, DayData> = { ...R.days };
+  for (const [dKey, dVal] of Object.entries(L.days)) {
+    if (!mergedDays[dKey] || (dVal.updatedAt || 0) >= (mergedDays[dKey].updatedAt || 0)) {
+      mergedDays[dKey] = dVal;
+    }
+  }
+  const mergedHistory: Record<string, number> = { ...R.history, ...L.history };
+  for (const k of Object.keys(mergedHistory)) {
+    mergedHistory[k] = Math.max(Number(R.history[k]) || 0, Number(L.history[k]) || 0);
+  }
+  return normalizeState({
+    version: 2,
+    updatedAt: Date.now(),
+    deviceId: getDeviceId(),
+    selectedDate: L.selectedDate,
+    settings: (L.updatedAt || 0) >= (R.updatedAt || 0) ? L.settings : R.settings,
+    tasks: mergeArrayById(L.tasks, R.tasks),
+    projects: mergeArrayById(L.projects, R.projects),
+    goals: mergeArrayById(L.goals, R.goals),
+    habits: mergeHabits(L.habits, R.habits),
+    notes: mergeArrayById(L.notes, R.notes),
+    templates: mergeArrayById(L.templates, R.templates),
+    focusSessions: mergeArrayById(L.focusSessions, R.focusSessions),
+    days: mergedDays,
+    history: mergedHistory,
+  });
+}
+
+export function computeHabitStreak(habit: Habit, refDateKey?: string): number {
+  const today = refDateKey || todayKey();
+  const target = Number(habit.targetPerDay) || 1;
+  let streak = 0;
+  let cur = today;
+  if ((Number(habit.logs?.[cur]) || 0) < target) cur = addDays(cur, -1);
+  for (let i = 0; i < 365; i++) {
+    const done = (Number(habit.logs?.[cur]) || 0) >= target;
+    const applicable =
+      habit.frequency === "daily" ||
+      habit.frequency === "weekly" ||
+      (habit.frequency === "even" && isEvenDay(cur)) ||
+      (habit.frequency === "odd" && isOddDay(cur));
+    if (!applicable) {
+      cur = addDays(cur, -1);
+      continue;
+    }
+    if (done) {
+      streak++;
+      cur = addDays(cur, -1);
+    } else break;
+  }
+  return streak;
+}
+
+export function computeDayScore(state: PlannerState, dateKey: string): number {
+  const day = state.days[dateKey];
+  const dayTasks = state.tasks.filter((t) => t.dueDate === dateKey);
+  const taskRate = dayTasks.length ? dayTasks.filter((t) => t.status === "done").length / dayTasks.length : null;
+
+  const applicableHabits = state.habits.filter((h) => {
+    if (h.frequency === "even") return isEvenDay(dateKey);
+    if (h.frequency === "odd") return isOddDay(dateKey);
+    return true;
+  });
+  const habitRate = applicableHabits.length
+    ? applicableHabits.filter((h) => (Number(h.logs?.[dateKey]) || 0) >= (Number(h.targetPerDay) || 1)).length / applicableHabits.length
+    : null;
+
+  const blocks = day?.blocks || [];
+  const blockRate = blocks.length ? blocks.filter((b) => b.done).length / blocks.length : null;
+
+  const weights: Array<{ val: number; w: number }> = [];
+  if (taskRate !== null) weights.push({ val: taskRate, w: 0.45 });
+  if (habitRate !== null) weights.push({ val: habitRate, w: 0.30 });
+  if (blockRate !== null) weights.push({ val: blockRate, w: 0.25 });
+  if (!weights.length) return 0;
+
+  const totalW = weights.reduce((a, b) => a + b.w, 0);
+  return Math.round(weights.reduce((a, b) => a + b.val * (b.w / totalW), 0) * 100);
+}
+
+export function computeNextRecurrenceDate(currentDate: string, recurrence: RecurrenceType): string {
+  const base = currentDate || todayKey();
+  if (recurrence === "daily") return addDays(base, 1);
+  if (recurrence === "weekly") return addDays(base, 7);
+  if (recurrence === "monthly") return addDays(base, 30);
+  if (recurrence === "even") {
+    for (let i = 1; i <= 7; i++) {
+      const cand = addDays(base, i);
+      if (isEvenDay(cand)) return cand;
+    }
+  }
+  if (recurrence === "odd") {
+    for (let i = 1; i <= 7; i++) {
+      const cand = addDays(base, i);
+      if (isOddDay(cand)) return cand;
+    }
+  }
+  return addDays(base, 1);
+}
+
+export function parseQuickCapture(raw: string, defaultDate: string) {
+  let text = raw.trim();
+  let priority: TaskPriority = 3;
+  let estimateMin = 30;
+  const tags: string[] = [];
+  let dueDate = defaultDate;
+
+  if (/(!1|!فوری|!مهم)/i.test(text)) { priority = 1; text = text.replace(/(!1|!فوری|!مهم)/gi, ""); }
+  else if (/(!2|!بالا)/i.test(text)) { priority = 2; text = text.replace(/(!2|!بالا)/gi, ""); }
+  else if (/(!4|!کم)/i.test(text)) { priority = 4; text = text.replace(/(!4|!کم)/gi, ""); }
+
+  const durMatch = text.match(/~(\d+)\s*(m|h|دقیقه|ساعت)/i);
+  if (durMatch) {
+    const val = parseInt(durMatch[1], 10);
+    estimateMin = /h|ساعت/i.test(durMatch[2]) ? val * 60 : val;
+    text = text.replace(durMatch[0], "");
+  }
+
+  const tagMatches = text.match(/#([\u0600-\u06FFa-zA-Z0-9_\-]+)/g);
+  if (tagMatches) {
+    tagMatches.forEach((t) => {
+      tags.push(t.slice(1));
+      text = text.replace(t, "");
+    });
+  }
+
+  if (/@فردا/.test(text)) {
+    dueDate = addDays(todayKey(), 1);
+    text = text.replace(/@فردا/g, "");
+  } else if (/@امروز/.test(text)) {
+    dueDate = todayKey();
+    text = text.replace(/@امروز/g, "");
+  }
+
+  return { title: text.replace(/\s+/g, " ").trim(), priority, estimateMin, tags, dueDate };
+}
+
+export async function loadInitialState(): Promise<PlannerState> {
+  let loaded = await idbGet<PlannerState>(STORAGE_KEY);
+  if (!loaded) {
+    const ls = localStorage.getItem(STORAGE_KEY);
+    if (ls) { try { loaded = safeJsonParse<PlannerState>(ls); } catch {} }
+  }
+  if (!loaded) {
+    const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacy) { try { loaded = migrateLegacy(safeJsonParse(legacy)); } catch {} }
+  }
+  const normalized = normalizeState(loaded);
+  const t = todayKey();
+  normalized.history[t] = computeDayScore(normalized, t);
+  return normalized;
+}
+
+export function persistStateLocally(state: PlannerState) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {}
+  idbSet(STORAGE_KEY, state);
+}

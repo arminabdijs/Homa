@@ -1,0 +1,1112 @@
+import { create } from "zustand";
+import type {
+  DayData,
+  GoogleProfile,
+  HabitFrequency,
+  PlannerSettings,
+  PlannerState,
+  ProjectStatus,
+  RecurrenceType,
+  RouteId,
+  SyncStatus,
+  Task,
+  TaskPriority,
+  TaskStatus,
+  ThemeMode,
+  TimeBlock,
+  TimerMode,
+  ToastItem,
+} from "../types/planner";
+import { addDays, diffDays, getTehranNowParts, pad2, todayKey, toFaDigits } from "../lib/jalali";
+import {
+  computeAutoScheduledBlocks,
+  computeDayScore,
+  computeHabitStreak,
+  computeNextRecurrenceDate,
+  createDefaultState,
+  createEmptyDay,
+  loadInitialState,
+  normalizeState,
+  parseQuickCapture,
+  persistStateLocally,
+  uid,
+} from "../lib/storage";
+import { getStoredProfile, initGoogleSync, scheduleGooglePush, signInGoogle } from "../lib/googleSync";
+import { playAlarmLoop, stopAlarm } from "../lib/audio";
+import { decryptPayload, isEncryptedEnvelope, safeJsonParse } from "../lib/security";
+
+export interface TimerState {
+  mode: TimerMode;
+  running: boolean;
+  totalSec: number;
+  remainingSec: number;
+  elapsedSec: number;
+  endAt: number | null;
+  startedAt: number | null;
+  linkedTaskId: string;
+  cycleCount: number;
+  zenMode: boolean;
+  alarmModalOpen: boolean;
+  alarmFinishedMode: TimerMode;
+  alarmDurationMin: number;
+}
+
+interface UndoEntry {
+  label: string;
+  snapshot: PlannerState;
+}
+
+export interface BlockModalDraft {
+  dateKey: string;
+  blockId?: string;
+  start?: string;
+  end?: string;
+  title?: string;
+  taskId?: string | null;
+  estimateMin?: number;
+}
+
+export interface TaskModalDraft {
+  dueDate?: string;
+  status?: TaskStatus;
+}
+
+interface PlannerStore {
+  ready: boolean;
+  data: PlannerState;
+  undoStack: UndoEntry[];
+
+  route: RouteId;
+  sidebarCollapsed: boolean;
+  mobileMenuOpen: boolean;
+  inspectorTaskId: string | null;
+  tasksProjectFilter: string;
+  cmdOpen: boolean;
+  authModalOpen: boolean;
+  taskModalDraft: TaskModalDraft | null;
+  blockModalDraft: BlockModalDraft | null;
+  habitModalOpen: boolean;
+  projectModalEditId: string | "new" | null;
+  goalModalOpen: boolean;
+  shutdownModalOpen: boolean;
+  conflictRemote: PlannerState | null;
+  toasts: ToastItem[];
+
+  syncStatus: SyncStatus;
+  syncMessage: string;
+  googleProfile: GoogleProfile | null;
+
+  timer: TimerState;
+
+  boot: () => Promise<void>;
+  setRoute: (r: RouteId) => void;
+  toggleSidebar: () => void;
+  setMobileMenuOpen: (v: boolean) => void;
+  setInspectorTaskId: (id: string | null) => void;
+  setTasksProjectFilter: (projectId: string) => void;
+  openProjectTasks: (projectId: string) => void;
+  setCmdOpen: (v: boolean) => void;
+  setAuthModalOpen: (v: boolean) => void;
+  openTaskModal: (draft?: TaskModalDraft) => void;
+  closeTaskModal: () => void;
+  openBlockModal: (draft: BlockModalDraft) => void;
+  closeBlockModal: () => void;
+  setHabitModalOpen: (v: boolean) => void;
+  openProjectModal: (editId?: string | "new") => void;
+  closeProjectModal: () => void;
+  setGoalModalOpen: (v: boolean) => void;
+  setShutdownModalOpen: (v: boolean) => void;
+  setConflictRemote: (r: PlannerState | null) => void;
+  addToast: (message: string, opts?: { type?: ToastItem["type"]; canUndo?: boolean }) => void;
+  dismissToast: (id: string) => void;
+  undo: () => void;
+
+  // Onboarding & Auth
+  completeOnboarding: (opts: { displayName?: string; theme?: ThemeMode; workStartHour?: number; workEndHour?: number }) => void;
+  connectGoogleAccount: () => Promise<boolean>;
+
+  // Data & Settings
+  replaceAllData: (next: PlannerState, syncCloud?: boolean) => void;
+  importJsonBackup: (text: string, passphrase?: string) => Promise<void>;
+  setSelectedDate: (dateKey: string) => void;
+  shiftSelectedDate: (delta: number) => void;
+  goToday: () => void;
+  setTheme: (theme: ThemeMode) => void;
+  toggleTheme: () => void;
+  updateSettings: (patch: Partial<PlannerSettings>) => void;
+
+  // Day, Auto-Schedule & Time Blocks
+  updateDayFocus: (dateKey: string, focus: string) => void;
+  saveDayJournal: (dateKey: string, patch: Partial<DayData["journal"]>) => void;
+  upsertBlock: (dateKey: string, block: Omit<TimeBlock, "id" | "done" | "notes"> & { id?: string }) => void;
+  toggleBlockDone: (dateKey: string, blockId: string) => void;
+  deleteBlock: (dateKey: string, blockId: string) => void;
+  autoScheduleDay: (dateKey: string) => void;
+  applyTemplateToDay: (dateKey: string, templateId: string) => void;
+  saveDayAsTemplate: (dateKey: string, name: string) => void;
+  deleteTemplate: (templateId: string) => void;
+
+  // Tasks
+  addTaskQuick: (raw: string, defaultDate: string) => void;
+  addTask: (input: {
+    title: string;
+    priority: TaskPriority;
+    projectId: string | null;
+    dueDate: string;
+    estimateMin: number;
+    recurrence: RecurrenceType;
+    tags: string[];
+    notes: string;
+    status?: TaskStatus;
+  }) => void;
+  updateTask: (taskId: string, patch: Partial<Task>) => void;
+  toggleTaskDone: (taskId: string) => void;
+  toggleTaskMIT: (taskId: string, dateKey: string) => void;
+  deleteTask: (taskId: string) => void;
+  addSubtask: (taskId: string, title: string) => void;
+  toggleSubtask: (taskId: string, subId: string) => void;
+  deleteSubtask: (taskId: string, subId: string) => void;
+  addTaskTag: (taskId: string, tag: string) => void;
+  removeTaskTag: (taskId: string, tag: string) => void;
+  moveOverdueTasksToDate: (targetDate: string) => void;
+  rolloverUnfinishedTasks: () => void;
+
+  // Projects & Goals
+  upsertProject: (input: {
+    id?: string;
+    title: string;
+    area: string;
+    status: ProjectStatus;
+    deadline: string;
+    color: string;
+    description: string;
+  }) => void;
+  deleteProject: (projectId: string) => void;
+  addMilestone: (projectId: string, title: string) => void;
+  toggleMilestone: (projectId: string, msId: string) => void;
+  addGoal: (input: { title: string; target: number; unit: string; quarter: string }) => void;
+  stepGoal: (goalId: string, delta: number) => void;
+  deleteGoal: (goalId: string) => void;
+
+  // Habits
+  addHabit: (input: { title: string; category: string; frequency: HabitFrequency; targetPerDay: number; color: string }) => void;
+  incrementHabit: (habitId: string, dateKey: string) => void;
+  toggleHabitDay: (habitId: string, dateKey: string) => void;
+  deleteHabit: (habitId: string) => void;
+
+  // Notes
+  createNote: () => string;
+  updateNote: (noteId: string, patch: Partial<{ title: string; content: string; projectId: string | null; pinned: boolean; tags: string[] }>) => void;
+  deleteNote: (noteId: string) => void;
+
+  // Focus Timer
+  setTimerMode: (mode: TimerMode) => void;
+  setTimerCustomMin: (mins: number) => void;
+  setTimerLinkedTask: (taskId: string) => void;
+  startFocusWithTask: (taskId: string) => void;
+  toggleTimerRun: () => void;
+  resetTimer: () => void;
+  finishStopwatch: () => void;
+  toggleZenMode: () => void;
+  tickTimer: () => void;
+  dismissTimerAlarm: (switchNext: boolean) => void;
+}
+
+function applyThemeDom(theme: ThemeMode) {
+  document.documentElement.setAttribute("data-theme", theme);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", theme === "light" ? "#f7f8fa" : "#090b10");
+}
+
+function getDurationForMode(settings: PlannerSettings, mode: TimerMode, currentTotal: number): number {
+  if (mode === "shortBreak") return (Number(settings.shortBreakMin) || 5) * 60;
+  if (mode === "longBreak") return (Number(settings.longBreakMin) || 15) * 60;
+  if (mode === "custom") return currentTotal || 45 * 60;
+  return (Number(settings.pomodoroMin) || 25) * 60;
+}
+
+let timerInterval: number | null = null;
+
+export const usePlannerStore = create<PlannerStore>((set, get) => {
+  function commit(
+    updater: (draft: PlannerState) => void,
+    opts: { undoLabel?: string; sync?: boolean } = {}
+  ) {
+    const prev = get().data;
+    const next = structuredClone(prev);
+    updater(next);
+    next.updatedAt = Date.now();
+    const sel = next.selectedDate || todayKey();
+    if (next.days[sel]) next.days[sel].score = computeDayScore(next, sel);
+    next.history[sel] = computeDayScore(next, sel);
+
+    const undoStack = opts.undoLabel
+      ? [...get().undoStack.slice(-19), { label: opts.undoLabel, snapshot: prev }]
+      : get().undoStack;
+
+    set({ data: next, undoStack });
+    persistStateLocally(next);
+    if (opts.sync !== false) scheduleGooglePush();
+  }
+
+  function ensureDay(draft: PlannerState, dateKey: string): DayData {
+    if (!draft.days[dateKey]) draft.days[dateKey] = createEmptyDay([]);
+    return draft.days[dateKey];
+  }
+
+  function logFocusSession(durationMin: number, mode: TimerMode, linkedTaskId: string) {
+    if (durationMin < 1) return;
+    const nowParts = getTehranNowParts();
+    const today = todayKey();
+    commit((d) => {
+      const task = d.tasks.find((t) => t.id === linkedTaskId);
+      d.focusSessions.unshift({
+        id: uid("fs"),
+        date: today,
+        startTime: `${pad2(nowParts.h)}:${pad2(nowParts.m)}`,
+        durationMin: Math.round(durationMin),
+        taskId: task ? task.id : null,
+        taskTitle: task ? task.title : "تمرکز آزاد",
+        mode,
+        updatedAt: Date.now(),
+      });
+      if (task) {
+        task.spentMin = (Number(task.spentMin) || 0) + Math.round(durationMin);
+        if (mode === "pomodoro" || mode === "custom") task.pomodoros = (Number(task.pomodoros) || 0) + 1;
+        task.updatedAt = Date.now();
+      }
+    });
+  }
+
+  function stopTimerLoop() {
+    if (timerInterval !== null) {
+      window.clearInterval(timerInterval);
+      timerInterval = null;
+    }
+  }
+
+  return {
+    ready: false,
+    data: createDefaultState(),
+    undoStack: [],
+
+    route: "today",
+    sidebarCollapsed: localStorage.getItem("sb_sidebar_collapsed") === "1",
+    mobileMenuOpen: false,
+    inspectorTaskId: null,
+    tasksProjectFilter: "",
+    cmdOpen: false,
+    authModalOpen: false,
+    taskModalDraft: null,
+    blockModalDraft: null,
+    habitModalOpen: false,
+    projectModalEditId: null,
+    goalModalOpen: false,
+    shutdownModalOpen: false,
+    conflictRemote: null,
+    toasts: [],
+
+    syncStatus: "disconnected",
+    syncMessage: "ذخیره روی این دستگاه",
+    googleProfile: getStoredProfile(),
+
+    timer: {
+      mode: "pomodoro",
+      running: false,
+      totalSec: 25 * 60,
+      remainingSec: 25 * 60,
+      elapsedSec: 0,
+      endAt: null,
+      startedAt: null,
+      linkedTaskId: "",
+      cycleCount: 0,
+      zenMode: false,
+      alarmModalOpen: false,
+      alarmFinishedMode: "pomodoro",
+      alarmDurationMin: 25,
+    },
+
+    async boot() {
+      const loaded = await loadInitialState();
+      // Automatic overdue rollover if user enabled it
+      const today = todayKey();
+      if (loaded.settings.autoRollover) {
+        let rolled = false;
+        loaded.tasks.forEach((t) => {
+          if (t.status !== "done" && t.dueDate && diffDays(t.dueDate, today) < 0) {
+            t.dueDate = today;
+            t.updatedAt = Date.now();
+            rolled = true;
+          }
+        });
+        if (rolled) persistStateLocally(loaded);
+      }
+
+      applyThemeDom(loaded.settings.theme || "dark");
+      const hashRoute = window.location.hash.replace(/^#/, "") as RouteId;
+      const validRoutes: RouteId[] = ["today", "tasks", "calendar", "focus", "projects", "habits", "notes", "analytics", "settings"];
+      const initialRoute = validRoutes.includes(hashRoute) ? hashRoute : "today";
+      const pomoSec = (Number(loaded.settings.pomodoroMin) || 25) * 60;
+
+      set((s) => ({
+        ready: true,
+        data: loaded,
+        route: initialRoute,
+        timer: { ...s.timer, totalSec: pomoSec, remainingSec: pomoSec },
+      }));
+
+      initGoogleSync({
+        getState: () => get().data,
+        replaceState: (next, syncCloud = false) => get().replaceAllData(next, syncCloud),
+        onStatusChange: (status, message, profile) => set({ syncStatus: status, syncMessage: message, googleProfile: profile }),
+        onConflict: (remote) => set({ conflictRemote: remote }),
+        onToast: (message, type) => get().addToast(message, { type }),
+      });
+    },
+
+    setRoute(r) {
+      if (window.location.hash !== `#${r}`) window.history.replaceState(null, "", `#${r}`);
+      set({ route: r, mobileMenuOpen: false });
+    },
+
+    toggleSidebar() {
+      const next = !get().sidebarCollapsed;
+      localStorage.setItem("sb_sidebar_collapsed", next ? "1" : "0");
+      set({ sidebarCollapsed: next });
+    },
+
+    setMobileMenuOpen: (v) => set({ mobileMenuOpen: v }),
+    setInspectorTaskId: (id) => set({ inspectorTaskId: id }),
+    setTasksProjectFilter: (projectId) => set({ tasksProjectFilter: projectId }),
+    openProjectTasks: (projectId) => set({ tasksProjectFilter: projectId, route: "tasks", mobileMenuOpen: false }),
+    setCmdOpen: (v) => set({ cmdOpen: v }),
+    setAuthModalOpen: (v) => set({ authModalOpen: v }),
+    openTaskModal: (draft = {}) => set({ taskModalDraft: draft }),
+    closeTaskModal: () => set({ taskModalDraft: null }),
+    openBlockModal: (draft) => set({ blockModalDraft: draft }),
+    closeBlockModal: () => set({ blockModalDraft: null }),
+    setHabitModalOpen: (v) => set({ habitModalOpen: v }),
+    openProjectModal: (editId = "new") => set({ projectModalEditId: editId }),
+    closeProjectModal: () => set({ projectModalEditId: null }),
+    setGoalModalOpen: (v) => set({ goalModalOpen: v }),
+    setShutdownModalOpen: (v) => set({ shutdownModalOpen: v }),
+    setConflictRemote: (r) => set({ conflictRemote: r }),
+
+    addToast(message, opts = {}) {
+      const id = uid("toast");
+      set((s) => ({ toasts: [...s.toasts.slice(-3), { id, message, type: opts.type, canUndo: opts.canUndo }] }));
+      window.setTimeout(() => get().dismissToast(id), 4500);
+    },
+
+    dismissToast(id) {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    },
+
+    undo() {
+      const stack = get().undoStack;
+      if (!stack.length) return;
+      const last = stack[stack.length - 1];
+      const restored = normalizeState(last.snapshot);
+      restored.updatedAt = Date.now();
+      set({ data: restored, undoStack: stack.slice(0, -1) });
+      persistStateLocally(restored);
+      scheduleGooglePush();
+      applyThemeDom(restored.settings.theme);
+      get().addToast(`عملیات «${last.label}» بازگردانی شد.`);
+    },
+
+    completeOnboarding(opts) {
+      if (opts.theme) applyThemeDom(opts.theme);
+      commit((d) => {
+        d.settings.onboarded = true;
+        if (opts.displayName !== undefined) d.settings.displayName = opts.displayName.trim();
+        if (opts.theme) d.settings.theme = opts.theme;
+        if (opts.workStartHour !== undefined) d.settings.workStartHour = opts.workStartHour;
+        if (opts.workEndHour !== undefined) d.settings.workEndHour = opts.workEndHour;
+      });
+      set({ authModalOpen: false });
+    },
+
+    async connectGoogleAccount() {
+      const profile = await signInGoogle();
+      if (profile) {
+        commit((d) => {
+          d.settings.onboarded = true;
+          if (!d.settings.displayName) d.settings.displayName = profile.name;
+        });
+        set({ authModalOpen: false });
+        return true;
+      }
+      return false;
+    },
+
+    replaceAllData(next, syncCloud = true) {
+      const normalized = normalizeState(next);
+      applyThemeDom(normalized.settings.theme);
+      set({ data: normalized });
+      persistStateLocally(normalized);
+      if (syncCloud) scheduleGooglePush();
+    },
+
+    async importJsonBackup(text, passphrase = "") {
+      let parsed: unknown = safeJsonParse(text);
+      if (isEncryptedEnvelope(parsed)) {
+        if (!passphrase.trim()) {
+          throw new Error("این فایل پشتیبان رمزنگاری شده است. لطفاً رمزعبور آن را وارد کنید.");
+        }
+        const plain = await decryptPayload(parsed, passphrase.trim());
+        parsed = safeJsonParse(plain);
+      }
+      const normalized = normalizeState(parsed);
+      normalized.settings.onboarded = true;
+      const prev = get().data;
+      set((s) => ({
+        data: normalized,
+        undoStack: [...s.undoStack.slice(-19), { label: "بازیابی فایل پشتیبان", snapshot: prev }],
+      }));
+      applyThemeDom(normalized.settings.theme);
+      persistStateLocally(normalized);
+      scheduleGooglePush();
+      get().addToast("پشتیبان با موفقیت بازیابی و همگام‌سازی شد.", { canUndo: true });
+    },
+
+    setSelectedDate(dateKey) {
+      commit((d) => {
+        d.selectedDate = dateKey;
+        ensureDay(d, dateKey);
+      }, { sync: false });
+    },
+
+    shiftSelectedDate(delta) {
+      const nextDate = addDays(get().data.selectedDate || todayKey(), delta);
+      get().setSelectedDate(nextDate);
+    },
+
+    goToday() {
+      get().setSelectedDate(todayKey());
+    },
+
+    setTheme(theme) {
+      applyThemeDom(theme);
+      commit((d) => { d.settings.theme = theme; });
+    },
+
+    toggleTheme() {
+      const cur = get().data.settings.theme;
+      get().setTheme(cur === "dark" ? "light" : "dark");
+    },
+
+    updateSettings(patch) {
+      commit((d) => { d.settings = { ...d.settings, ...patch }; });
+      if (patch.theme) applyThemeDom(patch.theme);
+    },
+
+    updateDayFocus(dateKey, focus) {
+      commit((d) => {
+        const day = ensureDay(d, dateKey);
+        day.focus = focus;
+        day.updatedAt = Date.now();
+      });
+    },
+
+    saveDayJournal(dateKey, patch) {
+      commit((d) => {
+        const day = ensureDay(d, dateKey);
+        day.journal = { ...day.journal, ...patch };
+        day.updatedAt = Date.now();
+      });
+      get().addToast("جمع‌بندی روزانه ذخیره شد.");
+    },
+
+    upsertBlock(dateKey, block) {
+      commit((d) => {
+        const day = ensureDay(d, dateKey);
+        if (block.id) {
+          const target = day.blocks.find((x) => x.id === block.id);
+          if (target) {
+            target.title = block.title;
+            target.start = block.start;
+            target.end = block.end;
+            target.type = block.type;
+          }
+        } else {
+          day.blocks.push({
+            id: uid("blk"),
+            start: block.start,
+            end: block.end,
+            title: block.title,
+            type: block.type,
+            taskId: block.taskId ?? null,
+            done: false,
+            notes: "",
+          });
+        }
+        day.updatedAt = Date.now();
+      }, { undoLabel: block.id ? "ویرایش بازه زمانی" : "ثبت بازه زمانی" });
+    },
+
+    toggleBlockDone(dateKey, blockId) {
+      commit((d) => {
+        const day = ensureDay(d, dateKey);
+        const blk = day.blocks.find((b) => b.id === blockId);
+        if (!blk) return;
+        blk.done = !blk.done;
+        day.updatedAt = Date.now();
+        if (blk.taskId) {
+          const linked = d.tasks.find((t) => t.id === blk.taskId);
+          if (linked) {
+            linked.status = blk.done ? "done" : "todo";
+            linked.completedAt = blk.done ? Date.now() : null;
+            linked.updatedAt = Date.now();
+          }
+        }
+      });
+    },
+
+    deleteBlock(dateKey, blockId) {
+      commit((d) => {
+        const day = ensureDay(d, dateKey);
+        day.blocks = day.blocks.filter((b) => b.id !== blockId);
+        day.updatedAt = Date.now();
+      }, { undoLabel: "حذف بازه زمانی" });
+      get().addToast("بازه زمانی حذف شد.", { canUndo: true });
+    },
+
+    autoScheduleDay(dateKey) {
+      const state = get().data;
+      const existing = state.days[dateKey]?.blocks || [];
+      const created = computeAutoScheduledBlocks(
+        dateKey,
+        existing,
+        state.tasks,
+        state.settings.workStartHour,
+        state.settings.workEndHour,
+        state.settings.blockBufferMin
+      );
+      if (!created.length) {
+        get().addToast("همه کارهای امروز از قبل زمان‌بندی شده‌اند یا زمان خالی کافی در بازه کاری وجود ندارد.");
+        return;
+      }
+      commit((d) => {
+        const day = ensureDay(d, dateKey);
+        day.blocks.push(...created);
+        day.updatedAt = Date.now();
+      }, { undoLabel: "چیدمان خودکار روز" });
+      get().addToast(`${toFaDigits(created.length)} وظیفه به‌صورت خودکار در زمان‌های خالی تقویم چیده شد.`, { canUndo: true });
+    },
+
+    applyTemplateToDay(dateKey, templateId) {
+      const tpl = get().data.templates.find((t) => t.id === templateId);
+      if (!tpl) return;
+      commit((d) => {
+        const day = ensureDay(d, dateKey);
+        day.blocks = tpl.blocks.map((b) => ({
+          id: uid("blk"),
+          start: b.start,
+          end: b.end,
+          title: b.title,
+          type: b.type,
+          taskId: null,
+          done: false,
+          notes: "",
+        }));
+        day.updatedAt = Date.now();
+      }, { undoLabel: `اعمال قالب «${tpl.name}»` });
+      get().addToast(`قالب «${tpl.name}» اعمال شد.`, { canUndo: true });
+    },
+
+    saveDayAsTemplate(dateKey, name) {
+      const blocks = get().data.days[dateKey]?.blocks || [];
+      if (!blocks.length || !name.trim()) return;
+      commit((d) => {
+        d.templates.push({
+          id: uid("tpl"),
+          name: name.trim(),
+          blocks: blocks.map((b) => ({ start: b.start, end: b.end, title: b.title, type: b.type })),
+        });
+      });
+      get().addToast(`قالب «${name.trim()}» ذخیره شد.`);
+    },
+
+    deleteTemplate(templateId) {
+      commit((d) => {
+        d.templates = d.templates.filter((t) => t.id !== templateId);
+      }, { undoLabel: "حذف قالب روتین" });
+      get().addToast("قالب حذف شد.", { canUndo: true });
+    },
+
+    addTaskQuick(raw, defaultDate) {
+      const parsed = parseQuickCapture(raw, defaultDate);
+      if (!parsed.title) return;
+      get().addTask({
+        title: parsed.title,
+        priority: parsed.priority,
+        projectId: null,
+        dueDate: parsed.dueDate,
+        estimateMin: parsed.estimateMin,
+        recurrence: "none",
+        tags: parsed.tags,
+        notes: "",
+      });
+    },
+
+    addTask(input) {
+      const now = Date.now();
+      commit((d) => {
+        d.tasks.unshift({
+          id: uid("tsk"),
+          title: input.title,
+          notes: input.notes,
+          status: input.status || "todo",
+          priority: input.priority,
+          projectId: input.projectId,
+          tags: input.tags,
+          dueDate: input.dueDate,
+          estimateMin: input.estimateMin,
+          spentMin: 0,
+          pomodoros: 0,
+          subtasks: [],
+          recurrence: input.recurrence,
+          isMIT: false,
+          mitDate: "",
+          createdAt: now,
+          updatedAt: now,
+          completedAt: input.status === "done" ? now : null,
+        });
+      });
+    },
+
+    updateTask(taskId, patch) {
+      commit((d) => {
+        const t = d.tasks.find((x) => x.id === taskId);
+        if (!t) return;
+        Object.assign(t, patch);
+        if (patch.status !== undefined) t.completedAt = patch.status === "done" ? Date.now() : null;
+        t.updatedAt = Date.now();
+      });
+    },
+
+    toggleTaskDone(taskId) {
+      let nextRecDate = "";
+      commit((d) => {
+        const t = d.tasks.find((x) => x.id === taskId);
+        if (!t) return;
+        const becomingDone = t.status !== "done";
+        t.status = becomingDone ? "done" : "todo";
+        t.completedAt = becomingDone ? Date.now() : null;
+        t.updatedAt = Date.now();
+        if (becomingDone && t.recurrence !== "none") {
+          nextRecDate = computeNextRecurrenceDate(t.dueDate, t.recurrence);
+          d.tasks.unshift({
+            ...structuredClone(t),
+            id: uid("tsk"),
+            status: "todo",
+            dueDate: nextRecDate,
+            completedAt: null,
+            subtasks: t.subtasks.map((st) => ({ ...st, id: uid("sub"), done: false })),
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          });
+        }
+      });
+      if (nextRecDate) get().addToast(`نسخه تکراری بعدی برای ${nextRecDate} ایجاد شد.`);
+    },
+
+    toggleTaskMIT(taskId, dateKey) {
+      commit((d) => {
+        const t = d.tasks.find((x) => x.id === taskId);
+        if (!t) return;
+        t.isMIT = !t.isMIT;
+        t.mitDate = t.isMIT ? dateKey : "";
+        t.updatedAt = Date.now();
+      });
+    },
+
+    deleteTask(taskId) {
+      const t = get().data.tasks.find((x) => x.id === taskId);
+      commit((d) => { d.tasks = d.tasks.filter((x) => x.id !== taskId); }, { undoLabel: `حذف «${t?.title || "وظیفه"}»` });
+      if (get().inspectorTaskId === taskId) set({ inspectorTaskId: null });
+      get().addToast("وظیفه حذف شد.", { canUndo: true });
+    },
+
+    addSubtask(taskId, title) {
+      const clean = title.trim();
+      if (!clean) return;
+      commit((d) => {
+        const t = d.tasks.find((x) => x.id === taskId);
+        if (!t) return;
+        t.subtasks.push({ id: uid("sub"), title: clean, done: false });
+        t.updatedAt = Date.now();
+      });
+    },
+
+    toggleSubtask(taskId, subId) {
+      commit((d) => {
+        const t = d.tasks.find((x) => x.id === taskId);
+        const st = t?.subtasks.find((x) => x.id === subId);
+        if (!st || !t) return;
+        st.done = !st.done;
+        t.updatedAt = Date.now();
+      });
+    },
+
+    deleteSubtask(taskId, subId) {
+      commit((d) => {
+        const t = d.tasks.find((x) => x.id === taskId);
+        if (!t) return;
+        t.subtasks = t.subtasks.filter((x) => x.id !== subId);
+        t.updatedAt = Date.now();
+      });
+    },
+
+    addTaskTag(taskId, tag) {
+      const clean = tag.trim().replace(/^#/, "");
+      if (!clean) return;
+      commit((d) => {
+        const t = d.tasks.find((x) => x.id === taskId);
+        if (!t) return;
+        t.tags = Array.from(new Set([...t.tags, clean]));
+        t.updatedAt = Date.now();
+      });
+    },
+
+    removeTaskTag(taskId, tag) {
+      commit((d) => {
+        const t = d.tasks.find((x) => x.id === taskId);
+        if (!t) return;
+        t.tags = t.tags.filter((x) => x !== tag);
+        t.updatedAt = Date.now();
+      });
+    },
+
+    moveOverdueTasksToDate(targetDate) {
+      const today = todayKey();
+      let moved = 0;
+      commit((d) => {
+        d.tasks.forEach((t) => {
+          if (t.status !== "done" && t.dueDate && diffDays(t.dueDate, today) < 0) {
+            t.dueDate = targetDate;
+            t.updatedAt = Date.now();
+            moved++;
+          }
+        });
+      }, { undoLabel: "به‌روزرسانی کارهای عقب‌افتاده" });
+      if (moved > 0) get().addToast(`${toFaDigits(moved)} وظیفه عقب‌افتاده منتقل شد.`, { canUndo: true });
+    },
+
+    rolloverUnfinishedTasks() {
+      const today = todayKey();
+      const tomorrow = addDays(today, 1);
+      let moved = 0;
+      commit((d) => {
+        d.tasks.forEach((t) => {
+          if (t.status !== "done" && t.dueDate && diffDays(t.dueDate, today) <= 0) {
+            t.dueDate = tomorrow;
+            t.updatedAt = Date.now();
+            moved++;
+          }
+        });
+      }, { undoLabel: "انتقال کارهای ناتمام به فردا" });
+      if (moved > 0) get().addToast(`${toFaDigits(moved)} وظیفه ناتمام به فردا منتقل شد.`, { canUndo: true });
+    },
+
+    upsertProject(input) {
+      const now = Date.now();
+      commit((d) => {
+        if (input.id) {
+          const target = d.projects.find((p) => p.id === input.id);
+          if (target) Object.assign(target, { ...input, updatedAt: now });
+        } else {
+          d.projects.push({
+            id: uid("prj"),
+            title: input.title,
+            area: input.area,
+            color: input.color,
+            status: input.status,
+            deadline: input.deadline,
+            description: input.description,
+            milestones: [],
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      });
+      get().addToast(input.id ? "پروژه به‌روزرسانی شد." : "پروژه جدید ایجاد شد.");
+    },
+
+    deleteProject(projectId) {
+      commit((d) => {
+        d.projects = d.projects.filter((p) => p.id !== projectId);
+        d.tasks.forEach((t) => { if (t.projectId === projectId) t.projectId = null; });
+      }, { undoLabel: "حذف پروژه" });
+      get().addToast("پروژه حذف شد.", { canUndo: true });
+    },
+
+    addMilestone(projectId, title) {
+      const clean = title.trim();
+      if (!clean) return;
+      commit((d) => {
+        const p = d.projects.find((x) => x.id === projectId);
+        if (!p) return;
+        p.milestones.push({ id: uid("ms"), title: clean, done: false });
+        p.updatedAt = Date.now();
+      });
+    },
+
+    toggleMilestone(projectId, msId) {
+      commit((d) => {
+        const p = d.projects.find((x) => x.id === projectId);
+        const m = p?.milestones.find((x) => x.id === msId);
+        if (!m || !p) return;
+        m.done = !m.done;
+        p.updatedAt = Date.now();
+      });
+    },
+
+    addGoal(input) {
+      commit((d) => {
+        d.goals.push({
+          id: uid("goal"),
+          title: input.title,
+          target: Math.max(1, input.target),
+          current: 0,
+          unit: input.unit || "واحد",
+          quarter: input.quarter || "فصل جاری",
+          projectId: null,
+          color: "#638cff",
+          updatedAt: Date.now(),
+        });
+      });
+      get().addToast("هدف کلیدی ثبت شد.");
+    },
+
+    stepGoal(goalId, delta) {
+      commit((d) => {
+        const g = d.goals.find((x) => x.id === goalId);
+        if (!g) return;
+        g.current = Math.max(0, (Number(g.current) || 0) + delta);
+        g.updatedAt = Date.now();
+      });
+    },
+
+    deleteGoal(goalId) {
+      commit((d) => { d.goals = d.goals.filter((g) => g.id !== goalId); }, { undoLabel: "حذف هدف" });
+      get().addToast("هدف حذف شد.", { canUndo: true });
+    },
+
+    addHabit(input) {
+      const now = Date.now();
+      commit((d) => {
+        d.habits.push({
+          id: uid("hab"),
+          title: input.title,
+          category: input.category || "عمومی",
+          frequency: input.frequency,
+          targetPerDay: Math.max(1, input.targetPerDay),
+          color: input.color,
+          logs: {},
+          bestStreak: 0,
+          createdAt: now,
+          updatedAt: now,
+        });
+      });
+      get().addToast("عادت جدید اضافه شد.");
+    },
+
+    incrementHabit(habitId, dateKey) {
+      commit((d) => {
+        const h = d.habits.find((x) => x.id === habitId);
+        if (!h) return;
+        const target = Number(h.targetPerDay) || 1;
+        const cur = Number(h.logs[dateKey]) || 0;
+        h.logs[dateKey] = target === 1 ? (cur >= 1 ? 0 : 1) : (cur >= target ? 0 : cur + 1);
+        const st = computeHabitStreak(h, todayKey());
+        if (st > h.bestStreak) h.bestStreak = st;
+        h.updatedAt = Date.now();
+      });
+    },
+
+    toggleHabitDay(habitId, dateKey) {
+      commit((d) => {
+        const h = d.habits.find((x) => x.id === habitId);
+        if (!h) return;
+        const target = Number(h.targetPerDay) || 1;
+        h.logs[dateKey] = (Number(h.logs[dateKey]) || 0) >= target ? 0 : target;
+        const st = computeHabitStreak(h, todayKey());
+        if (st > h.bestStreak) h.bestStreak = st;
+        h.updatedAt = Date.now();
+      });
+    },
+
+    deleteHabit(habitId) {
+      commit((d) => { d.habits = d.habits.filter((h) => h.id !== habitId); }, { undoLabel: "حذف عادت" });
+      get().addToast("عادت حذف شد.", { canUndo: true });
+    },
+
+    createNote() {
+      const id = uid("note");
+      const now = Date.now();
+      commit((d) => {
+        d.notes.unshift({
+          id,
+          title: "یادداشت جدید",
+          content: "",
+          tags: [],
+          projectId: null,
+          pinned: false,
+          createdAt: now,
+          updatedAt: now,
+        });
+      });
+      return id;
+    },
+
+    updateNote(noteId, patch) {
+      commit((d) => {
+        const n = d.notes.find((x) => x.id === noteId);
+        if (!n) return;
+        Object.assign(n, patch);
+        n.updatedAt = Date.now();
+      });
+    },
+
+    deleteNote(noteId) {
+      commit((d) => { d.notes = d.notes.filter((n) => n.id !== noteId); }, { undoLabel: "حذف یادداشت" });
+      get().addToast("یادداشت حذف شد.", { canUndo: true });
+    },
+
+    setTimerMode(mode) {
+      stopTimerLoop();
+      const { data, timer } = get();
+      if (mode === "stopwatch") {
+        set({ timer: { ...timer, mode, running: false, elapsedSec: 0, endAt: null, startedAt: null } });
+      } else {
+        const sec = getDurationForMode(data.settings, mode, timer.totalSec);
+        set({ timer: { ...timer, mode, running: false, totalSec: sec, remainingSec: sec, endAt: null } });
+      }
+      document.title = "ذهن دوم — برنامه‌ریز هوشمند کار عمیق و زمان";
+    },
+
+    setTimerCustomMin(mins) {
+      stopTimerLoop();
+      const sec = Math.max(1, mins) * 60;
+      set((s) => ({ timer: { ...s.timer, mode: "custom", running: false, totalSec: sec, remainingSec: sec } }));
+    },
+
+    setTimerLinkedTask(taskId) {
+      set((s) => ({ timer: { ...s.timer, linkedTaskId: taskId } }));
+    },
+
+    startFocusWithTask(taskId) {
+      const { data, timer } = get();
+      if (!timer.running) {
+        const sec = getDurationForMode(data.settings, "pomodoro", timer.totalSec);
+        set({
+          route: "focus",
+          timer: { ...timer, mode: "pomodoro", linkedTaskId: taskId, totalSec: sec, remainingSec: sec },
+        });
+        get().toggleTimerRun();
+      } else {
+        set({ route: "focus", timer: { ...timer, linkedTaskId: taskId } });
+      }
+    },
+
+    toggleTimerRun() {
+      const { timer } = get();
+      if (timer.running) {
+        stopTimerLoop();
+        set({ timer: { ...timer, running: false, endAt: null, startedAt: null } });
+        document.title = "ذهن دوم — برنامه‌ریز هوشمند کار عمیق و زمان";
+      } else {
+        const now = Date.now();
+        const nextTimer: TimerState =
+          timer.mode === "stopwatch"
+            ? { ...timer, running: true, startedAt: now - timer.elapsedSec * 1000 }
+            : { ...timer, running: true, endAt: now + timer.remainingSec * 1000 };
+        set({ timer: nextTimer });
+        stopTimerLoop();
+        timerInterval = window.setInterval(() => get().tickTimer(), 500);
+      }
+    },
+
+    resetTimer() {
+      stopTimerLoop();
+      set((s) => ({
+        timer: {
+          ...s.timer,
+          running: false,
+          endAt: null,
+          startedAt: null,
+          elapsedSec: 0,
+          remainingSec: s.timer.totalSec,
+        },
+      }));
+      document.title = "ذهن دوم — برنامه‌ریز هوشمند کار عمیق و زمان";
+    },
+
+    finishStopwatch() {
+      const { timer } = get();
+      const mins = Math.max(1, Math.round(timer.elapsedSec / 60));
+      stopTimerLoop();
+      logFocusSession(mins, "stopwatch", timer.linkedTaskId);
+      set({ timer: { ...timer, running: false, elapsedSec: 0, startedAt: null } });
+      get().addToast(`${toFaDigits(mins)} دقیقه کار عمیق ثبت شد.`);
+    },
+
+    toggleZenMode() {
+      set((s) => ({ timer: { ...s.timer, zenMode: !s.timer.zenMode } }));
+    },
+
+    tickTimer() {
+      const { timer, data } = get();
+      if (!timer.running) return;
+      if (timer.mode === "stopwatch") {
+        const elapsed = Math.floor((Date.now() - (timer.startedAt || Date.now())) / 1000);
+        set({ timer: { ...timer, elapsedSec: elapsed } });
+      } else {
+        const rem = Math.max(0, Math.ceil(((timer.endAt || Date.now()) - Date.now()) / 1000));
+        if (rem <= 0) {
+          stopTimerLoop();
+          const finishedMode = timer.mode;
+          const durMin = Math.max(1, Math.round(timer.totalSec / 60));
+          let nextCycle = timer.cycleCount;
+          if (finishedMode === "pomodoro" || finishedMode === "custom") {
+            nextCycle++;
+            logFocusSession(durMin, finishedMode, timer.linkedTaskId);
+          }
+          playAlarmLoop(data.settings.alarmSound || "synth-bell");
+          set({
+            timer: {
+              ...timer,
+              running: false,
+              remainingSec: 0,
+              endAt: null,
+              cycleCount: nextCycle,
+              alarmModalOpen: true,
+              alarmFinishedMode: finishedMode,
+              alarmDurationMin: durMin,
+            },
+          });
+          document.title = "پایان زمان تمرکز · ذهن دوم";
+          return;
+        }
+        set({ timer: { ...timer, remainingSec: rem } });
+      }
+    },
+
+    dismissTimerAlarm(switchNext) {
+      stopAlarm();
+      const { timer, data } = get();
+      set({ timer: { ...timer, alarmModalOpen: false } });
+      if (switchNext) {
+        if (timer.alarmFinishedMode === "shortBreak" || timer.alarmFinishedMode === "longBreak") {
+          get().setTimerMode("pomodoro");
+        } else {
+          const nextBreak: TimerMode =
+            timer.cycleCount % (Number(data.settings.longBreakAfter) || 4) === 0 ? "longBreak" : "shortBreak";
+          get().setTimerMode(nextBreak);
+        }
+      }
+    },
+  };
+});
