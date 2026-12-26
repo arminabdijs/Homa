@@ -78,6 +78,11 @@ export interface YouTubeChannelPage {
   playlists?: YouTubePlaylistCard[];
   shorts?: YouTubeVideoCard[];
   live?: YouTubeVideoCard[];
+  videosContinuation?: string;
+  playlistsContinuation?: string;
+  shortsContinuation?: string;
+  liveContinuation?: string;
+  continuation?: string;
 }
 
 export interface YouTubeWatchMetadata {
@@ -318,6 +323,20 @@ function extractChannelIdFromUrl(urlPath?: string): string {
   return m ? m[1] : "";
 }
 
+
+export function formatVideosCountFa(raw?: string): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const m = s.replace(/,/g, "").match(/([\d.]+)\s*([KMB])?/i);
+  if (!m) return s.replace(/videos?/i, "ویدیو");
+  let val = parseFloat(m[1]);
+  const unit = (m[2] || "").toUpperCase();
+  if (unit === "B") val *= 1e9;
+  else if (unit === "M") val *= 1e6;
+  else if (unit === "K") val *= 1e3;
+  return `${formatCompactCount(Math.round(val))} ویدیو`;
+}
+
 export function videoCardToMediaItem(v: YouTubeVideoCard, proxyUrl?: string, playlistId?: string): MediaItem {
   const now = Date.now();
   return {
@@ -490,6 +509,7 @@ export interface YouTubeSearchOptions {
   sort?: YouTubeSearchSort;
   duration?: YouTubeSearchDuration;
   upload?: YouTubeSearchUpload;
+  continuation?: string;
 }
 
 export async function searchYouTubeFull(
@@ -501,15 +521,17 @@ export async function searchYouTubeFull(
   items: YouTubeVideoCard[];
   channels: YouTubeChannelCard[];
   playlists: YouTubePlaylistCard[];
+  continuation?: string;
   via: "worker" | "public" | "none";
 }> {
   const q = query.trim();
-  if (!q) return { items: [], channels: [], playlists: [], via: "none" };
+  const continuation = (opts?.continuation || "").trim();
+  if (!q && !continuation) return { items: [], channels: [], playlists: [], continuation: "", via: "none" };
   const sort = opts?.sort || "relevance";
   const duration = opts?.duration || "any";
   const upload = opts?.upload || "any";
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const ck = `search:${filter}:${sort}:${duration}:${upload}:${q.toLowerCase()}:${proxy}`;
+  const ck = `search:${filter}:${sort}:${duration}:${upload}:${q.toLowerCase()}:${continuation.slice(-16)}:${proxy}`;
   const cached = cacheGet<{
     items: YouTubeVideoCard[];
     channels: YouTubeChannelCard[];
@@ -520,12 +542,20 @@ export async function searchYouTubeFull(
 
   if (proxy) {
     try {
-      const qs = new URLSearchParams({ q, filter, sort, duration, upload }).toString();
+      const qs = new URLSearchParams({
+        q,
+        filter,
+        sort,
+        duration,
+        upload,
+        ...(continuation ? { continuation } : {}),
+      }).toString();
       const d = await fetchJsonTimeout<{
         items?: YouTubeVideoCard[];
         channels?: YouTubeChannelCard[];
         playlists?: YouTubePlaylistCard[];
-      }>(`${proxy}/api/search?${qs}`, 6000);
+        continuation?: string;
+      }>(`${proxy}/api/search?${qs}`, 6500);
       if (
         (Array.isArray(d?.items) && d.items.length > 0) ||
         (Array.isArray(d?.channels) && d.channels.length > 0) ||
@@ -538,6 +568,7 @@ export async function searchYouTubeFull(
           })),
           channels: d.channels || [],
           playlists: d.playlists || [],
+          continuation: d.continuation || "",
           via: "worker" as const,
         };
         cacheSet(ck, out, 3 * 60 * 1000);
@@ -776,28 +807,31 @@ export async function fetchYouTubeVideoMeta(
    ========================================================================= */
 export async function fetchYouTubeComments(
   videoId: string,
-  userProxyUrl?: string
-): Promise<{ comments: YouTubeComment[]; disabled: boolean }> {
+  userProxyUrl?: string,
+  continuation?: string
+): Promise<{ comments: YouTubeComment[]; disabled: boolean; continuation?: string }> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const ck = `comments:${videoId}:${proxy}`;
-  const cached = cacheGet<{ comments: YouTubeComment[]; disabled: boolean }>(ck);
+  const cont = (continuation || "").trim();
+  const ck = `comments:${videoId}:${cont.slice(-16)}:${proxy}`;
+  const cached = cacheGet<{ comments: YouTubeComment[]; disabled: boolean; continuation?: string }>(ck);
   if (cached) return cached;
 
   if (proxy) {
     try {
-      const d = await fetchJsonTimeout<{ comments?: YouTubeComment[]; disabled?: boolean }>(
-        `${proxy}/api/comments/${encodeURIComponent(videoId)}`,
-        6000
+      const qs = cont ? `?continuation=${encodeURIComponent(cont)}` : "";
+      const d = await fetchJsonTimeout<{ comments?: YouTubeComment[]; disabled?: boolean; continuation?: string }>(
+        `${proxy}/api/comments/${encodeURIComponent(videoId)}${qs}`,
+        6500
       );
       if (Array.isArray(d?.comments)) {
-        const res = { comments: d.comments, disabled: Boolean(d.disabled) };
-        cacheSet(ck, res, 5 * 60 * 1000);
-        return res;
+        const out = { comments: d.comments, disabled: Boolean(d.disabled), continuation: d.continuation || "" };
+        if (out.comments.length > 0 || out.disabled) cacheSet(ck, out, 5 * 60 * 1000);
+        return out;
       }
     } catch {}
   }
 
-  return { comments: [], disabled: false };
+  return { comments: [], disabled: false, continuation: "" };
 }
 
 export type YouTubeChannelTab = "all" | "videos" | "playlists" | "shorts" | "live" | "search";
@@ -806,25 +840,38 @@ export type YouTubeChannelSort = "latest" | "popular" | "oldest";
 export async function fetchYouTubeChannel(
   channelId: string,
   userProxyUrl?: string,
-  opts?: { tab?: YouTubeChannelTab; sort?: YouTubeChannelSort; q?: string }
+  opts?: { tab?: YouTubeChannelTab; sort?: YouTubeChannelSort; q?: string; continuation?: string; bypassCache?: boolean }
 ): Promise<YouTubeChannelPage | null> {
   const tab = opts?.tab || "all";
   const sort = opts?.sort || "latest";
   const q = (opts?.q || "").trim();
+  const continuation = (opts?.continuation || "").trim();
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const ck = `channel:${channelId}:${tab}:${sort}:${q.toLowerCase()}:${proxy}`;
-  const cached = cacheGet<YouTubeChannelPage>(ck);
-  if (cached) return cached;
+  const ck = `channel:${channelId}:${tab}:${sort}:${q.toLowerCase()}:${continuation.slice(-16)}:${proxy}`;
+  if (!opts?.bypassCache) {
+    const cached = cacheGet<YouTubeChannelPage>(ck);
+    if (cached) return cached;
+  }
 
   if (proxy) {
     try {
-      const qs = new URLSearchParams({ tab, sort, ...(q ? { q } : {}) }).toString();
+      const qs = new URLSearchParams({
+        tab,
+        sort,
+        ...(q ? { q } : {}),
+        ...(continuation ? { continuation } : {}),
+      }).toString();
       const d = await fetchJsonTimeout<YouTubeChannelPage>(
         `${proxy}/api/channel/${encodeURIComponent(channelId)}?${qs}`,
-        7000
+        7500
       );
-      if (d?.name || Array.isArray(d?.videos) || Array.isArray(d?.playlists) || Array.isArray(d?.shorts) || Array.isArray(d?.live)) {
-        cacheSet(ck, d, 5 * 60 * 1000);
+      if (d && (d.name || Array.isArray(d.videos) || Array.isArray(d.playlists) || Array.isArray(d.shorts) || Array.isArray(d.live))) {
+        const hasAnyContent =
+          (d.videos?.length || 0) > 0 ||
+          (d.playlists?.length || 0) > 0 ||
+          (d.shorts?.length || 0) > 0 ||
+          (d.live?.length || 0) > 0;
+        if (hasAnyContent) cacheSet(ck, d, 5 * 60 * 1000);
         return d;
       }
     } catch {}

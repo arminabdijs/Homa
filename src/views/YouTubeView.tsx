@@ -58,6 +58,7 @@ import {
   formatCompactCount,
   formatDuration,
   formatRelativeTimeFa,
+  formatVideosCountFa,
   getEffectiveProxyUrl,
   getThumbnailUrl,
   parseGoogleTakeoutWatchHistory,
@@ -155,6 +156,8 @@ export const YouTubeView: React.FC = () => {
   const [searchChannels, setSearchChannels] = useState<YouTubeChannelCard[]>([]);
   const [searchPlaylists, setSearchPlaylists] = useState<YouTubePlaylistCard[]>([]);
   const [feedError, setFeedError] = useState("");
+  const [searchContinuation, setSearchContinuation] = useState("");
+  const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
 
   // Watch Page State (Cinema, Focus, Chapters, Timestamp Notes, Custom Queue)
   const [watchItem, setWatchItem] = useState<MediaItem | null>(() =>
@@ -166,6 +169,8 @@ export const YouTubeView: React.FC = () => {
   const [comments, setComments] = useState<YouTubeComment[]>([]);
   const [commentsDisabled, setCommentsDisabled] = useState(false);
   const [loadingComments, setLoadingComments] = useState(false);
+  const [commentsContinuation, setCommentsContinuation] = useState("");
+  const [loadingMoreComments, setLoadingMoreComments] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
   const [autoplayNext, setAutoplayNext] = useState(true);
   const [theaterMode, setTheaterMode] = useState(false);
@@ -184,10 +189,12 @@ export const YouTubeView: React.FC = () => {
   const [channelSearchResults, setChannelSearchResults] = useState<YouTubeVideoCard[] | null>(null);
   const [loadingChannel, setLoadingChannel] = useState(false);
   const [loadingChannelTab, setLoadingChannelTab] = useState(false);
+  const [loadingMoreChannel, setLoadingMoreChannel] = useState(false);
 
   // Subscriptions Feed
   const [subsFeed, setSubsFeed] = useState<YouTubeVideoCard[]>([]);
   const [loadingSubs, setLoadingSubs] = useState(false);
+  const [subsRefreshTick, setSubsRefreshTick] = useState(0);
 
   // Relay Settings
   const [showEnginePanel, setShowEnginePanel] = useState(false);
@@ -395,11 +402,13 @@ export const YouTubeView: React.FC = () => {
     setLoadingComments(true);
     setComments([]);
     setCommentsDisabled(false);
+    setCommentsContinuation("");
     fetchYouTubeComments(vid, data.settings.ytProxyUrl)
       .then((res) => {
         if (cancelled) return;
         setComments(res.comments);
         setCommentsDisabled(res.disabled);
+        setCommentsContinuation(res.continuation || "");
       })
       .finally(() => {
         if (!cancelled) setLoadingComments(false);
@@ -408,34 +417,46 @@ export const YouTubeView: React.FC = () => {
     return () => { cancelled = true; };
   }, [page, watchItem?.videoId, data.settings.ytProxyUrl]);
 
-  // Subscriptions Feed
+  // Subscriptions Feed (round-robin interleaved across ALL subscribed channels!)
   useEffect(() => {
     if (page !== "subscriptions" || !data.youtubeSubscriptions.length) return;
     let cancelled = false;
     setLoadingSubs(true);
     Promise.allSettled(
-      data.youtubeSubscriptions.slice(0, 8).map((sub) =>
-        fetchYouTubeChannel(sub.channelId, data.settings.ytProxyUrl, { tab: "videos" })
+      data.youtubeSubscriptions.slice(0, 10).map((sub) =>
+        fetchYouTubeChannel(sub.channelId, data.settings.ytProxyUrl, {
+          tab: "videos",
+          bypassCache: subsRefreshTick > 0,
+        })
       )
     )
       .then((settled) => {
         if (cancelled) return;
-        const allVids: YouTubeVideoCard[] = [];
-        const seen = new Set<string>();
+        const buckets: YouTubeVideoCard[][] = [];
         for (const r of settled) {
-          if (r.status === "fulfilled" && r.value?.videos) {
-            for (const v of r.value.videos.slice(0, 4)) {
-              if (!seen.has(v.videoId)) { seen.add(v.videoId); allVids.push(v); }
+          if (r.status === "fulfilled" && r.value?.videos?.length) {
+            buckets.push(r.value.videos.slice(0, 8));
+          }
+        }
+        const interleaved: YouTubeVideoCard[] = [];
+        const seen = new Set<string>();
+        const maxLen = Math.max(0, ...buckets.map((b) => b.length));
+        for (let i = 0; i < maxLen; i++) {
+          for (const b of buckets) {
+            const v = b[i];
+            if (v && !seen.has(v.videoId)) {
+              seen.add(v.videoId);
+              interleaved.push(v);
             }
           }
         }
-        setSubsFeed(allVids);
+        setSubsFeed(interleaved);
       })
       .finally(() => {
         if (!cancelled) setLoadingSubs(false);
       });
     return () => { cancelled = true; };
-  }, [page, data.youtubeSubscriptions, data.settings.ytProxyUrl]);
+  }, [page, data.youtubeSubscriptions, data.settings.ytProxyUrl, subsRefreshTick]);
 
   const jumpToSecond = (sec: number) => {
     setSeekRequest({ sec: Math.max(0, Math.floor(sec)), nonce: Date.now() + Math.random() });
@@ -495,7 +516,7 @@ export const YouTubeView: React.FC = () => {
       setLoadingChannelTab(true);
       try {
         const res = await fetchYouTubeChannel(channelData.channelId, data.settings.ytProxyUrl, { tab: "live" });
-        if (res?.live) setChannelData((prev) => (prev ? { ...prev, live: res.live } : prev));
+        if (res?.live) setChannelData((prev) => (prev ? { ...prev, live: res.live, liveContinuation: res.liveContinuation || "" } : prev));
       } finally {
         setLoadingChannelTab(false);
       }
@@ -503,7 +524,7 @@ export const YouTubeView: React.FC = () => {
       setLoadingChannelTab(true);
       try {
         const res = await fetchYouTubeChannel(channelData.channelId, data.settings.ytProxyUrl, { tab: "playlists" });
-        if (res?.playlists) setChannelData((prev) => (prev ? { ...prev, playlists: res.playlists } : prev));
+        if (res?.playlists) setChannelData((prev) => (prev ? { ...prev, playlists: res.playlists, playlistsContinuation: res.playlistsContinuation || "" } : prev));
       } finally {
         setLoadingChannelTab(false);
       }
@@ -511,7 +532,7 @@ export const YouTubeView: React.FC = () => {
       setLoadingChannelTab(true);
       try {
         const res = await fetchYouTubeChannel(channelData.channelId, data.settings.ytProxyUrl, { tab: "shorts" });
-        if (res?.shorts) setChannelData((prev) => (prev ? { ...prev, shorts: res.shorts } : prev));
+        if (res?.shorts) setChannelData((prev) => (prev ? { ...prev, shorts: res.shorts, shortsContinuation: res.shortsContinuation || "" } : prev));
       } finally {
         setLoadingChannelTab(false);
       }
@@ -527,7 +548,7 @@ export const YouTubeView: React.FC = () => {
         tab: "videos",
         sort: nextSort,
       });
-      if (res?.videos) setChannelData((prev) => (prev ? { ...prev, videos: res.videos } : prev));
+      if (res?.videos) setChannelData((prev) => (prev ? { ...prev, videos: res.videos, videosContinuation: res.videosContinuation || "" } : prev));
     } finally {
       setLoadingChannelTab(false);
     }
@@ -551,6 +572,92 @@ export const YouTubeView: React.FC = () => {
       setChannelSearchResults(res?.videos || []);
     } finally {
       setLoadingChannelTab(false);
+    }
+  };
+
+
+  const loadMoreChannelItems = async () => {
+    if (!channelData || loadingMoreChannel) return;
+    const token =
+      channelTab === "videos"
+        ? channelData.videosContinuation
+        : channelTab === "playlists"
+        ? channelData.playlistsContinuation
+        : channelTab === "shorts"
+        ? channelData.shortsContinuation
+        : channelTab === "live"
+        ? channelData.liveContinuation
+        : "";
+    if (!token) return;
+    setLoadingMoreChannel(true);
+    try {
+      const res = await fetchYouTubeChannel(channelData.channelId, data.settings.ytProxyUrl, {
+        tab: channelTab === "about" ? "videos" : channelTab,
+        continuation: token,
+      });
+      if (!res) return;
+      setChannelData((prev) => {
+        if (!prev) return prev;
+        const nextCont = res.continuation || "";
+        if (channelTab === "videos") {
+          const seen = new Set(prev.videos.map((x) => x.videoId));
+          const extra = (res.videos || []).filter((x) => !seen.has(x.videoId));
+          return { ...prev, videos: [...prev.videos, ...extra], videosContinuation: nextCont };
+        }
+        if (channelTab === "playlists") {
+          const seen = new Set((prev.playlists || []).map((x) => x.playlistId));
+          const extra = (res.playlists || []).filter((x) => !seen.has(x.playlistId));
+          return { ...prev, playlists: [...(prev.playlists || []), ...extra], playlistsContinuation: nextCont };
+        }
+        if (channelTab === "shorts") {
+          const seen = new Set((prev.shorts || []).map((x) => x.videoId));
+          const extra = (res.shorts || []).filter((x) => !seen.has(x.videoId));
+          return { ...prev, shorts: [...(prev.shorts || []), ...extra], shortsContinuation: nextCont };
+        }
+        if (channelTab === "live") {
+          const seen = new Set((prev.live || []).map((x) => x.videoId));
+          const extra = (res.live || []).filter((x) => !seen.has(x.videoId));
+          return { ...prev, live: [...(prev.live || []), ...extra], liveContinuation: nextCont };
+        }
+        return prev;
+      });
+    } finally {
+      setLoadingMoreChannel(false);
+    }
+  };
+
+  const loadMoreSearchItems = async () => {
+    if (!searchContinuation || loadingMoreSearch) return;
+    setLoadingMoreSearch(true);
+    try {
+      const res = await searchYouTubeFull(query, searchFilter, data.settings.ytProxyUrl, {
+        sort: searchSort,
+        duration: searchDuration,
+        upload: searchUpload,
+        continuation: searchContinuation,
+      });
+      setFeedVideos((prev) => {
+        const seen = new Set(prev.map((x) => x.videoId));
+        return [...prev, ...res.items.filter((x) => !seen.has(x.videoId))];
+      });
+      setSearchContinuation(res.continuation || "");
+    } finally {
+      setLoadingMoreSearch(false);
+    }
+  };
+
+  const loadMoreCommentsList = async () => {
+    if (!watchItem?.videoId || !commentsContinuation || loadingMoreComments) return;
+    setLoadingMoreComments(true);
+    try {
+      const res = await fetchYouTubeComments(watchItem.videoId, data.settings.ytProxyUrl, commentsContinuation);
+      setComments((prev) => {
+        const seen = new Set(prev.map((c) => c.id));
+        return [...prev, ...res.comments.filter((c) => !seen.has(c.id))];
+      });
+      setCommentsContinuation(res.continuation || "");
+    } finally {
+      setLoadingMoreComments(false);
     }
   };
 
@@ -675,6 +782,7 @@ export const YouTubeView: React.FC = () => {
       setFeedVideos(res.items);
       setSearchChannels(res.channels);
       setSearchPlaylists(res.playlists);
+      setSearchContinuation(res.continuation || "");
       if (!res.items.length && !res.channels.length && !res.playlists.length) {
         setFeedError("نتیجه‌ای پیدا نشد. عبارت یا فیلتر دیگری امتحان کنید.");
       }
@@ -1089,7 +1197,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v3.8)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v3.9)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -1931,6 +2039,17 @@ export const YouTubeView: React.FC = () => {
                           </div>
                         </div>
                       ))}
+                      {commentsContinuation && (
+                        <button
+                          type="button"
+                          disabled={loadingMoreComments}
+                          onClick={loadMoreCommentsList}
+                          className="self-center mt-2 inline-flex items-center gap-2 h-9 px-5 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 disabled:opacity-60"
+                        >
+                          {loadingMoreComments && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>نمایش نظرات بیشتر</span>
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div className="py-4 text-center text-xs text-ink-3">نظری برای نمایش وجود ندارد.</div>
@@ -2137,7 +2256,7 @@ export const YouTubeView: React.FC = () => {
                         {channelData.videosCountText && (
                           <>
                             <span>·</span>
-                            <span>{channelData.videosCountText}</span>
+                            <span>{formatVideosCountFa(channelData.videosCountText)}</span>
                           </>
                         )}
                       </div>
@@ -2287,9 +2406,24 @@ export const YouTubeView: React.FC = () => {
                   </div>
 
                   {visibleChannelVideos.length > 0 ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
-                      {visibleChannelVideos.map((v) => renderVideoCard(v))}
-                    </div>
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
+                        {visibleChannelVideos.map((v) => renderVideoCard(v))}
+                      </div>
+                      {channelSearchResults === null && channelData.videosContinuation && (
+                        <div className="flex justify-center pt-2">
+                          <button
+                            type="button"
+                            disabled={loadingMoreChannel}
+                            onClick={loadMoreChannelItems}
+                            className="inline-flex items-center gap-2 h-10 px-6 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition disabled:opacity-60"
+                          >
+                            {loadingMoreChannel && <Loader2 className="w-4 h-4 animate-spin text-accent" />}
+                            <span>بارگذاری ویدیوهای بیشتر این کانال</span>
+                          </button>
+                        </div>
+                      )}
+                    </>
                   ) : (
                     <div className="rounded-3xl surface-card py-12 text-center text-xs text-ink-3">
                       ویدیویی برای نمایش در این بخش یافت نشد.
@@ -2297,7 +2431,8 @@ export const YouTubeView: React.FC = () => {
                   )}
                 </div>
               ) : channelTab === "playlists" ? (
-                channelData.playlists && channelData.playlists.length > 0 ? (
+                <div className="flex flex-col gap-4">
+                {channelData.playlists && channelData.playlists.length > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                     {channelData.playlists.map((pl) => {
                       const saved = isPlaylistSaved(pl.playlistId);
@@ -2356,9 +2491,24 @@ export const YouTubeView: React.FC = () => {
                   <div className="rounded-3xl surface-card py-12 text-center text-xs text-ink-3">
                     این کانال پلی‌لیست عمومی ثبت‌شده‌ای ندارد.
                   </div>
-                )
+                )}
+                {channelData.playlistsContinuation && (
+                  <div className="flex justify-center pt-2">
+                    <button
+                      type="button"
+                      disabled={loadingMoreChannel}
+                      onClick={loadMoreChannelItems}
+                      className="inline-flex items-center gap-2 h-10 px-6 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 disabled:opacity-60"
+                    >
+                      {loadingMoreChannel && <Loader2 className="w-4 h-4 animate-spin text-accent" />}
+                      <span>بارگذاری پلی‌لیست‌های بیشتر</span>
+                    </button>
+                  </div>
+                )}
+                </div>
               ) : channelTab === "shorts" ? (
-                channelData.shorts && channelData.shorts.length > 0 ? (
+                <div className="flex flex-col gap-4">
+                {channelData.shorts && channelData.shorts.length > 0 ? (
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
                     {channelData.shorts.map((v) => renderVideoCard(v, true))}
                   </div>
@@ -2366,7 +2516,21 @@ export const YouTubeView: React.FC = () => {
                   <div className="rounded-3xl surface-card py-12 text-center text-xs text-ink-3">
                     ویدیوی Short در این کانال یافت نشد.
                   </div>
-                )
+                )}
+                {channelData.shortsContinuation && (
+                  <div className="flex justify-center pt-2">
+                    <button
+                      type="button"
+                      disabled={loadingMoreChannel}
+                      onClick={loadMoreChannelItems}
+                      className="inline-flex items-center gap-2 h-10 px-6 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 disabled:opacity-60"
+                    >
+                      {loadingMoreChannel && <Loader2 className="w-4 h-4 animate-spin text-accent" />}
+                      <span>بارگذاری شورت‌های بیشتر</span>
+                    </button>
+                  </div>
+                )}
+                </div>
               ) : channelTab === "live" ? (
                 channelData.live && channelData.live.length > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
@@ -2571,10 +2735,55 @@ export const YouTubeView: React.FC = () => {
                 </div>
               )}
 
-              {visibleFeedVideos.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
-                  {visibleFeedVideos.map((v) => renderVideoCard(v))}
-                </div>
+              {visibleFeedVideos.length > 0 ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
+                    {visibleFeedVideos.map((v) => renderVideoCard(v))}
+                  </div>
+                  {page === "search" && searchContinuation && (
+                    <div className="flex justify-center pt-2">
+                      <button
+                        type="button"
+                        disabled={loadingMoreSearch}
+                        onClick={loadMoreSearchItems}
+                        className="inline-flex items-center gap-2 h-10 px-6 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition disabled:opacity-60"
+                      >
+                        {loadingMoreSearch && <Loader2 className="w-4 h-4 animate-spin text-accent" />}
+                        <span>بارگذاری نتایج بیشتر</span>
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : (
+                (page === "home" || (searchChannels.length === 0 && searchPlaylists.length === 0)) && (
+                  <div className="rounded-3xl surface-card py-12 px-6 text-center flex flex-col items-center gap-3">
+                    <Video className="w-8 h-8 text-ink-3" />
+                    <div className="text-sm font-bold text-ink-1">
+                      {hideWatched && feedVideos.length > 0
+                        ? "همه ویدیوهای این بخش قبلاً توسط شما دیده شده‌اند"
+                        : "ویدیویی برای این بخش دریافت نشد"}
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap justify-center">
+                      {hideWatched && feedVideos.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setHideWatched(false)}
+                          className="h-9 px-4 rounded-full bg-surface-2 border border-line text-xs font-bold text-ink-1"
+                        >
+                          نمایش ویدیوهای دیده‌شده
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => (hasPersonalProfile ? loadForYouFeed(region) : loadRandomFeed(region))}
+                        className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-accent text-accent-fg text-xs font-bold"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>بازگشت به فید اصلی</span>
+                      </button>
+                    </div>
+                  </div>
+                )
               )}
             </>
           )}
@@ -2588,8 +2797,9 @@ export const YouTubeView: React.FC = () => {
         <section className="flex flex-col gap-5">
           {data.youtubeSubscriptions.length > 0 ? (
             <>
-              <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-1">
-                {data.youtubeSubscriptions.map((sub) => (
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 flex-1 min-w-0">
+                  {data.youtubeSubscriptions.map((sub) => (
                   <button
                     key={sub.channelId}
                     type="button"
@@ -2606,6 +2816,16 @@ export const YouTubeView: React.FC = () => {
                     <span className="text-xs font-bold text-ink-1">{sub.name}</span>
                   </button>
                 ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={loadingSubs}
+                  onClick={() => setSubsRefreshTick((t) => t + 1)}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 shrink-0"
+                >
+                  <RefreshCw className={clsx("w-3.5 h-3.5", loadingSubs && "animate-spin")} />
+                  <span>به‌روزرسانی</span>
+                </button>
               </div>
 
               {loadingSubs ? (
