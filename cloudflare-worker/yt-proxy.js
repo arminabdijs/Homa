@@ -1,33 +1,16 @@
 /**
- * Cloudflare Worker v3.1 — Ultra-Reliable Parallel YouTube Relay + Edge Cache
+ * Cloudflare Worker v3.4 — Direct YouTube InnerTube Relay with Live STS,
+ * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
+ * Edge Cache, & Optional Cobalt Bridge
  *
- * Key upgrades in v3.1:
- * 1. Sends YouTube `SOCS` consent cookie so European Cloudflare edges never get GDPR walls.
- * 2. Races InnerTube (ANDROID_VR, IOS, TV_EMBEDDED) AND Piped AND Invidious (`?local=true`)
- *    SIMULTANEOUSLY in parallel — never stalls waiting for one to time out before trying others.
- * 3. Returns ordered `fallbackVideoUrls` & `fallbackAudioUrls` so if one stream host returns 403/timeout,
- *    the player seamlessly switches to the next proxied stream with zero interruption.
- * 4. Includes `/api/debug/:vid` to inspect live stream extraction status anytime.
+ * Fixes from v3.2:
+ *  - Dynamically fetches live YouTube `STS` (signatureTimestamp) & `INNERTUBE_CLIENT_VERSION`
+ *    (fixes TVHTML5 "UNPLAYABLE: The page needs to be reloaded." and WEB_EMBEDDED errors!)
+ *  - Computes full 3-token Google Authorization header (SAPISIDHASH + SAPISID1PHASH + SAPISID3PHASH)
+ *  - Removes web auth headers from mobile-only clients (fixes HTTP 400 on ANDROID_VR)
+ *  - Adds authenticated `TVHTML5`, `MWEB`, `WEB_CREATOR`, `WEB (Safari)`, `TVHTML5_EMBED`, and direct HTML `ytInitialPlayerResponse` extraction
+ *  - Rich diagnostics in `/api/debug/:vid` (shows `hasSapisid`, `sts`, `directCount`, `cipherCount`, `hasHls`)
  */
-
-const PIPED_BACKENDS = [
-  "https://pipedapi.kavin.rocks",
-  "https://pipedapi.adminforge.de",
-  "https://pipedapi.r4fo.com",
-  "https://api.piped.private.coffee",
-  "https://pipedapi.drgns.space",
-  "https://pipedapi.ducks.party",
-];
-
-const INVIDIOUS_BACKENDS = [
-  "https://inv.nadeko.net",
-  "https://yewtu.be",
-  "https://invidious.nerdvpn.de",
-  "https://inv.tux.pizza",
-  "https://invidious.jing.rocks",
-  "https://iv.datura.network",
-  "https://invidious.perennialte.ch",
-];
 
 const ALLOWED_MEDIA_HOST_SUFFIXES = [
   "googlevideo.com",
@@ -39,23 +22,17 @@ const ALLOWED_MEDIA_HOST_SUFFIXES = [
   "adminforge.de",
   "r4fo.com",
   "private.coffee",
-  "drgns.space",
-  "ducks.party",
   "nadeko.net",
   "yewtu.be",
-  "nerdvpn.de",
-  "tux.pizza",
-  "jing.rocks",
-  "datura.network",
-  "perennialte.ch",
 ];
 
 const YT_CONSENT_COOKIE = "SOCS=CAESEwgDEgk2ODE3MTM5MjQaAmVuIAEaBgiA_LyaBg; CONSENT=YES+cb";
+const DEFAULT_WEB_VERSION = "2.20250215.01.00";
 
 const WEB_CONTEXT = {
   client: {
     clientName: "WEB",
-    clientVersion: "2.20250115.01.00",
+    clientVersion: DEFAULT_WEB_VERSION,
     hl: "en",
     gl: "US",
   },
@@ -66,7 +43,7 @@ function corsHeaders(request) {
   return {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-    "Access-Control-Allow-Headers": "Range, Content-Type",
+    "Access-Control-Allow-Headers": "Range, Content-Type, Authorization",
     "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type",
     "Vary": "Origin",
   };
@@ -83,10 +60,11 @@ function jsonResponse(data, request, status = 200, cacheSec = 120) {
   });
 }
 
-function isAllowedHost(rawUrl) {
+function isAllowedHost(rawUrl, extraHost = "") {
   try {
     const u = new URL(rawUrl);
     if (u.protocol !== "https:") return false;
+    if (extraHost && u.hostname === extraHost) return true;
     return ALLOWED_MEDIA_HOST_SUFFIXES.some(
       (suf) => u.hostname === suf || u.hostname.endsWith("." + suf)
     );
@@ -95,7 +73,7 @@ function isAllowedHost(rawUrl) {
   }
 }
 
-async function fetchWithTimeout(url, init = {}, timeoutMs = 4500) {
+async function fetchWithTimeout(url, init = {}, timeoutMs = 5000) {
   const ctrl = new AbortController();
   const id = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -105,41 +83,150 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = 4500) {
   }
 }
 
-async function fetchJsonFirst(urls, timeoutMs = 4500) {
-  const probes = urls.map(async (u) => {
-    const res = await fetchWithTimeout(
-      u,
-      { headers: { "User-Agent": "SecondBrainYouTubeRelay/3.1", Accept: "application/json" } },
-      timeoutMs
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
-  });
-  return Promise.any(probes);
+function sanitizeCookieString(cookieStr) {
+  return String(cookieStr || "")
+    .replace(/^cookie:\s*/i, "")
+    .replace(/[\r\n]+/g, " ")
+    .trim();
 }
 
-async function ytInnerTube(endpoint, body, clientHeaders = {}, timeoutMs = 4500) {
+async function sha1Hex(str) {
+  const buf = new TextEncoder().encode(str);
+  const digest = await crypto.subtle.digest("SHA-1", buf);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+// Compute full Google SAPISIDHASH + SAPISID1PHASH + SAPISID3PHASH header
+async function buildYouTubeAuthHeaders(cookieStr, origin = "https://www.youtube.com") {
+  const raw = sanitizeCookieString(cookieStr);
+  if (!raw) return null;
+
+  const sapisid = raw.match(/(?:^|;\s*)SAPISID=([^;\s]+)/)?.[1] || "";
+  const p3 = raw.match(/(?:^|;\s*)__Secure-3PAPISID=([^;\s]+)/)?.[1] || sapisid;
+  const p1 = raw.match(/(?:^|;\s*)__Secure-1PAPISID=([^;\s]+)/)?.[1] || "";
+
+  const headers = {
+    Cookie: raw,
+    Origin: origin,
+    "X-Origin": origin,
+    Referer: `${origin}/`,
+    "X-Goog-AuthUser": "0",
+  };
+
+  const ts = Math.floor(Date.now() / 1000);
+  const parts = [];
+  if (p3) {
+    const h = await sha1Hex(`${ts} ${p3} ${origin}`);
+    parts.push(`SAPISIDHASH ${ts}_${h}`);
+  }
+  if (p1) {
+    const h1 = await sha1Hex(`${ts} ${p1} ${origin}`);
+    parts.push(`SAPISID1PHASH ${ts}_${h1}`);
+  }
+  if (p3) {
+    const h3 = await sha1Hex(`${ts} ${p3} ${origin}`);
+    parts.push(`SAPISID3PHASH ${ts}_${h3}`);
+  }
+  if (parts.length) {
+    headers["Authorization"] = parts.join(" ");
+  }
+
+  return { headers, hasSapisid: Boolean(p3 || p1) };
+}
+
+async function ytInnerTube(endpoint, body, clientHeaders = {}, timeoutMs = 4800, includeWebHeaders = true) {
+  const baseHeaders = {
+    "Content-Type": "application/json",
+    "Accept-Language": "en-US,en;q=0.9",
+  };
+  if (includeWebHeaders) {
+    baseHeaders["Origin"] = "https://www.youtube.com";
+    baseHeaders["Referer"] = "https://www.youtube.com/";
+    baseHeaders["Cookie"] = YT_CONSENT_COOKIE;
+    baseHeaders["User-Agent"] =
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
+  }
+
   const res = await fetchWithTimeout(
     `https://www.youtube.com/youtubei/v1/${endpoint}?prettyPrint=false`,
     {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Origin": "https://www.youtube.com",
-        "Referer": "https://www.youtube.com/",
-        "Cookie": YT_CONSENT_COOKIE,
-        "User-Agent":
-          clientHeaders["User-Agent"] ||
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        ...clientHeaders,
-      },
+      headers: { ...baseHeaders, ...clientHeaders },
       body: JSON.stringify(body),
     },
     timeoutMs
   );
   if (!res.ok) throw new Error(`InnerTube ${endpoint} HTTP ${res.status}`);
   return await res.json();
+}
+
+// Fetch live STS (signatureTimestamp), clientVersion, and visitorData directly from YouTube (cached 15 min)
+let runtimeCfgCache = { sts: 20130, webVersion: DEFAULT_WEB_VERSION, visitorData: "", exp: 0 };
+
+async function getYouTubeRuntimeConfig(cookieStr = "") {
+  if (runtimeCfgCache.exp > Date.now() && runtimeCfgCache.sts > 19000) {
+    return runtimeCfgCache;
+  }
+  try {
+    const cleanCookie = sanitizeCookieString(cookieStr) || YT_CONSENT_COOKIE;
+    const res = await fetchWithTimeout(
+      "https://www.youtube.com/embed/dQw4w9WgXcQ",
+      {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+          "Accept-Language": "en-US,en;q=0.9",
+          Cookie: cleanCookie,
+        },
+      },
+      3500
+    );
+    const html = await res.text();
+    const stsMatch = html.match(/"STS":(\d{4,6})/);
+    const verMatch = html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/);
+    const visMatch = html.match(/"VISITOR_DATA":"([^"]+)"/);
+    runtimeCfgCache = {
+      sts: stsMatch ? parseInt(stsMatch[1], 10) : runtimeCfgCache.sts,
+      webVersion: verMatch ? verMatch[1] : DEFAULT_WEB_VERSION,
+      visitorData: visMatch ? visMatch[1] : "",
+      exp: Date.now() + 15 * 60 * 1000,
+    };
+  } catch {}
+  return runtimeCfgCache;
+}
+
+// Safely extract a balanced JSON object starting after a marker in HTML (e.g. `var ytInitialPlayerResponse = `)
+function extractJsonAfter(html, marker) {
+  const idx = html.indexOf(marker);
+  if (idx === -1) return null;
+  const start = html.indexOf("{", idx + marker.length);
+  if (start === -1) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < html.length && i < start + 600000; i++) {
+    const ch = html[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+    } else {
+      if (ch === '"') inStr = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          try {
+            return JSON.parse(html.slice(start, i + 1));
+          } catch {
+            return null;
+          }
+        }
+      }
+    }
+  }
+  return null;
 }
 
 function textOf(obj) {
@@ -173,16 +260,6 @@ function parseCompactNum(txt) {
   else if (unit === "M") val *= 1e6;
   else if (unit === "K") val *= 1e3;
   return Math.round(val);
-}
-
-function extractVid(urlPath = "") {
-  const m = String(urlPath).match(/[?&]v=([a-zA-Z0-9_-]{11})/) || String(urlPath).match(/\/([a-zA-Z0-9_-]{11})$/);
-  return m ? m[1] : "";
-}
-
-function extractChannelId(urlPath = "") {
-  const m = String(urlPath).match(/\/channel\/([a-zA-Z0-9_-]+)/);
-  return m ? m[1] : "";
 }
 
 function wrapImg(originBase, rawUrl) {
@@ -293,428 +370,440 @@ function mapInnerTubePlaylist(originBase, p) {
   };
 }
 
-function mapPipedVideo(originBase, x) {
-  const videoId = extractVid(x.url);
-  if (!videoId) return null;
-  const dur = Number(x.duration);
-  return {
-    type: "video",
-    videoId,
-    title: x.title || "",
-    channel: x.uploaderName || "",
-    channelId: extractChannelId(x.uploaderUrl),
-    channelAvatar: wrapImg(originBase, x.uploaderAvatar),
-    channelVerified: Boolean(x.uploaderVerified),
-    durationSec: Number.isFinite(dur) ? dur : 0,
-    isLive: dur === -1,
-    thumbnail: `${originBase}/api/thumb/${videoId}`,
-    views: Number(x.views) || 0,
-    uploadedText: x.uploadedDate || "",
-  };
-}
-
-function mapInvidiousVideo(originBase, x) {
-  if (!x?.videoId) return null;
-  const dur = Number(x.lengthSeconds) || 0;
-  return {
-    type: "video",
-    videoId: x.videoId,
-    title: x.title || "",
-    channel: x.author || "",
-    channelId: x.authorId || "",
-    channelAvatar: "",
-    channelVerified: Boolean(x.authorVerified),
-    durationSec: x.liveNow ? -1 : dur,
-    isLive: Boolean(x.liveNow),
-    thumbnail: `${originBase}/api/thumb/${x.videoId}`,
-    views: Number(x.viewCount) || 0,
-    uploadedText: x.publishedText || "",
-  };
-}
-
 // =========================================================================
-// PARALLEL STREAM ENGINE: InnerTube (3 clients) + Invidious (local=true) + Piped
+// STREAM PARSER WITH DETAILED DIAGNOSTICS
 // =========================================================================
-function buildStreamProbes(vid, originBase) {
+function parsePlayerResponse(data, vid, engineName, originBase) {
   const wrapMedia = (u) => `${originBase}/api/media?url=${encodeURIComponent(u)}`;
   const wrapHls = (u) => `${originBase}/api/hls?url=${encodeURIComponent(u)}`;
 
-  const innerTubeClients = [
-    {
-      name: "innertube-vr",
-      body: {
-        videoId: vid,
-        context: {
-          client: {
-            clientName: "ANDROID_VR",
-            clientVersion: "1.60.19",
-            deviceMake: "Oculus",
-            deviceModel: "Quest 3",
-            osName: "Android",
-            osVersion: "12L",
-            androidSdkVersion: 32,
-            hl: "en",
-            gl: "US",
-          },
-        },
-        contentCheckOk: true,
-        racyCheckOk: true,
-      },
-      headers: {
-        "User-Agent": "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-        "X-YouTube-Client-Name": "28",
-        "X-YouTube-Client-Version": "1.60.19",
-      },
-    },
-    {
-      name: "innertube-ios",
-      body: {
-        videoId: vid,
-        context: {
-          client: {
-            clientName: "IOS",
-            clientVersion: "19.45.4",
-            deviceMake: "Apple",
-            deviceModel: "iPhone16,2",
-            osName: "iPhone",
-            osVersion: "18.1.0.22B83",
-            hl: "en",
-            gl: "US",
-          },
-        },
-        contentCheckOk: true,
-        racyCheckOk: true,
-      },
-      headers: {
-        "User-Agent": "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
-        "X-YouTube-Client-Name": "5",
-        "X-YouTube-Client-Version": "19.45.4",
-      },
-    },
-    {
-      name: "innertube-tv",
-      body: {
-        videoId: vid,
-        context: {
-          client: {
-            clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            clientVersion: "2.0",
-            hl: "en",
-            gl: "US",
-          },
-          thirdParty: { embedUrl: "https://www.youtube.com/" },
-        },
-        contentCheckOk: true,
-        racyCheckOk: true,
-      },
-      headers: {
-        "X-YouTube-Client-Name": "85",
-        "X-YouTube-Client-Version": "2.0",
-      },
-    },
-  ];
-
-  const probes = [];
-
-  // A. Direct InnerTube probes
-  for (const c of innerTubeClients) {
-    probes.push({
-      name: c.name,
-      run: async () => {
-        const data = await ytInnerTube("player", c.body, c.headers, 4500);
-        const status = data?.playabilityStatus?.status;
-        if (status && status !== "OK") throw new Error(`${status}: ${data?.playabilityStatus?.reason || ""}`);
-        const sd = data?.streamingData;
-        if (!sd) throw new Error("no streamingData");
-
-        const formats = Array.isArray(sd.formats) ? sd.formats.filter((f) => f.url) : [];
-        const adaptive = Array.isArray(sd.adaptiveFormats) ? sd.adaptiveFormats.filter((f) => f.url) : [];
-        const hlsUrl = typeof sd.hlsManifestUrl === "string" && sd.hlsManifestUrl ? sd.hlsManifestUrl : "";
-
-        const audioFormats = adaptive
-          .filter((f) => String(f.mimeType || "").startsWith("audio/"))
-          .sort((a, b) => {
-            const aMp4 = String(a.mimeType || "").includes("mp4") ? 1 : 0;
-            const bMp4 = String(b.mimeType || "").includes("mp4") ? 1 : 0;
-            if (bMp4 !== aMp4) return bMp4 - aMp4;
-            return (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0);
-          });
-
-        const muxed = formats.sort((a, b) => (Number(b.height) || 0) - (Number(a.height) || 0));
-        if (!muxed.length && !audioFormats.length && !hlsUrl) throw new Error("no direct urls");
-
-        const vd = data.videoDetails || {};
-        return {
-          source: "worker",
-          engine: c.name,
-          videoId: vid,
-          title: vd.title || "",
-          description: vd.shortDescription || "",
-          channel: vd.author || "",
-          channelId: vd.channelId || "",
-          views: Number(vd.viewCount) || 0,
-          durationSec: vd.isLiveContent ? -1 : Number(vd.lengthSeconds) || 0,
-          isLive: Boolean(vd.isLiveContent),
-          thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
-          videoUrl: muxed[0]?.url ? wrapMedia(muxed[0].url) : undefined,
-          audioUrl: audioFormats[0]?.url
-            ? wrapMedia(audioFormats[0].url)
-            : muxed[0]?.url
-            ? wrapMedia(muxed[0].url)
-            : undefined,
-          hlsUrl: hlsUrl ? wrapHls(hlsUrl) : undefined,
-          qualities: muxed.map((v) => ({
-            label: v.qualityLabel || `${v.height || 360}p`,
-            url: wrapMedia(v.url),
-            hasAudio: true,
-          })),
-        };
-      },
-    });
+  const status = data?.playabilityStatus?.status;
+  if (status && status !== "OK") {
+    throw new Error(`${status}: ${data?.playabilityStatus?.reason || "unplayable"}`);
   }
+  const sd = data?.streamingData;
+  if (!sd) throw new Error("OK but no streamingData");
 
-  // B. Invidious probes with `local=true` (IP-independent server-proxied streams — ZERO 403 mismatch!)
-  for (const base of INVIDIOUS_BACKENDS) {
-    probes.push({
-      name: `inv:${new URL(base).hostname}`,
-      run: async () => {
-        const res = await fetchWithTimeout(
-          `${base}/api/v1/videos/${vid}?local=true`,
-          { headers: { "User-Agent": "SecondBrainYouTubeRelay/3.1", Accept: "application/json" } },
-          5500
-        );
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        const toAbs = (raw) => {
-          if (!raw) return "";
-          if (raw.startsWith("http")) return raw;
-          return `${base}${raw.startsWith("/") ? "" : "/"}${raw}`;
-        };
+  const allFormats = Array.isArray(sd.formats) ? sd.formats : [];
+  const allAdaptive = Array.isArray(sd.adaptiveFormats) ? sd.adaptiveFormats : [];
+  const directFormats = allFormats.filter((f) => f.url);
+  const directAdaptive = allAdaptive.filter((f) => f.url);
+  const cipherCount =
+    allFormats.filter((f) => f.signatureCipher || f.cipher).length +
+    allAdaptive.filter((f) => f.signatureCipher || f.cipher).length;
+  const hlsUrl = typeof sd.hlsManifestUrl === "string" && sd.hlsManifestUrl ? sd.hlsManifestUrl : "";
 
-        const muxed = (data.formatStreams || [])
-          .filter((f) => f.url)
-          .map((f) => ({ label: f.qualityLabel || "360p", url: wrapMedia(toAbs(f.url)), hasAudio: true }));
-        const audio = (data.adaptiveFormats || [])
-          .filter((f) => f.url && String(f.type || "").startsWith("audio/"))
-          .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
-
-        // Always include local=true latest_version fallback URLs
-        const localMp4 = wrapMedia(`${base}/latest_version?id=${vid}&itag=18&local=true`);
-        const primaryVideo = muxed.length ? muxed[muxed.length - 1].url : localMp4;
-        const primaryAudio = audio[0]?.url ? wrapMedia(toAbs(audio[0].url)) : primaryVideo;
-
-        if (!muxed.length && !audio.length && !data.title) throw new Error("empty invidious");
-
-        return {
-          source: "worker",
-          engine: `invidious:${new URL(base).hostname}`,
-          videoId: vid,
-          title: data.title || "",
-          description: data.description || "",
-          channel: data.author || "",
-          channelId: data.authorId || "",
-          channelAvatar: wrapImg(originBase, data.authorThumbnails?.[0]?.url || ""),
-          views: Number(data.viewCount) || 0,
-          likes: Number(data.likeCount) || 0,
-          uploadDate: data.publishedText || "",
-          durationSec: Number(data.lengthSeconds) || 0,
-          isLive: Boolean(data.liveNow),
-          thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
-          videoUrl: primaryVideo,
-          audioUrl: primaryAudio,
-          qualities: muxed.length ? muxed : [{ label: "360p", url: localMp4, hasAudio: true }],
-          related: (data.recommendedVideos || []).map((x) => mapInvidiousVideo(originBase, x)).filter(Boolean).slice(0, 18),
-        };
-      },
+  const audioFormats = directAdaptive
+    .filter((f) => String(f.mimeType || "").startsWith("audio/"))
+    .sort((a, b) => {
+      const aMp4 = String(a.mimeType || "").includes("mp4") ? 1 : 0;
+      const bMp4 = String(b.mimeType || "").includes("mp4") ? 1 : 0;
+      if (bMp4 !== aMp4) return bMp4 - aMp4;
+      return (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0);
     });
-  }
 
-  // C. Piped probes (Piped proxy URLs are also IP-independent!)
-  for (const base of PIPED_BACKENDS) {
-    probes.push({
-      name: `piped:${new URL(base).hostname}`,
-      run: async () => {
-        const res = await fetchWithTimeout(
-          `${base}/streams/${vid}`,
-          { headers: { "User-Agent": "SecondBrainYouTubeRelay/3.1", Accept: "application/json" } },
-          5500
-        );
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        const audio = (data.audioStreams || []).filter((s) => s.url).sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-        const muxed = (data.videoStreams || []).filter((s) => s.url && !s.videoOnly);
-        if (!audio.length && !muxed.length) throw new Error("empty piped streams");
+  const muxed = directFormats.sort((a, b) => (Number(b.height) || 0) - (Number(a.height) || 0));
 
-        return {
-          source: "worker",
-          engine: `piped:${new URL(base).hostname}`,
-          videoId: vid,
-          title: data.title || "",
-          description: data.description || "",
-          channel: data.uploader || "",
-          channelId: extractChannelId(data.uploaderUrl),
-          channelAvatar: wrapImg(originBase, data.uploaderAvatar),
-          views: Number(data.views) || 0,
-          likes: Number(data.likes) || 0,
-          uploadDate: data.uploadDate || "",
-          durationSec: Number(data.duration) || 0,
-          isLive: Boolean(data.livestream),
-          thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
-          videoUrl: muxed[0]?.url ? wrapMedia(muxed[0].url) : undefined,
-          audioUrl: audio[0]?.url ? wrapMedia(audio[0].url) : muxed[0]?.url ? wrapMedia(muxed[0].url) : undefined,
-          qualities: muxed.map((v) => ({ label: v.quality || "SD", url: wrapMedia(v.url), hasAudio: true })),
-          related: (data.relatedStreams || [])
-            .filter((x) => !x.type || x.type === "stream")
-            .map((x) => mapPipedVideo(originBase, x))
-            .filter(Boolean)
-            .slice(0, 18),
-        };
-      },
-    });
-  }
-
-  return probes;
-}
-
-async function resolveStreamsParallel(vid, originBase) {
-  const probes = buildStreamProbes(vid, originBase);
-  // Return the FIRST successful stream immediately, while also attaching safe backup URLs
-  const winner = await Promise.any(probes.map((p) => p.run()));
-  // Add lightweight Invidious local=true backups in case the primary googlevideo URL gets 403
-  const wrapMedia = (u) => `${originBase}/api/media?url=${encodeURIComponent(u)}`;
-  const backups = INVIDIOUS_BACKENDS.slice(0, 3).map((b) =>
-    wrapMedia(`${b}/latest_version?id=${vid}&itag=18&local=true`)
-  );
-  const existingUrls = new Set([winner.videoUrl, ...(winner.qualities || []).map((q) => q.url)].filter(Boolean));
-  const fallbackVideoUrls = backups.filter((u) => !existingUrls.has(u));
-  return { ...winner, fallbackVideoUrls };
-}
-
-// =========================================================================
-// FAST WATCH METADATA + RELATED VIDEOS (Parallel InnerTube `next` + Piped/Invidious)
-// =========================================================================
-async function fetchWatchMetadata(vid, originBase) {
-  const innerTubeProbe = async () => {
-    const data = await ytInnerTube("next", { videoId: vid, context: WEB_CONTEXT }, {}, 4500);
-    const primary = collectRenderers(data, ["videoPrimaryInfoRenderer"])[0]?.data || {};
-    const secondary = collectRenderers(data, ["videoSecondaryInfoRenderer"])[0]?.data || {};
-    const owner = secondary.owner?.videoOwnerRenderer || {};
-
-    const title = textOf(primary.title);
-    const description = textOf(secondary.attributedDescription) || textOf(secondary.description);
-    if (!title && !description) throw new Error("empty next");
-
-    const views = parseCompactNum(
-      textOf(primary.viewCount?.videoViewCountRenderer?.viewCount) ||
-        textOf(primary.viewCount?.videoViewCountRenderer?.shortViewCount)
+  if (!muxed.length && !audioFormats.length && !hlsUrl) {
+    throw new Error(
+      `OK but 0 direct urls (cipherFormats=${cipherCount}, formats=${allFormats.length}, adaptive=${allAdaptive.length})`
     );
-    const uploadDate = textOf(primary.dateText) || textOf(primary.relativeDateText);
+  }
 
-    let likes = 0;
-    const likeNodes = collectRenderers(primary, ["likeButtonViewModel", "toggleButtonRenderer"]);
-    for (const ln of likeNodes) {
-      const label =
-        ln.data?.toggleButtonViewModel?.toggleButtonViewModel?.defaultButtonViewModel?.buttonViewModel?.title ||
-        ln.data?.defaultText?.accessibility?.accessibilityData?.label ||
-        textOf(ln.data?.defaultText) ||
-        "";
-      const parsed = parseCompactNum(label);
-      if (parsed > 0) {
-        likes = parsed;
-        break;
-      }
-    }
-
-    const channel = textOf(owner.title);
-    const channelId = owner.navigationEndpoint?.browseEndpoint?.browseId || "";
-    const thumbs = owner.thumbnail?.thumbnails || [];
-    const channelAvatar = wrapImg(originBase, thumbs[thumbs.length - 1]?.url || "");
-    const subscriberCount = parseCompactNum(textOf(owner.subscriberCountText));
-    const channelVerified = Boolean(
-      owner.badges?.some((b) => /VERIFIED|ARTIST/i.test(b?.metadataBadgeRenderer?.style || ""))
-    );
-
-    const relNodes = collectRenderers(data, ["compactVideoRenderer", "lockupViewModel"]);
-    const seen = new Set([vid]);
-    const related = [];
-
-    for (const rn of relNodes) {
-      if (rn.type === "compactVideoRenderer") {
-        const mapped = mapInnerTubeVideo(originBase, rn.data);
-        if (mapped && !seen.has(mapped.videoId)) {
-          seen.add(mapped.videoId);
-          related.push(mapped);
-        }
-      } else if (rn.type === "lockupViewModel") {
-        const id = rn.data?.contentId;
-        if (id && id.length === 11 && !seen.has(id)) {
-          const meta = rn.data?.metadata?.lockupMetadataViewModel;
-          const t = meta?.title?.content || "";
-          const rows = meta?.metadata?.contentMetadataViewModel?.metadataRows || [];
-          const ch = rows[0]?.metadataParts?.[0]?.text?.content || "";
-          const viewTxt = rows[1]?.metadataParts?.[0]?.text?.content || "";
-          const dateTxt = rows[1]?.metadataParts?.[1]?.text?.content || "";
-          const durBadge = collectRenderers(rn.data, ["thumbnailBadgeViewModel"])[0]?.data?.text || "";
-          if (t) {
-            seen.add(id);
-            related.push({
-              type: "video",
-              videoId: id,
-              title: t,
-              channel: ch,
-              channelId: "",
-              channelAvatar: "",
-              channelVerified: false,
-              durationSec: parseDurationText(durBadge),
-              isLive: /live/i.test(durBadge),
-              thumbnail: `${originBase}/api/thumb/${id}`,
-              views: parseCompactNum(viewTxt),
-              uploadedText: dateTxt,
-            });
-          }
-        }
-      }
-      if (related.length >= 20) break;
-    }
-
-    return {
-      videoId: vid,
-      title,
-      description,
-      channel,
-      channelId,
-      channelAvatar,
-      channelVerified,
-      subscriberCount,
-      views,
-      likes,
-      uploadDate,
-      related,
-    };
+  const vd = data.videoDetails || {};
+  return {
+    source: "worker",
+    engine: engineName,
+    videoId: vid,
+    title: vd.title || "",
+    description: vd.shortDescription || "",
+    channel: vd.author || "",
+    channelId: vd.channelId || "",
+    views: Number(vd.viewCount) || 0,
+    durationSec: vd.isLiveContent ? -1 : Number(vd.lengthSeconds) || 0,
+    isLive: Boolean(vd.isLiveContent),
+    thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
+    videoUrl: muxed[0]?.url ? wrapMedia(muxed[0].url) : undefined,
+    audioUrl: audioFormats[0]?.url
+      ? wrapMedia(audioFormats[0].url)
+      : muxed[0]?.url
+      ? wrapMedia(muxed[0].url)
+      : undefined,
+    hlsUrl: hlsUrl ? wrapHls(hlsUrl) : undefined,
+    qualities: muxed.map((v) => ({
+      label: v.qualityLabel || `${v.height || 360}p`,
+      url: wrapMedia(v.url),
+      hasAudio: true,
+    })),
+    fallbackVideoUrls: muxed.slice(1).map((v) => wrapMedia(v.url)),
+    _diag: { directCount: directFormats.length + directAdaptive.length, cipherCount, hasHls: Boolean(hlsUrl) },
   };
+}
 
-  const invidiousMetaProbes = INVIDIOUS_BACKENDS.slice(0, 3).map(async (base) => {
-    const res = await fetchWithTimeout(`${base}/api/v1/videos/${vid}`, { headers: { Accept: "application/json" } }, 4500);
-    if (!res.ok) throw new Error("inv meta");
-    const d = await res.json();
-    if (!d?.title) throw new Error("empty inv meta");
-    return {
-      videoId: vid,
-      title: d.title || "",
-      description: d.description || "",
-      channel: d.author || "",
-      channelId: d.authorId || "",
-      channelAvatar: wrapImg(originBase, d.authorThumbnails?.[0]?.url || ""),
-      channelVerified: Boolean(d.authorVerified),
-      subscriberCount: parseCompactNum(d.subCountText || ""),
-      views: Number(d.viewCount) || 0,
-      likes: Number(d.likeCount) || 0,
-      uploadDate: d.publishedText || "",
-      related: (d.recommendedVideos || []).map((x) => mapInvidiousVideo(originBase, x)).filter(Boolean).slice(0, 20),
-    };
+async function buildStreamProbes(vid, originBase, env) {
+  const probes = [];
+  const [authWeb, authMobile, rtCfg] = await Promise.all([
+    buildYouTubeAuthHeaders(env?.YT_COOKIE, "https://www.youtube.com"),
+    buildYouTubeAuthHeaders(env?.YT_COOKIE, "https://m.youtube.com"),
+    getYouTubeRuntimeConfig(env?.YT_COOKIE || ""),
+  ]);
+
+  const playbackContext = {
+    contentPlaybackContext: {
+      html5Preference: "HTML5_PREF_WANTS",
+      signatureTimestamp: rtCfg.sts,
+    },
+  };
+  const wrapMedia = (u) => `${originBase}/api/media?url=${encodeURIComponent(u)}`;
+
+  // 1. Optional Cobalt Bridge
+  const cobaltBase = String(env?.COBALT_API_URL || "").trim().replace(/\/+$/, "");
+  if (cobaltBase) {
+    probes.push({
+      name: "cobalt-bridge",
+      run: async () => {
+        const headers = { Accept: "application/json", "Content-Type": "application/json" };
+        if (env?.COBALT_API_KEY) headers["Authorization"] = `Api-Key ${env.COBALT_API_KEY}`;
+        const res = await fetchWithTimeout(
+          `${cobaltBase}/`,
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              url: `https://www.youtube.com/watch?v=${vid}`,
+              videoQuality: "720",
+              youtubeVideoCodec: "h264",
+            }),
+          },
+          7000
+        );
+        if (!res.ok) throw new Error(`Cobalt HTTP ${res.status}`);
+        const d = await res.json();
+        if (!d?.url) throw new Error(d?.error?.code || "Cobalt no url");
+        return {
+          source: "worker",
+          engine: "cobalt-bridge",
+          videoId: vid,
+          title: "",
+          channel: "",
+          durationSec: 0,
+          thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
+          videoUrl: wrapMedia(d.url),
+          audioUrl: wrapMedia(d.url),
+          qualities: [{ label: "720p", url: wrapMedia(d.url), hasAudio: true }],
+          fallbackVideoUrls: [],
+        };
+      },
+    });
+  }
+
+  // 2. Authenticated Clients with LIVE STS (when YT_COOKIE is configured!)
+  if (authWeb) {
+    // 2A. Authenticated TVHTML5 (with LIVE STS — solves "The page needs to be reloaded"!)
+    probes.push({
+      name: "auth-tv-sts",
+      run: async () => {
+        const data = await ytInnerTube(
+          "player",
+          {
+            videoId: vid,
+            playbackContext,
+            context: {
+              client: {
+                clientName: "TVHTML5",
+                clientVersion: "7.20250215.10.00",
+                hl: "en",
+                gl: "US",
+              },
+            },
+            contentCheckOk: true,
+            racyCheckOk: true,
+          },
+          {
+            ...authWeb.headers,
+            Referer: "https://www.youtube.com/tv",
+            "User-Agent": "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            "X-YouTube-Client-Name": "7",
+            "X-YouTube-Client-Version": "7.20250215.10.00",
+          },
+          4800,
+          false
+        );
+        return parsePlayerResponse(data, vid, "auth-tv-sts", originBase);
+      },
+    });
+
+    // 2B. Authenticated WEB_CREATOR (with LIVE STS)
+    probes.push({
+      name: "auth-web-creator",
+      run: async () => {
+        const data = await ytInnerTube(
+          "player",
+          {
+            videoId: vid,
+            playbackContext,
+            context: {
+              client: {
+                clientName: "WEB_CREATOR",
+                clientVersion: "1.20250215.00.00",
+                hl: "en",
+                gl: "US",
+              },
+            },
+            contentCheckOk: true,
+            racyCheckOk: true,
+          },
+          {
+            ...authWeb.headers,
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            "X-YouTube-Client-Name": "62",
+            "X-YouTube-Client-Version": "1.20250215.00.00",
+          },
+          4800,
+          false
+        );
+        return parsePlayerResponse(data, vid, "auth-web-creator", originBase);
+      },
+    });
+
+    // 2C. Authenticated MWEB (iPhone Safari UA + LIVE STS)
+    probes.push({
+      name: "auth-mweb",
+      run: async () => {
+        const data = await ytInnerTube(
+          "player",
+          {
+            videoId: vid,
+            playbackContext,
+            context: {
+              client: {
+                clientName: "MWEB",
+                clientVersion: rtCfg.webVersion,
+                hl: "en",
+                gl: "US",
+              },
+            },
+            contentCheckOk: true,
+            racyCheckOk: true,
+          },
+          {
+            ...(authMobile?.headers || authWeb.headers),
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
+            "X-YouTube-Client-Name": "2",
+            "X-YouTube-Client-Version": rtCfg.webVersion,
+          },
+          4800,
+          false
+        );
+        return parsePlayerResponse(data, vid, "auth-mweb", originBase);
+      },
+    });
+
+    // 2D. Authenticated WEB (macOS Safari UA + LIVE STS)
+    probes.push({
+      name: "auth-web-safari",
+      run: async () => {
+        const data = await ytInnerTube(
+          "player",
+          {
+            videoId: vid,
+            playbackContext,
+            context: {
+              client: {
+                clientName: "WEB",
+                clientVersion: rtCfg.webVersion,
+                hl: "en",
+                gl: "US",
+              },
+            },
+            contentCheckOk: true,
+            racyCheckOk: true,
+          },
+          {
+            ...authWeb.headers,
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15",
+            "X-YouTube-Client-Name": "1",
+            "X-YouTube-Client-Version": rtCfg.webVersion,
+          },
+          4800,
+          false
+        );
+        return parsePlayerResponse(data, vid, "auth-web-safari", originBase);
+      },
+    });
+
+    // 2E. Direct Authenticated HTML Page Scrape (`ytInitialPlayerResponse` with Safari UA)
+    probes.push({
+      name: "auth-watch-html",
+      run: async () => {
+        const res = await fetchWithTimeout(
+          `https://www.youtube.com/watch?v=${vid}&bpctr=9999999999&has_verified=1`,
+          {
+            headers: {
+              Cookie: authWeb.headers.Cookie,
+              "Accept-Language": "en-US,en;q=0.9",
+              "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15",
+            },
+          },
+          5000
+        );
+        if (!res.ok) throw new Error(`watch HTML HTTP ${res.status}`);
+        const html = await res.text();
+        const player = extractJsonAfter(html, "var ytInitialPlayerResponse =") || extractJsonAfter(html, "ytInitialPlayerResponse =");
+        if (!player) throw new Error("ytInitialPlayerResponse not found in watch HTML");
+        return parsePlayerResponse(player, vid, "auth-watch-html", originBase);
+      },
+    });
+  }
+
+  // 3. Anonymous Backup (ANDROID_VR clean headers + TV_EMBEDDED with live STS)
+  probes.push({
+    name: "anon-tv-embed",
+    run: async () => {
+      const data = await ytInnerTube(
+        "player",
+        {
+          videoId: vid,
+          playbackContext,
+          context: {
+            client: {
+              clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+              clientVersion: "2.0",
+              hl: "en",
+              gl: "US",
+              ...(rtCfg.visitorData ? { visitorData: rtCfg.visitorData } : {}),
+            },
+            thirdParty: { embedUrl: "https://www.youtube.com/" },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        {
+          "X-YouTube-Client-Name": "85",
+          "X-YouTube-Client-Version": "2.0",
+          ...(rtCfg.visitorData ? { "X-Goog-Visitor-Id": rtCfg.visitorData } : {}),
+        },
+        4500,
+        true
+      );
+      return parsePlayerResponse(data, vid, "anon-tv-embed", originBase);
+    },
   });
 
-  return Promise.any([innerTubeProbe(), ...invidiousMetaProbes]);
+  return { probes, hasSapisid: Boolean(authWeb?.hasSapisid), rtCfg };
+}
+
+async function resolveBestStream(vid, originBase, env) {
+  const { probes } = await buildStreamProbes(vid, originBase, env);
+  const settled = await Promise.allSettled(probes.map((p) => p.run()));
+  const successes = settled.filter((s) => s.status === "fulfilled").map((s) => s.value);
+  if (!successes.length) {
+    const firstErr = settled.find((s) => s.status === "rejected")?.reason;
+    throw new Error(String(firstErr?.message || firstErr || "All stream probes failed"));
+  }
+  // Prefer direct MP4 videoUrl first, then direct audioUrl, then HLS
+  const best =
+    successes.find((s) => Boolean(s.videoUrl)) ||
+    successes.find((s) => Boolean(s.audioUrl)) ||
+    successes[0];
+  return best;
+}
+
+// =========================================================================
+// FAST WATCH METADATA + RELATED VIDEOS (~220ms via Direct InnerTube `next`)
+// =========================================================================
+async function fetchWatchMetadata(vid, originBase) {
+  const data = await ytInnerTube("next", { videoId: vid, context: WEB_CONTEXT }, {}, 4500, true);
+  const primary = collectRenderers(data, ["videoPrimaryInfoRenderer"])[0]?.data || {};
+  const secondary = collectRenderers(data, ["videoSecondaryInfoRenderer"])[0]?.data || {};
+  const owner = secondary.owner?.videoOwnerRenderer || {};
+
+  const title = textOf(primary.title);
+  const description = textOf(secondary.attributedDescription) || textOf(secondary.description);
+  const views = parseCompactNum(
+    textOf(primary.viewCount?.videoViewCountRenderer?.viewCount) ||
+      textOf(primary.viewCount?.videoViewCountRenderer?.shortViewCount)
+  );
+  const uploadDate = textOf(primary.dateText) || textOf(primary.relativeDateText);
+
+  let likes = 0;
+  const likeNodes = collectRenderers(primary, ["likeButtonViewModel", "toggleButtonRenderer"]);
+  for (const ln of likeNodes) {
+    const label =
+      ln.data?.toggleButtonViewModel?.toggleButtonViewModel?.defaultButtonViewModel?.buttonViewModel?.title ||
+      ln.data?.defaultText?.accessibility?.accessibilityData?.label ||
+      textOf(ln.data?.defaultText) ||
+      "";
+    const parsed = parseCompactNum(label);
+    if (parsed > 0) { likes = parsed; break; }
+  }
+
+  const channel = textOf(owner.title);
+  const channelId = owner.navigationEndpoint?.browseEndpoint?.browseId || "";
+  const thumbs = owner.thumbnail?.thumbnails || [];
+  const channelAvatar = wrapImg(originBase, thumbs[thumbs.length - 1]?.url || "");
+  const subscriberCount = parseCompactNum(textOf(owner.subscriberCountText));
+  const channelVerified = Boolean(
+    owner.badges?.some((b) => /VERIFIED|ARTIST/i.test(b?.metadataBadgeRenderer?.style || ""))
+  );
+
+  const relNodes = collectRenderers(data, ["compactVideoRenderer", "lockupViewModel"]);
+  const seen = new Set([vid]);
+  const related = [];
+
+  for (const rn of relNodes) {
+    if (rn.type === "compactVideoRenderer") {
+      const mapped = mapInnerTubeVideo(originBase, rn.data);
+      if (mapped && !seen.has(mapped.videoId)) {
+        seen.add(mapped.videoId);
+        related.push(mapped);
+      }
+    } else if (rn.type === "lockupViewModel") {
+      const id = rn.data?.contentId;
+      if (id && id.length === 11 && !seen.has(id)) {
+        const meta = rn.data?.metadata?.lockupMetadataViewModel;
+        const t = meta?.title?.content || "";
+        const rows = meta?.metadata?.contentMetadataViewModel?.metadataRows || [];
+        const ch = rows[0]?.metadataParts?.[0]?.text?.content || "";
+        const viewTxt = rows[1]?.metadataParts?.[0]?.text?.content || "";
+        const dateTxt = rows[1]?.metadataParts?.[1]?.text?.content || "";
+        const durBadge = collectRenderers(rn.data, ["thumbnailBadgeViewModel"])[0]?.data?.text || "";
+        if (t) {
+          seen.add(id);
+          related.push({
+            type: "video",
+            videoId: id,
+            title: t,
+            channel: ch,
+            channelId: "",
+            channelAvatar: "",
+            channelVerified: false,
+            durationSec: parseDurationText(durBadge),
+            isLive: /live/i.test(durBadge),
+            thumbnail: `${originBase}/api/thumb/${id}`,
+            views: parseCompactNum(viewTxt),
+            uploadedText: dateTxt,
+          });
+        }
+      }
+    }
+    if (related.length >= 20) break;
+  }
+
+  return {
+    videoId: vid,
+    title,
+    description,
+    channel,
+    channelId,
+    channelAvatar,
+    channelVerified,
+    subscriberCount,
+    views,
+    likes,
+    uploadDate,
+    related,
+  };
 }
 
 async function cachedGet(request, ctx, ttlSec, producer) {
@@ -747,33 +836,106 @@ export default {
     const url = new URL(request.url);
     const originBase = `${url.protocol}//${url.host}`;
     const path = url.pathname;
+    const cobaltHost = (() => {
+      try { return env?.COBALT_API_URL ? new URL(env.COBALT_API_URL).hostname : ""; } catch { return ""; }
+    })();
 
     try {
       // 0. Health check
       if (path === "/" || path === "/health") {
-        return jsonResponse({ ok: true, version: "3.1", engine: "parallel-innertube-invidious-piped", service: "second-brain-youtube-relay" }, request, 200, 60);
+        const cleanCookie = sanitizeCookieString(env?.YT_COOKIE);
+        const hasSapisid = /(?:^|;\s*)(?:__Secure-3P|__Secure-1P)?SAPISID=/.test(cleanCookie);
+        return jsonResponse(
+          {
+            ok: true,
+            version: "3.4",
+            engine: "innertube-live-sts-oauth-v3.4",
+            hasAuthCookie: Boolean(cleanCookie),
+            hasSapisid,
+            hasCobaltBridge: Boolean(env?.COBALT_API_URL),
+            service: "second-brain-youtube-relay",
+          },
+          request,
+          200,
+          30
+        );
       }
 
-      // 0.5. Live Diagnostic Endpoint (/api/debug/:videoId)
+      // 0.5. Diagnostic Endpoint (/api/debug/:videoId)
       const dbgMatch = path.match(/^\/api\/debug\/([a-zA-Z0-9_-]{11})$/);
       if (dbgMatch) {
         const vid = dbgMatch[1];
-        const probes = buildStreamProbes(vid, originBase);
+        const { probes, hasSapisid, rtCfg } = await buildStreamProbes(vid, originBase, env);
         const results = await Promise.all(
           probes.map(async (p) => {
             const t0 = Date.now();
             try {
               const r = await p.run();
-              return { name: p.name, ok: true, ms: Date.now() - t0, hasVideo: Boolean(r.videoUrl), hasAudio: Boolean(r.audioUrl) };
+              return {
+                name: p.name,
+                ok: true,
+                ms: Date.now() - t0,
+                hasVideo: Boolean(r.videoUrl),
+                hasAudio: Boolean(r.audioUrl),
+                hasHls: Boolean(r.hlsUrl),
+                qualities: (r.qualities || []).map((q) => q.label),
+                diag: r._diag,
+              };
             } catch (e) {
               return { name: p.name, ok: false, ms: Date.now() - t0, error: String(e?.message || e) };
             }
           })
         );
-        return jsonResponse({ videoId: vid, results }, request, 200, 0);
+        return jsonResponse(
+          {
+            videoId: vid,
+            hasAuthCookie: Boolean(env?.YT_COOKIE),
+            hasSapisid,
+            sts: rtCfg.sts,
+            webVersion: rtCfg.webVersion,
+            hasCobaltBridge: Boolean(env?.COBALT_API_URL),
+            results,
+          },
+          request,
+          200,
+          0
+        );
       }
 
-      // 1. Edge-Cached 16:9 Thumbnail (/api/thumb/:videoId?q=mq|hq)
+
+      // 0.7. Zero-Logging OAuth Pass-Through for User's Own YouTube Data API v3 (/api/yt-oauth/*)
+      // Allows logged-in users in filtered regions to fetch their own Subscriptions, Liked Videos & Playlists without VPN!
+      if (path.startsWith("/api/yt-oauth/")) {
+        const subPath = path.slice("/api/yt-oauth/".length).replace(/^\/+/, "");
+        if (!/^(channels|subscriptions|videos|playlists|playlistItems)$/.test(subPath)) {
+          return jsonResponse({ error: "Unsupported YouTube API endpoint" }, request, 403, 0);
+        }
+        const authHeader = request.headers.get("Authorization") || "";
+        if (!authHeader.startsWith("Bearer ")) {
+          return jsonResponse({ error: "Missing OAuth Bearer token" }, request, 401, 0);
+        }
+        const targetUrl = `https://www.googleapis.com/youtube/v3/${subPath}${url.search}`;
+        const upstream = await fetchWithTimeout(
+          targetUrl,
+          {
+            method: "GET",
+            headers: {
+              Authorization: authHeader,
+              Accept: "application/json",
+            },
+          },
+          6000
+        );
+        const respHeaders = new Headers(corsHeaders(request));
+        respHeaders.set("Content-Type", upstream.headers.get("Content-Type") || "application/json; charset=utf-8");
+        respHeaders.set("Cache-Control", "no-store");
+        return new Response(upstream.body, {
+          status: upstream.status,
+          headers: respHeaders,
+        });
+      }
+
+      // 1. Edge-Cached 16:9 Thumbnail (/api/thumb/:videoId)
       const thumbMatch = path.match(/^\/api\/thumb\/([a-zA-Z0-9_-]{11})$/);
       if (thumbMatch) {
         const vid = thumbMatch[1];
@@ -808,7 +970,7 @@ export default {
         });
       }
 
-      // 3. Instant Live Search Suggestions
+      // 3. Live Search Suggestions
       if (path === "/api/suggestions") {
         const q = (url.searchParams.get("q") || "").trim();
         if (!q) return jsonResponse({ suggestions: [] }, request, 200, 60);
@@ -828,90 +990,65 @@ export default {
         });
       }
 
-      // 4. Trending / Home Feed (/api/trending?region=US)
+      // 4. Trending / Home Feed
       if (path === "/api/trending") {
         const region = (url.searchParams.get("region") || "US").toUpperCase().slice(0, 2);
         return cachedGet(request, ctx, 300, async () => {
-          try {
-            const data = await ytInnerTube(
-              "browse",
-              { browseId: "FEtrending", context: { client: { ...WEB_CONTEXT.client, gl: region } } },
-              {},
-              4500
-            );
-            const nodes = collectRenderers(data, ["videoRenderer"]);
-            const seen = new Set();
-            const items = [];
-            for (const n of nodes) {
-              const mapped = mapInnerTubeVideo(originBase, n.data);
-              if (mapped && !seen.has(mapped.videoId)) {
-                seen.add(mapped.videoId);
-                items.push(mapped);
-                if (items.length >= 32) break;
-              }
-            }
-            if (items.length > 0) return jsonResponse({ items, source: "innertube" }, request, 200, 300);
-          } catch {}
-
-          const data = await fetchJsonFirst(
-            [
-              ...PIPED_BACKENDS.map((b) => `${b}/trending?region=${encodeURIComponent(region)}`),
-              ...INVIDIOUS_BACKENDS.map((b) => `${b}/api/v1/trending?region=${encodeURIComponent(region)}`),
-            ],
-            4500
+          const data = await ytInnerTube(
+            "browse",
+            { browseId: "FEtrending", context: { client: { ...WEB_CONTEXT.client, gl: region } } },
+            {},
+            4500,
+            true
           );
-          const items = (Array.isArray(data) ? data : [])
-            .map((x) => (x.videoId ? mapInvidiousVideo(originBase, x) : mapPipedVideo(originBase, x)))
-            .filter(Boolean)
-            .slice(0, 32);
-          return jsonResponse({ items, source: "fallback" }, request, 200, 300);
+          const nodes = collectRenderers(data, ["videoRenderer"]);
+          const seen = new Set();
+          const items = [];
+          for (const n of nodes) {
+            const mapped = mapInnerTubeVideo(originBase, n.data);
+            if (mapped && !seen.has(mapped.videoId)) {
+              seen.add(mapped.videoId);
+              items.push(mapped);
+              if (items.length >= 32) break;
+            }
+          }
+          return jsonResponse({ items, source: "innertube" }, request, 200, 300);
         });
       }
 
-      // 5. Full Search (/api/search?q=...&filter=...)
+      // 5. Full Search
       if (path === "/api/search") {
         const q = (url.searchParams.get("q") || "").trim();
         const filter = (url.searchParams.get("filter") || "all").trim();
         if (!q) return jsonResponse({ items: [], channels: [], playlists: [] }, request);
 
         return cachedGet(request, ctx, 180, async () => {
-          try {
-            const paramsMap = { videos: "EgIQAQ==", channels: "EgIQAg==", playlists: "EgIQAw==" };
-            const body = { query: q, context: WEB_CONTEXT };
-            if (paramsMap[filter]) body.params = paramsMap[filter];
+          const paramsMap = { videos: "EgIQAQ==", channels: "EgIQAg==", playlists: "EgIQAw==" };
+          const body = { query: q, context: WEB_CONTEXT };
+          if (paramsMap[filter]) body.params = paramsMap[filter];
 
-            const data = await ytInnerTube("search", body, {}, 4500);
-            const nodes = collectRenderers(data, ["videoRenderer", "channelRenderer", "playlistRenderer"]);
-            const seenVid = new Set();
-            const seenCh = new Set();
-            const seenPl = new Set();
-            const items = [];
-            const channels = [];
-            const playlists = [];
+          const data = await ytInnerTube("search", body, {}, 4500, true);
+          const nodes = collectRenderers(data, ["videoRenderer", "channelRenderer", "playlistRenderer"]);
+          const seenVid = new Set();
+          const seenCh = new Set();
+          const seenPl = new Set();
+          const items = [];
+          const channels = [];
+          const playlists = [];
 
-            for (const n of nodes) {
-              if (n.type === "videoRenderer") {
-                const m = mapInnerTubeVideo(originBase, n.data);
-                if (m && !seenVid.has(m.videoId)) { seenVid.add(m.videoId); items.push(m); }
-              } else if (n.type === "channelRenderer") {
-                const m = mapInnerTubeChannel(originBase, n.data);
-                if (m && !seenCh.has(m.channelId)) { seenCh.add(m.channelId); channels.push(m); }
-              } else if (n.type === "playlistRenderer") {
-                const m = mapInnerTubePlaylist(originBase, n.data);
-                if (m && !seenPl.has(m.playlistId)) { seenPl.add(m.playlistId); playlists.push(m); }
-              }
+          for (const n of nodes) {
+            if (n.type === "videoRenderer") {
+              const m = mapInnerTubeVideo(originBase, n.data);
+              if (m && !seenVid.has(m.videoId)) { seenVid.add(m.videoId); items.push(m); }
+            } else if (n.type === "channelRenderer") {
+              const m = mapInnerTubeChannel(originBase, n.data);
+              if (m && !seenCh.has(m.channelId)) { seenCh.add(m.channelId); channels.push(m); }
+            } else if (n.type === "playlistRenderer") {
+              const m = mapInnerTubePlaylist(originBase, n.data);
+              if (m && !seenPl.has(m.playlistId)) { seenPl.add(m.playlistId); playlists.push(m); }
             }
-            if (items.length || channels.length || playlists.length) {
-              return jsonResponse({ items: items.slice(0, 28), channels: channels.slice(0, 8), playlists: playlists.slice(0, 10), source: "innertube" }, request, 200, 180);
-            }
-          } catch {}
-
-          const data = await fetchJsonFirst(
-            PIPED_BACKENDS.map((b) => `${b}/search?q=${encodeURIComponent(q)}&filter=${filter === "all" ? "all" : filter}`),
-            4500
-          );
-          const items = (data?.items || []).filter((x) => !x.type || x.type === "stream").map((x) => mapPipedVideo(originBase, x)).filter(Boolean);
-          return jsonResponse({ items, channels: [], playlists: [], source: "piped" }, request, 200, 120);
+          }
+          return jsonResponse({ items: items.slice(0, 28), channels: channels.slice(0, 8), playlists: playlists.slice(0, 10), source: "innertube" }, request, 200, 180);
         });
       }
 
@@ -925,12 +1062,12 @@ export default {
         });
       }
 
-      // 7. PARALLEL Playable Media Streams (/api/streams/:videoId)
+      // 7. Playable Media Streams (/api/streams/:videoId)
       const stMatch = path.match(/^\/api\/streams\/([a-zA-Z0-9_-]{11})$/);
       if (stMatch) {
         const vid = stMatch[1];
-        const streamPayload = await resolveStreamsParallel(vid, originBase);
-        return jsonResponse(streamPayload, request, 200, 60);
+        const winner = await resolveBestStream(vid, originBase, env);
+        return jsonResponse(winner, request, 200, 60);
       }
 
       // 8. Video Comments (/api/comments/:videoId)
@@ -938,62 +1075,31 @@ export default {
       if (cmMatch) {
         const vid = cmMatch[1];
         return cachedGet(request, ctx, 240, async () => {
-          const innerTubeComments = async () => {
-            const nextData = await ytInnerTube("next", { videoId: vid, context: WEB_CONTEXT }, {}, 4000);
+          try {
+            const nextData = await ytInnerTube("next", { videoId: vid, context: WEB_CONTEXT }, {}, 4000, true);
             const contNodes = collectRenderers(nextData, ["continuationCommand"]);
             const commentToken = contNodes.find((n) => n.data?.token && String(n.data.token).length > 20)?.data?.token;
-            if (!commentToken) throw new Error("no comment token");
-            const cmData = await ytInnerTube("next", { continuation: commentToken, context: WEB_CONTEXT }, {}, 4000);
+            if (!commentToken) return jsonResponse({ comments: [], disabled: false }, request, 200, 60);
+            const cmData = await ytInnerTube("next", { continuation: commentToken, context: WEB_CONTEXT }, {}, 4000, true);
             const payloads = collectRenderers(cmData, ["commentEntityPayload"]);
-            if (!payloads.length) throw new Error("no payloads");
-            return {
-              disabled: false,
-              comments: payloads.slice(0, 25).map((p) => {
-                const pr = p.data?.properties || {};
-                const au = p.data?.author || {};
-                const tb = p.data?.toolbar || {};
-                return {
-                  id: pr.commentId || Math.random().toString(36).slice(2),
-                  author: au.displayName || "کاربر یوتیوب",
-                  avatar: wrapImg(originBase, au.avatarThumbnailUrl || ""),
-                  text: pr.content?.content || "",
-                  likes: parseCompactNum(tb.likeCountNotliked || tb.likeCountLiked || "0"),
-                  time: pr.publishedTime || "",
-                  hearted: Boolean(tb.heartActiveTooltip),
-                  pinned: false,
-                  verified: Boolean(au.isVerified || au.isCreator),
-                  replyCount: parseCompactNum(tb.replyCount || "0"),
-                };
-              }),
-            };
-          };
-
-          const invComments = INVIDIOUS_BACKENDS.slice(0, 3).map(async (b) => {
-            const res = await fetchWithTimeout(`${b}/api/v1/comments/${vid}`, { headers: { Accept: "application/json" } }, 4500);
-            if (!res.ok) throw new Error("inv cm");
-            const d = await res.json();
-            const list = Array.isArray(d?.comments) ? d.comments : [];
-            if (!list.length && !d?.disabled) throw new Error("empty");
-            return {
-              disabled: Boolean(d?.disabled),
-              comments: list.slice(0, 25).map((c) => ({
-                id: c.commentId || Math.random().toString(36).slice(2),
-                author: c.author || "کاربر یوتیوب",
-                avatar: wrapImg(originBase, c.authorThumbnails?.[0]?.url || ""),
-                text: c.content || "",
-                likes: Number(c.likeCount) || 0,
-                time: c.publishedText || "",
-                hearted: Boolean(c.creatorHeart),
-                pinned: Boolean(c.isPinned),
-                verified: Boolean(c.authorIsChannelOwner || c.verified),
-                replyCount: Number(c.replies?.replyCount) || 0,
-              })),
-            };
-          });
-
-          try {
-            const result = await Promise.any([innerTubeComments(), ...invComments]);
-            return jsonResponse(result, request, 200, 240);
+            const comments = payloads.slice(0, 25).map((p) => {
+              const pr = p.data?.properties || {};
+              const au = p.data?.author || {};
+              const tb = p.data?.toolbar || {};
+              return {
+                id: pr.commentId || Math.random().toString(36).slice(2),
+                author: au.displayName || "کاربر یوتیوب",
+                avatar: wrapImg(originBase, au.avatarThumbnailUrl || ""),
+                text: pr.content?.content || "",
+                likes: parseCompactNum(tb.likeCountNotliked || tb.likeCountLiked || "0"),
+                time: pr.publishedTime || "",
+                hearted: Boolean(tb.heartActiveTooltip),
+                pinned: false,
+                verified: Boolean(au.isVerified || au.isCreator),
+                replyCount: parseCompactNum(tb.replyCount || "0"),
+              };
+            });
+            return jsonResponse({ comments, disabled: false }, request, 200, 240);
           } catch {
             return jsonResponse({ comments: [], disabled: false }, request, 200, 60);
           }
@@ -1005,73 +1111,45 @@ export default {
       if (chMatch) {
         const cid = chMatch[1];
         return cachedGet(request, ctx, 240, async () => {
-          try {
-            const data = await ytInnerTube(
-              "browse",
-              { browseId: cid, params: "EgZ2aWRlb3PyBgQKAjoA", context: WEB_CONTEXT },
-              {},
-              4500
-            );
-            const meta = data?.metadata?.channelMetadataRenderer || {};
-            const header = collectRenderers(data, ["c4TabbedHeaderRenderer", "pageHeaderViewModel"])[0]?.data || {};
-            const avatarRaw = meta.avatar?.thumbnails?.[0]?.url || header.avatar?.thumbnails?.[0]?.url || "";
-            const bannerRaw = header.banner?.thumbnails?.[header.banner.thumbnails.length - 1]?.url || "";
-            const nodes = collectRenderers(data, ["videoRenderer", "gridVideoRenderer"]);
-            const seen = new Set();
-            const videos = [];
-            for (const n of nodes) {
-              const m = mapInnerTubeVideo(originBase, n.data);
-              if (m && !seen.has(m.videoId)) {
-                seen.add(m.videoId);
-                m.channel = m.channel || meta.title || "";
-                m.channelId = m.channelId || cid;
-                m.channelAvatar = m.channelAvatar || wrapImg(originBase, avatarRaw);
-                videos.push(m);
-                if (videos.length >= 28) break;
-              }
-            }
-            if (meta.title || videos.length) {
-              return jsonResponse(
-                {
-                  channelId: cid,
-                  name: meta.title || "کانال یوتیوب",
-                  avatar: wrapImg(originBase, avatarRaw),
-                  banner: wrapImg(originBase, bannerRaw),
-                  description: meta.description || "",
-                  subscriberCount: parseCompactNum(textOf(header.subscriberCountText)),
-                  verified: false,
-                  videos,
-                },
-                request,
-                200,
-                240
-              );
-            }
-          } catch {}
-
-          const data = await fetchJsonFirst(
-            [
-              ...INVIDIOUS_BACKENDS.slice(0, 3).map((b) => `${b}/api/v1/channels/${encodeURIComponent(cid)}`),
-              ...PIPED_BACKENDS.slice(0, 3).map((b) => `${b}/channel/${encodeURIComponent(cid)}`),
-            ],
-            4500
+          const data = await ytInnerTube(
+            "browse",
+            { browseId: cid, params: "EgZ2aWRlb3PyBgQKAjoA", context: WEB_CONTEXT },
+            {},
+            4500,
+            true
           );
-          const rawVids = data.latestVideos || data.relatedStreams || [];
-          const videos = rawVids.map((x) => (x.videoId ? mapInvidiousVideo(originBase, x) : mapPipedVideo(originBase, x))).filter(Boolean).slice(0, 28);
+          const meta = data?.metadata?.channelMetadataRenderer || {};
+          const header = collectRenderers(data, ["c4TabbedHeaderRenderer", "pageHeaderViewModel"])[0]?.data || {};
+          const avatarRaw = meta.avatar?.thumbnails?.[0]?.url || header.avatar?.thumbnails?.[0]?.url || "";
+          const bannerRaw = header.banner?.thumbnails?.[header.banner.thumbnails.length - 1]?.url || "";
+          const nodes = collectRenderers(data, ["videoRenderer", "gridVideoRenderer"]);
+          const seen = new Set();
+          const videos = [];
+          for (const n of nodes) {
+            const m = mapInnerTubeVideo(originBase, n.data);
+            if (m && !seen.has(m.videoId)) {
+              seen.add(m.videoId);
+              m.channel = m.channel || meta.title || "";
+              m.channelId = m.channelId || cid;
+              m.channelAvatar = m.channelAvatar || wrapImg(originBase, avatarRaw);
+              videos.push(m);
+              if (videos.length >= 28) break;
+            }
+          }
           return jsonResponse(
             {
-              channelId: data.authorId || data.id || cid,
-              name: data.author || data.name || "کانال یوتیوب",
-              avatar: wrapImg(originBase, data.avatarUrl || data.authorThumbnails?.[0]?.url || ""),
-              banner: wrapImg(originBase, data.bannerUrl || data.authorBanners?.[0]?.url || ""),
-              description: data.description || "",
-              subscriberCount: Number(data.subCount ?? data.subscriberCount) || 0,
-              verified: Boolean(data.authorVerified ?? data.verified),
+              channelId: cid,
+              name: meta.title || "کانال یوتیوب",
+              avatar: wrapImg(originBase, avatarRaw),
+              banner: wrapImg(originBase, bannerRaw),
+              description: meta.description || "",
+              subscriberCount: parseCompactNum(textOf(header.subscriberCountText)),
+              verified: false,
               videos,
             },
             request,
             200,
-            180
+            240
           );
         });
       }
@@ -1081,51 +1159,43 @@ export default {
       if (plMatch) {
         const plId = plMatch[1];
         return cachedGet(request, ctx, 240, async () => {
-          try {
-            const data = await ytInnerTube(
-              "browse",
-              { browseId: plId.startsWith("VL") ? plId : `VL${plId}`, context: WEB_CONTEXT },
-              {},
-              4500
-            );
-            const title =
-              data?.metadata?.playlistMetadataRenderer?.title ||
-              textOf(collectRenderers(data, ["playlistHeaderRenderer"])[0]?.data?.title) ||
-              "پلی‌لیست یوتیوب";
-            const nodes = collectRenderers(data, ["playlistVideoRenderer"]);
-            const seen = new Set();
-            const items = [];
-            for (const n of nodes) {
-              const v = n.data;
-              if (!v?.videoId || seen.has(v.videoId)) continue;
-              seen.add(v.videoId);
-              items.push({
-                type: "video",
-                videoId: v.videoId,
-                title: textOf(v.title) || "ویدیو",
-                channel: textOf(v.shortBylineText) || "",
-                channelId: v.shortBylineText?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId || "",
-                durationSec: parseInt(v.lengthSeconds || "0", 10) || parseDurationText(textOf(v.lengthText)),
-                thumbnail: `${originBase}/api/thumb/${v.videoId}`,
-              });
-              if (items.length >= 60) break;
-            }
-            if (items.length > 0) return jsonResponse({ playlistId: plId, title, items }, request, 200, 240);
-          } catch {}
-
-          const data = await fetchJsonFirst(
-            PIPED_BACKENDS.map((b) => `${b}/playlists/${encodeURIComponent(plId)}`),
-            4500
+          const data = await ytInnerTube(
+            "browse",
+            { browseId: plId.startsWith("VL") ? plId : `VL${plId}`, context: WEB_CONTEXT },
+            {},
+            4500,
+            true
           );
-          const items = (data.relatedStreams || []).map((x) => mapPipedVideo(originBase, x)).filter(Boolean);
-          return jsonResponse({ playlistId: plId, title: data.name || "پلی‌لیست یوتیوب", items }, request, 200, 180);
+          const title =
+            data?.metadata?.playlistMetadataRenderer?.title ||
+            textOf(collectRenderers(data, ["playlistHeaderRenderer"])[0]?.data?.title) ||
+            "پلی‌لیست یوتیوب";
+          const nodes = collectRenderers(data, ["playlistVideoRenderer"]);
+          const seen = new Set();
+          const items = [];
+          for (const n of nodes) {
+            const v = n.data;
+            if (!v?.videoId || seen.has(v.videoId)) continue;
+            seen.add(v.videoId);
+            items.push({
+              type: "video",
+              videoId: v.videoId,
+              title: textOf(v.title) || "ویدیو",
+              channel: textOf(v.shortBylineText) || "",
+              channelId: v.shortBylineText?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId || "",
+              durationSec: parseInt(v.lengthSeconds || "0", 10) || parseDurationText(textOf(v.lengthText)),
+              thumbnail: `${originBase}/api/thumb/${v.videoId}`,
+            });
+            if (items.length >= 60) break;
+          }
+          return jsonResponse({ playlistId: plId, title, items }, request, 200, 240);
         });
       }
 
       // 11. HLS Manifest Rewriter (/api/hls?url=...)
       if (path === "/api/hls") {
         const target = url.searchParams.get("url") || "";
-        if (!isAllowedHost(target)) return jsonResponse({ error: "HLS host not allowed" }, request, 403, 0);
+        if (!isAllowedHost(target, cobaltHost)) return jsonResponse({ error: "HLS host not allowed" }, request, 403, 0);
         const upstream = await fetchWithTimeout(target, { headers: { "User-Agent": "Mozilla/5.0" } }, 5000);
         if (!upstream.ok) return new Response("Upstream error", { status: upstream.status, headers: corsHeaders(request) });
         const text = await upstream.text();
@@ -1134,7 +1204,7 @@ export default {
           .map((line) => {
             const trimmed = line.trim();
             if (!trimmed || trimmed.startsWith("#")) return line;
-            if (/^https?:\/\//i.test(trimmed) && isAllowedHost(trimmed)) {
+            if (/^https?:\/\//i.test(trimmed) && isAllowedHost(trimmed, cobaltHost)) {
               const isPlaylist = trimmed.includes(".m3u8") || trimmed.includes("/playlist/");
               return `${originBase}/api/${isPlaylist ? "hls" : "media"}?url=${encodeURIComponent(trimmed)}`;
             }
@@ -1151,10 +1221,10 @@ export default {
         });
       }
 
-      // 12. High-Speed Range Media Stream Proxy (/api/media?url=...) — follows redirects cleanly!
+      // 12. High-Speed Range Media Stream Proxy (/api/media?url=...)
       if (path === "/api/media") {
         const target = url.searchParams.get("url") || "";
-        if (!isAllowedHost(target)) return jsonResponse({ error: "Host not allowed" }, request, 403, 0);
+        if (!isAllowedHost(target, cobaltHost)) return jsonResponse({ error: "Host not allowed" }, request, 403, 0);
         const upstreamHeaders = new Headers();
         const range = request.headers.get("Range");
         if (range) upstreamHeaders.set("Range", range);

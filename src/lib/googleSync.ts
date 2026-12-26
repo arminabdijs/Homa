@@ -18,7 +18,9 @@ const GIS_SCRIPT_URL = "https://accounts.google.com/gsi/client";
 const CLOUD_FILE_NAME = "second-brain-cloud-v2.json";
 const CLOUD_SNAPSHOT_PREFIX = "sb-snapshot-";
 const DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
-const GOOGLE_SCOPES = `${DRIVE_APPDATA_SCOPE} openid email profile`;
+const YOUTUBE_READONLY_SCOPE = "https://www.googleapis.com/auth/youtube.readonly";
+const YT_SCOPE_HINT_KEY = "sb_google_yt_scope_v1";
+const GOOGLE_SCOPES = `${DRIVE_APPDATA_SCOPE} ${YOUTUBE_READONLY_SCOPE} openid email profile`;
 
 interface TokenResponse {
   access_token?: string;
@@ -64,6 +66,34 @@ let tokenClient: TokenClient | null = null;
 let accessToken: string | null = null;
 let tokenExpiresAt = 0;
 let grantedDriveScope = false;
+let grantedYouTubeScope = false;
+const ytScopeListeners = new Set<(connected: boolean) => void>();
+
+function setYouTubeScopeState(granted: boolean) {
+  grantedYouTubeScope = granted;
+  try {
+    if (granted) localStorage.setItem(YT_SCOPE_HINT_KEY, "1");
+    else localStorage.removeItem(YT_SCOPE_HINT_KEY);
+  } catch {}
+  ytScopeListeners.forEach((fn) => { try { fn(granted); } catch {} });
+}
+
+export function subscribeYouTubeAuth(fn: (connected: boolean) => void): () => void {
+  ytScopeListeners.add(fn);
+  return () => ytScopeListeners.delete(fn);
+}
+
+export function hasYouTubeAccess(): boolean {
+  return Boolean(accessToken && Date.now() < tokenExpiresAt && grantedYouTubeScope);
+}
+
+export function wasYouTubeScopeGranted(): boolean {
+  try {
+    return localStorage.getItem(YT_SCOPE_HINT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 let gisLoaded = false;
 let pushTimer: number | null = null;
 let lastPullAt = 0;
@@ -176,6 +206,11 @@ function requestToken(promptMode = ""): Promise<string> {
       grantedDriveScope = typeof resp.scope === "string"
         ? resp.scope.includes("drive.appdata")
         : true;
+      const ytOk = typeof resp.scope === "string"
+        ? resp.scope.includes("youtube.readonly") || resp.scope.includes("/auth/youtube")
+        : false;
+      if (ytOk) setYouTubeScopeState(true);
+      else grantedYouTubeScope = false;
       resolve(accessToken);
     };
     client.error_callback = (err) => reject(new Error(err?.message || "پنجره ورود گوگل بسته شد."));
@@ -520,12 +555,59 @@ export function signOutGoogle() {
   accessToken = null;
   tokenExpiresAt = 0;
   grantedDriveScope = false;
+  setYouTubeScopeState(false);
   lastUploadedHash = "";
   setStoredProfile(null);
   setSyncMeta({ fileId: null, lastSyncedAt: null });
   emitStatus("disconnected", "ذخیره روی این دستگاه");
   callbacks?.onToast("از حساب گوگل خارج شدید. اطلاعات محلی همچنان محفوظ هستند.");
 }
+
+export async function getYouTubeAccessToken(interactive = false): Promise<string | null> {
+  if (accessToken && Date.now() < tokenExpiresAt && grantedYouTubeScope) {
+    return accessToken;
+  }
+  if (!navigator.onLine || !isGoogleAuthConfigured()) return null;
+
+  // Silent attempt only if user is signed in AND previously granted YouTube scope
+  if (!interactive) {
+    if (!getStoredProfile() || !wasYouTubeScopeGranted()) return null;
+    try {
+      const tok = await requestToken("");
+      return grantedYouTubeScope ? tok : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Interactive consent request (links Google + Drive + YouTube Readonly in one clean popup)
+  const promptMode = getStoredProfile() ? "consent" : "select_account consent";
+  const tok = await requestToken(promptMode);
+  if (!getStoredProfile()) {
+    try {
+      await fetchUserProfile();
+      await pullAndReconcile(true, false);
+    } catch {}
+  }
+  if (!grantedYouTubeScope) {
+    throw new Error("مجوز خواندن اطلاعات یوتیوب تایید نشد. لطفاً هنگام ورود تیک دسترسی YouTube را فعال کنید.");
+  }
+  return tok;
+}
+
+export async function connectYouTubeAccount(): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const tok = await getYouTubeAccessToken(true);
+    if (!tok) return { ok: false, error: "اتصال به حساب یوتیوب انجام نشد." };
+    callbacks?.onToast("حساب یوتیوب شخصی شما با موفقیت متصل شد!");
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "خطا در اتصال به حساب یوتیوب";
+    callbacks?.onToast(msg, "warn");
+    return { ok: false, error: msg };
+  }
+}
+
 
 export async function restoreCloudSnapshot(fileId: string) {
   if (!callbacks) return;

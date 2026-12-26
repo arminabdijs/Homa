@@ -38,7 +38,7 @@ import {
   persistStateLocally,
   uid,
 } from "../lib/storage";
-import { getStoredProfile, initGoogleSync, scheduleGooglePush, signInGoogle } from "../lib/googleSync";
+import { connectYouTubeAccount, getStoredProfile, hasYouTubeAccess, initGoogleSync, scheduleGooglePush, signInGoogle, subscribeYouTubeAuth } from "../lib/googleSync";
 import { playAlarmLoop, stopAlarm } from "../lib/audio";
 import { deleteLocalMediaFile } from "../lib/mediaVault";
 import { decryptPayload, isEncryptedEnvelope, safeJsonParse } from "../lib/security";
@@ -165,6 +165,7 @@ interface PlannerStore {
   syncStatus: SyncStatus;
   syncMessage: string;
   googleProfile: GoogleProfile | null;
+  youtubeConnected: boolean;
 
   timer: TimerState;
   mediaPlayer: MediaPlayerState;
@@ -200,6 +201,7 @@ interface PlannerStore {
   // Onboarding & Auth
   completeOnboarding: (opts: { displayName?: string; theme?: ThemeMode; workStartHour?: number; workEndHour?: number }) => void;
   connectGoogleAccount: () => Promise<boolean>;
+  connectGoogleYouTube: () => Promise<{ ok: boolean; error?: string }>;
 
   // Data & Settings
   replaceAllData: (next: PlannerState, syncCloud?: boolean) => void;
@@ -422,6 +424,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     syncStatus: "disconnected",
     syncMessage: "ذخیره روی این دستگاه",
     googleProfile: getStoredProfile(),
+    youtubeConnected: hasYouTubeAccess(),
 
     timer: {
       mode: "pomodoro",
@@ -520,10 +523,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         timerInterval = window.setInterval(() => get().tickTimer(), 500);
       }
 
+      subscribeYouTubeAuth((connected) => set({ youtubeConnected: connected }));
       initGoogleSync({
         getState: () => get().data,
         replaceState: (next, syncCloud = false) => get().replaceAllData(next, syncCloud),
-        onStatusChange: (status, message, profile) => set({ syncStatus: status, syncMessage: message, googleProfile: profile }),
+        onStatusChange: (status, message, profile) => set({ syncStatus: status, syncMessage: message, googleProfile: profile, youtubeConnected: hasYouTubeAccess() }),
         onConflict: (remote) => set({ conflictRemote: remote }),
         onToast: (message, type) => get().addToast(message, { type }),
       });
