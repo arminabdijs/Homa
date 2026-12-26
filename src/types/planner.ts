@@ -45,6 +45,25 @@ export interface MediaItem {
 }
 
 
+
+export interface UniversalUser {
+  uid: string;
+  identifier: string;
+  displayName: string;
+  mode: "cloud" | "local";
+}
+
+export interface SavedYouTubePlaylist {
+  id: string;
+  playlistId: string;
+  title: string;
+  channel?: string;
+  thumbnail?: string;
+  videosCount?: number;
+  addedAt: number;
+  updatedAt: number;
+}
+
 export interface YouTubeSubscription {
   id: string;
   channelId: string;
@@ -243,6 +262,9 @@ export interface PlannerState {
   youtubeHistory: MediaItem[];
   youtubeWatchLater: MediaItem[];
   youtubeSubscriptions: YouTubeSubscription[];
+  youtubeLikedVideos: MediaItem[];
+  youtubeInterests: string[];
+  youtubeSavedPlaylists: SavedYouTubePlaylist[];
   history: Record<string, number>;
   deletedIds?: Record<string, number>;
 }

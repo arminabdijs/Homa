@@ -7,6 +7,8 @@ import type {
   MediaPlaylist,
   PlannerSettings,
   RepeatMode,
+  SavedYouTubePlaylist,
+  UniversalUser,
   YouTubeSubscription,
   PlannerState,
   ProjectStatus,
@@ -39,6 +41,7 @@ import {
   uid,
 } from "../lib/storage";
 import { connectYouTubeAccount, getStoredProfile, hasYouTubeAccess, initGoogleSync, scheduleGooglePush, signInGoogle, subscribeYouTubeAuth } from "../lib/googleSync";
+import { getUniversalUser, initUniversalAuth, loginUniversalAccount, logoutUniversalAccount, registerUniversalAccount, scheduleUniversalPush } from "../lib/universalAuth";
 import { playAlarmLoop, stopAlarm } from "../lib/audio";
 import { deleteLocalMediaFile } from "../lib/mediaVault";
 import { decryptPayload, isEncryptedEnvelope, safeJsonParse } from "../lib/security";
@@ -165,6 +168,7 @@ interface PlannerStore {
   syncStatus: SyncStatus;
   syncMessage: string;
   googleProfile: GoogleProfile | null;
+  universalUser: UniversalUser | null;
   youtubeConnected: boolean;
 
   timer: TimerState;
@@ -202,6 +206,9 @@ interface PlannerStore {
   completeOnboarding: (opts: { displayName?: string; theme?: ThemeMode; workStartHour?: number; workEndHour?: number }) => void;
   connectGoogleAccount: () => Promise<boolean>;
   connectGoogleYouTube: () => Promise<{ ok: boolean; error?: string }>;
+  registerUniversal: (input: { identifier: string; password: string; displayName?: string }) => Promise<{ ok: boolean; message: string }>;
+  loginUniversal: (input: { identifier: string; password: string }) => Promise<{ ok: boolean; message: string }>;
+  logoutUniversal: () => void;
 
   // Data & Settings
   replaceAllData: (next: PlannerState, syncCloud?: boolean) => void;
@@ -307,6 +314,9 @@ interface PlannerStore {
   clearYouTubeHistory: () => void;
   toggleYouTubeSubscription: (channel: { channelId: string; name: string; avatar?: string; verified?: boolean }) => void;
   toggleWatchLater: (item: MediaItem) => void;
+  toggleYouTubeLike: (item: MediaItem) => void;
+  toggleYouTubeInterest: (topic: string) => void;
+  toggleSavedYouTubePlaylist: (pl: { playlistId: string; title: string; channel?: string; thumbnail?: string; videosCount?: number }) => void;
 
   playMediaItem: (item: MediaItem, playlistId?: string | null, opts?: { audioOnly?: boolean }) => void;
   playNextMedia: () => void;
@@ -424,6 +434,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     syncStatus: "disconnected",
     syncMessage: "ذخیره روی این دستگاه",
     googleProfile: getStoredProfile(),
+    universalUser: getUniversalUser(),
     youtubeConnected: hasYouTubeAccess(),
 
     timer: {
@@ -524,10 +535,30 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       }
 
       subscribeYouTubeAuth((connected) => set({ youtubeConnected: connected }));
+      initUniversalAuth({
+        getState: () => get().data,
+        replaceState: (next, syncToCloud = false) => {
+          const normalized = normalizeState(next);
+          persistStateLocally(normalized);
+          applyThemeToDom(normalized.settings.theme);
+          setPreferredTimezone(normalized.settings.timezone || "auto");
+          set({ data: normalized });
+          if (syncToCloud) scheduleUniversalPush();
+        },
+        onStatusChange: (status, message, user) => {
+          set({ universalUser: user, syncStatus: status, syncMessage: message });
+        },
+        onToast: (message, type) => get().addToast(message, { type }),
+      });
       initGoogleSync({
         getState: () => get().data,
         replaceState: (next, syncCloud = false) => get().replaceAllData(next, syncCloud),
-        onStatusChange: (status, message, profile) => set({ syncStatus: status, syncMessage: message, googleProfile: profile, youtubeConnected: hasYouTubeAccess() }),
+        onStatusChange: (status, message, profile) => set((s) => ({
+          googleProfile: profile,
+          youtubeConnected: hasYouTubeAccess(),
+          syncStatus: !profile && s.universalUser ? s.syncStatus : status,
+          syncMessage: !profile && s.universalUser ? s.syncMessage : message,
+        })),
         onConflict: (remote) => set({ conflictRemote: remote }),
         onToast: (message, type) => get().addToast(message, { type }),
       });
@@ -1683,6 +1714,61 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       });
       get().addToast(exists ? "از فهرست «تماشای بعدی» حذف شد." : "به فهرست «تماشای بعدی» اضافه شد.");
     },
+
+    toggleYouTubeLike(item) {
+      const key = item.videoId || item.id;
+      const exists = get().data.youtubeLikedVideos.some((x) => (x.videoId || x.id) === key);
+      const now = Date.now();
+      commit((d) => {
+        if (exists) {
+          const removed = d.youtubeLikedVideos.find((x) => (x.videoId || x.id) === key);
+          d.youtubeLikedVideos = d.youtubeLikedVideos.filter((x) => (x.videoId || x.id) !== key);
+          if (removed) d.deletedIds = { ...(d.deletedIds || {}), [removed.id]: now };
+        } else {
+          d.youtubeLikedVideos = [{ ...item, updatedAt: now }, ...d.youtubeLikedVideos];
+        }
+      });
+      get().addToast(exists ? "لایک ویدیو برداشته شد." : "ویدیو به علاقه‌مندی‌ها و لایک‌شده‌ها اضافه شد.");
+    },
+
+    toggleYouTubeInterest(topic) {
+      const clean = topic.trim();
+      if (!clean) return;
+      commit((d) => {
+        const cur = Array.isArray(d.youtubeInterests) ? d.youtubeInterests : [];
+        const exists = cur.some((x) => x.toLowerCase() === clean.toLowerCase());
+        d.youtubeInterests = exists
+          ? cur.filter((x) => x.toLowerCase() !== clean.toLowerCase())
+          : [clean, ...cur].slice(0, 16);
+      });
+    },
+
+    toggleSavedYouTubePlaylist(pl) {
+      if (!pl.playlistId) return;
+      const exists = get().data.youtubeSavedPlaylists.some((x) => x.playlistId === pl.playlistId);
+      const now = Date.now();
+      commit((d) => {
+        if (exists) {
+          const removed = d.youtubeSavedPlaylists.find((x) => x.playlistId === pl.playlistId);
+          d.youtubeSavedPlaylists = d.youtubeSavedPlaylists.filter((x) => x.playlistId !== pl.playlistId);
+          if (removed) d.deletedIds = { ...(d.deletedIds || {}), [removed.id]: now };
+        } else {
+          const entry: SavedYouTubePlaylist = {
+            id: `ytpl_${pl.playlistId}`,
+            playlistId: pl.playlistId,
+            title: pl.title || "پلی‌لیست یوتیوب",
+            channel: pl.channel,
+            thumbnail: pl.thumbnail,
+            videosCount: pl.videosCount,
+            addedAt: now,
+            updatedAt: now,
+          };
+          d.youtubeSavedPlaylists = [entry, ...d.youtubeSavedPlaylists];
+        }
+      });
+      get().addToast(exists ? "پلی‌لیست از کتابخانه شما حذف شد." : "پلی‌لیست در بخش پلی‌لیست‌های شما ذخیره شد.");
+    },
+
 
 
     playMediaItem(item, playlistId = null, opts = {}) {

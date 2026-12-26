@@ -49,6 +49,14 @@ import {
   syncNetworkTime,
 } from "../lib/clock";
 import { encryptPayload, escapeCsvCell } from "../lib/security";
+import {
+  getUniversalLastSync,
+  listUniversalSnapshots,
+  pullUniversalCloud,
+  pushUniversalCloudNow,
+  restoreUniversalSnapshot,
+  setUniversalPassphrase,
+} from "../lib/universalAuth";
 import { usePlannerStore } from "../store/usePlannerStore";
 
 function formatSyncTime(ts?: number | null): string {
@@ -75,11 +83,16 @@ export const SettingsView: React.FC = () => {
   const syncStatus = usePlannerStore((s) => s.syncStatus);
   const syncMessage = usePlannerStore((s) => s.syncMessage);
   const googleProfile = usePlannerStore((s) => s.googleProfile);
+  const universalUser = usePlannerStore((s) => s.universalUser);
+  const logoutUniversal = usePlannerStore((s) => s.logoutUniversal);
+  const setAuthModalOpen = usePlannerStore((s) => s.setAuthModalOpen);
   const checkDayAndClock = usePlannerStore((s) => s.checkDayAndClock);
 
   const [passphraseInput, setPassphraseInput] = useState("");
   const [encryptionActive, setEncryptionActive] = useState(() => hasCloudPassphrase());
   const [snapshots, setSnapshots] = useState<CloudSnapshot[]>([]);
+  const [uSnapshots, setUSnapshots] = useState<CloudSnapshot[]>([]);
+  const [loadingUSnaps, setLoadingUSnaps] = useState(false);
   const [loadingSnaps, setLoadingSnaps] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [clockSt, setClockSt] = useState(() => getClockState());
@@ -197,13 +210,143 @@ export const SettingsView: React.FC = () => {
 
   return (
     <div className="max-w-4xl mx-auto flex flex-col gap-6">
-      {/* 1. Google Account & Automatic Cloud Sync */}
+      {/* 0. Universal Cross-Border Account (Works from EVERY country & IP without VPN!) */}
+      <section className="rounded-3xl surface-card p-6">
+        <div className="flex flex-col gap-1.5 mb-4">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
+              <ShieldCheck className="w-5 h-5 text-ok shrink-0" />
+              <span>حساب کاربری سراسری ذهن دوم (آزاد و بدون نیاز به VPN)</span>
+            </h2>
+            <span
+              className={clsx(
+                "px-3 py-1 rounded-full text-xs font-bold shrink-0",
+                universalUser
+                  ? universalUser.mode === "cloud"
+                    ? "bg-ok-soft text-ok"
+                    : "bg-accent-soft text-accent"
+                  : "bg-surface-2 text-ink-2"
+              )}
+            >
+              {universalUser
+                ? universalUser.mode === "cloud"
+                  ? "متصل به ابر کلودفلر"
+                  : "حساب فعال روی دستگاه"
+                : "وارد نشده"}
+            </span>
+          </div>
+          <p className="text-xs text-ink-2 leading-6">
+            با این حساب از هر کشور و هر آی‌پی (حتی بدون VPN و بدون نیاز به سرویس‌های گوگل) می‌توانید وارد شوید و کل وظایف، تقویم و علایق یوتیوب خود را همگام نگه دارید.
+          </p>
+        </div>
+
+        {universalUser ? (
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-app border border-line">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-12 h-12 rounded-full bg-accent-soft text-accent border border-accent-border flex items-center justify-center font-bold text-base shrink-0">
+                  {universalUser.displayName.charAt(0).toUpperCase()}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-ink-1 truncate">{universalUser.displayName}</div>
+                  <div className="text-xs text-ink-2 font-tnum truncate" dir="ltr">{universalUser.identifier}</div>
+                  <div className="text-[11px] text-ink-3 mt-0.5">
+                    {universalUser.mode === "cloud"
+                      ? `آخرین همگام‌سازی ابری: ${formatSyncTime(getUniversalLastSync())}`
+                      : "ذخیره‌سازی محلی فعال (برای همگام‌سازی بین دستگاه‌ها، Cloudflare KV را متصل کنید)"}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                {universalUser.mode === "cloud" && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => pullUniversalCloud(false, true)}
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>همگام‌سازی فوری</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setLoadingUSnaps(true);
+                        const list = await listUniversalSnapshots();
+                        setUSnapshots(list);
+                        setLoadingUSnaps(false);
+                        if (!list.length) addToast("هنوز بکاپ روزانه‌ای ثبت نشده است.");
+                      }}
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      <span>بکاپ‌های ابری</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={logoutUniversal}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-danger-soft text-danger hover:bg-danger hover:text-white text-xs font-bold transition"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>خروج</span>
+                </button>
+              </div>
+            </div>
+
+            {(loadingUSnaps || uSnapshots.length > 0) && (
+              <div className="p-4 rounded-2xl bg-app border border-line">
+                <div className="text-xs font-bold text-ink-1 mb-2.5">بکاپ‌های روزانه ابری</div>
+                {loadingUSnaps ? (
+                  <div className="text-xs text-ink-3">در حال بارگذاری...</div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {uSnapshots.map((sn) => (
+                      <div key={sn.id} className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-surface border border-line text-xs">
+                        <span className="font-tnum text-ink-2">{sn.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => restoreUniversalSnapshot(sn.id)}
+                          className="h-7 px-3 rounded-lg bg-surface-2 hover:bg-elevated border border-line text-ink-1 font-bold"
+                        >
+                          بازیابی
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-app border border-line">
+            <div>
+              <div className="text-sm font-bold text-ink-1">ساخت حساب آزاد یا ورود با ایمیل / نام کاربری</div>
+              <div className="text-xs text-ink-2 mt-1">
+                از هر کشوری و بدون نیاز به VPN وارد شوید و همه اطلاعات خود را همیشه همراه داشته باشید.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="inline-flex items-center justify-center gap-2 h-10 px-5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition shrink-0"
+            >
+              <User className="w-4 h-4" />
+              <span>ورود / ثبت‌نام</span>
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* 1. Optional Google Drive Backup Sync */}
       <section className="rounded-3xl surface-card p-6">
         <div className="flex flex-col gap-1.5 mb-5">
           <div className="flex items-center justify-between gap-3">
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
               <Cloud className="w-5 h-5 text-accent shrink-0" />
-              <span>حساب کاربری و همگام‌سازی خودکار</span>
+              <span>همگام‌سازی با گوگل درایو (اختیاری)</span>
             </h2>
             <span
               className={clsx(
@@ -748,10 +891,12 @@ export const SettingsView: React.FC = () => {
             type="button"
             onClick={() => {
               setCloudPassphrase(passphraseInput);
+              setUniversalPassphrase(passphraseInput);
               const active = hasCloudPassphrase();
               setEncryptionActive(active);
               addToast(active ? "رمزنگاری شخصی فعال شد." : "رمزنگاری شخصی غیرفعال شد.");
               if (googleProfile && active) pushToGoogleNow(true);
+              if (universalUser?.mode === "cloud" && active) pushUniversalCloudNow(true);
             }}
             className="h-10 px-5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 shrink-0"
           >

@@ -11,13 +11,13 @@ import {
   PanelRightOpen,
   Settings,
   Sun,
+  User,
   Timer,
   Youtube,
 } from "lucide-react";
 import clsx from "clsx";
 import type { RouteId } from "../../types/planner";
 import { diffDays, todayKey, toFaDigits } from "../../lib/jalali";
-import { GoogleLogo } from "../ui/Primitives";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
 const PRIMARY_NAV: Array<{ id: RouteId; label: string; icon: React.FC<{ className?: string }> }> = [
@@ -50,6 +50,7 @@ export const Sidebar: React.FC = () => {
   const syncStatus = usePlannerStore((s) => s.syncStatus);
   const syncMessage = usePlannerStore((s) => s.syncMessage);
   const googleProfile = usePlannerStore((s) => s.googleProfile);
+  const universalUser = usePlannerStore((s) => s.universalUser);
 
   const today = usePlannerStore((s) => s.currentTodayKey) || todayKey();
   const todayOpen = tasks.filter(
@@ -185,27 +186,29 @@ export const Sidebar: React.FC = () => {
           </div>
         </div>
 
-        {/* Footer: Seamless 1-Click Google Account Card */}
+        {/* Footer: Unified Universal / Google Account Card */}
         <div className="p-3 border-t border-line shrink-0">
-          {googleProfile ? (
+          {universalUser || googleProfile ? (
             <button
               type="button"
               onClick={() => setRoute("settings")}
-              title={`${googleProfile.name} — ${syncMessage}`}
+              title={`${universalUser?.displayName || googleProfile?.name} — ${syncMessage}`}
               className={clsx(
                 "w-full flex items-center gap-2.5 p-2 rounded-2xl surface-card hover:border-line-strong transition text-right",
                 collapsed && "lg:justify-center lg:p-2"
               )}
             >
               <div className="w-9 h-9 rounded-full bg-accent-soft text-accent border border-line flex items-center justify-center font-bold text-xs overflow-hidden shrink-0">
-                {googleProfile.picture ? (
+                {googleProfile?.picture ? (
                   <img src={googleProfile.picture} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                 ) : (
-                  googleProfile.name.charAt(0).toUpperCase()
+                  (universalUser?.displayName || googleProfile?.name || "U").charAt(0).toUpperCase()
                 )}
               </div>
               <div className={clsx("flex-1 min-w-0", collapsed && "lg:hidden")}>
-                <div className="text-xs font-bold text-ink-1 truncate">{googleProfile.name}</div>
+                <div className="text-xs font-bold text-ink-1 truncate">
+                  {universalUser?.displayName || googleProfile?.name}
+                </div>
                 <div className="text-[11px] text-ink-3 flex items-center gap-1.5 truncate mt-0.5">
                   <span className={clsx("w-1.5 h-1.5 rounded-full shrink-0", syncDotCls)} />
                   <span className="truncate">{syncMessage}</span>
@@ -216,18 +219,18 @@ export const Sidebar: React.FC = () => {
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              title="ورود با حساب گوگل برای همگام‌سازی خودکار"
+              title="ورود یا ساخت حساب کاربری آزاد (بدون نیاز به VPN)"
               className={clsx(
                 "w-full flex items-center gap-2.5 p-2.5 rounded-2xl bg-surface-2/90 hover:bg-elevated border border-line hover:border-line-strong transition text-right",
                 collapsed && "lg:justify-center lg:p-2"
               )}
             >
-              <div className="w-8 h-8 rounded-full bg-surface border border-line flex items-center justify-center shrink-0">
-                <GoogleLogo className="w-4 h-4" />
+              <div className="w-8 h-8 rounded-full bg-accent-soft text-accent border border-accent-border flex items-center justify-center shrink-0">
+                <User className="w-4 h-4" />
               </div>
               <div className={clsx("flex-1 min-w-0", collapsed && "lg:hidden")}>
-                <div className="text-xs font-bold text-ink-1 truncate">ورود با حساب گوگل</div>
-                <div className="text-[11px] text-ink-3 truncate">همگام‌سازی خودکار دستگاه‌ها</div>
+                <div className="text-xs font-bold text-ink-1 truncate">ورود / ساخت حساب</div>
+                <div className="text-[11px] text-ink-3 truncate">همگام‌سازی آزاد بدون VPN</div>
               </div>
             </button>
           )}

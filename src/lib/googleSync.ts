@@ -20,7 +20,7 @@ const CLOUD_SNAPSHOT_PREFIX = "sb-snapshot-";
 const DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
 const YOUTUBE_READONLY_SCOPE = "https://www.googleapis.com/auth/youtube.readonly";
 const YT_SCOPE_HINT_KEY = "sb_google_yt_scope_v1";
-const GOOGLE_SCOPES = `${DRIVE_APPDATA_SCOPE} ${YOUTUBE_READONLY_SCOPE} openid email profile`;
+const GOOGLE_SCOPES = `${DRIVE_APPDATA_SCOPE} openid email profile`;
 
 interface TokenResponse {
   access_token?: string;
@@ -195,7 +195,7 @@ function requestToken(promptMode = ""): Promise<string> {
   return new Promise(async (resolve, reject) => {
     const client = await ensureTokenClient();
     if (!client) {
-      return reject(new Error("اتصال به سرویس گوگل در حال حاضر در دسترس نیست."));
+      return reject(new Error("دسترسی به accounts.google.com از این شبکه ممکن نیست. از «حساب کاربری ذهن دوم» استفاده کنید که از هر کشوری بدون VPN کار می‌کند."));
     }
     client.callback = (resp) => {
       if (resp.error || !resp.access_token) {

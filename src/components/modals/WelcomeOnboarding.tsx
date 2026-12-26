@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ArrowLeft, Brain, CalendarClock, Cloud, Moon, ShieldCheck, Sun, X } from "lucide-react";
+import { ArrowLeft, Brain, Globe, KeyRound, Loader2, Moon, ShieldCheck, Sun, UserPlus, X } from "lucide-react";
 import clsx from "clsx";
 import type { ThemeMode } from "../../types/planner";
 import { GoogleLogo } from "../ui/Primitives";
@@ -13,19 +13,51 @@ export const WelcomeOnboarding: React.FC = () => {
   const setTheme = usePlannerStore((s) => s.setTheme);
   const completeOnboarding = usePlannerStore((s) => s.completeOnboarding);
   const connectGoogleAccount = usePlannerStore((s) => s.connectGoogleAccount);
+  const registerUniversal = usePlannerStore((s) => s.registerUniversal);
+  const loginUniversal = usePlannerStore((s) => s.loginUniversal);
   const googleProfile = usePlannerStore((s) => s.googleProfile);
+  const universalUser = usePlannerStore((s) => s.universalUser);
 
-  const [name, setName] = useState("");
+  const [tab, setTab] = useState<"register" | "login">("register");
+  const [displayName, setDisplayName] = useState("");
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [loadingGoogle, setLoadingGoogle] = useState(false);
 
-  const isFirstVisit = !onboarded && !googleProfile;
+  const isFirstVisit = !onboarded && !googleProfile && !universalUser;
   const visible = isFirstVisit || authModalOpen;
   if (!visible) return null;
 
+  const handleUniversalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg("");
+    setSubmitting(true);
+    try {
+      const res =
+        tab === "register"
+          ? await registerUniversal({ identifier, password, displayName })
+          : await loginUniversal({ identifier, password });
+      if (!res.ok) {
+        setErrorMsg(res.message);
+      } else {
+        setIdentifier("");
+        setPassword("");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleGoogle = async () => {
+    setErrorMsg("");
     setLoadingGoogle(true);
-    await connectGoogleAccount();
-    setLoadingGoogle(false);
+    try {
+      await connectGoogleAccount();
+    } finally {
+      setLoadingGoogle(false);
+    }
   };
 
   return (
@@ -35,7 +67,7 @@ export const WelcomeOnboarding: React.FC = () => {
       }}
       className="fixed inset-0 z-[70] modal-overlay flex items-center justify-center p-4 animate-fade"
     >
-      <div className="relative w-full max-w-[440px] rounded-3xl elevated-card p-6 sm:p-7 animate-pop flex flex-col gap-5">
+      <div className="relative w-full max-w-[450px] max-h-[92vh] overflow-y-auto rounded-3xl elevated-card p-6 sm:p-7 animate-pop flex flex-col gap-4">
         {!isFirstVisit && (
           <button
             type="button"
@@ -48,61 +80,120 @@ export const WelcomeOnboarding: React.FC = () => {
         )}
 
         {/* Brand Header */}
-        <div className="flex flex-col items-center text-center gap-2 pt-1">
+        <div className="flex flex-col items-center text-center gap-1.5 pt-1">
           <div className="w-12 h-12 rounded-2xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center">
             <Brain className="w-6 h-6" />
           </div>
           <h2 className="text-xl font-bold text-ink-1 tracking-tight">
-            {isFirstVisit ? "به ذهن دوم خوش آمدید" : "ورود و همگام‌سازی ابری"}
+            {isFirstVisit ? "به ذهن دوم خوش آمدید" : "ورود و همگام‌سازی سراسری"}
           </h2>
           <p className="text-xs text-ink-2 leading-6 max-w-xs">
-            برنامه‌ریزی روزانه، تایم‌باکسینگ ۲۴ ساعته و همگام‌سازی خودکار بین لپ‌تاپ و گوشی.
+            حساب کاربری مستقل و آزاد — قابل دسترس از هر کشور و هر آی‌پی بدون نیاز به VPN و بدون محدودیت.
           </p>
         </div>
 
-        {/* One-Click Google Sign-In */}
-        <button
-          type="button"
-          disabled={loadingGoogle}
-          onClick={handleGoogle}
-          className="w-full h-11 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line-strong text-ink-1 font-bold text-sm inline-flex items-center justify-center gap-3 transition disabled:opacity-60"
-        >
-          <GoogleLogo className="w-5 h-5" />
-          <span>{loadingGoogle ? "در حال اتصال به گوگل..." : "ادامه با حساب گوگل"}</span>
-        </button>
-
-        {/* Compact Feature Trust Row */}
-        <div className="grid grid-cols-3 gap-2 text-center text-[11px] text-ink-3">
-          <div className="rounded-xl bg-app border border-line py-2 px-1.5 flex flex-col items-center gap-1">
-            <Cloud className="w-3.5 h-3.5 text-accent" />
-            <span>همگام‌سازی ابری</span>
-          </div>
-          <div className="rounded-xl bg-app border border-line py-2 px-1.5 flex flex-col items-center gap-1">
-            <CalendarClock className="w-3.5 h-3.5 text-ok" />
-            <span>چیدمان خودکار</span>
-          </div>
-          <div className="rounded-xl bg-app border border-line py-2 px-1.5 flex flex-col items-center gap-1">
-            <ShieldCheck className="w-3.5 h-3.5 text-ink-2" />
-            <span>ذخیره آفلاین</span>
-          </div>
+        {/* Auth Mode Switcher: Register vs Login */}
+        <div className="grid grid-cols-2 bg-surface-2 border border-line rounded-xl p-1 gap-1">
+          <button
+            type="button"
+            onClick={() => { setTab("register"); setErrorMsg(""); }}
+            className={clsx(
+              "h-9 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition",
+              tab === "register" ? "bg-surface text-ink-1 shadow-xs" : "text-ink-2 hover:text-ink-1"
+            )}
+          >
+            <UserPlus className="w-3.5 h-3.5 text-accent" />
+            <span>ساخت حساب جدید</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => { setTab("login"); setErrorMsg(""); }}
+            className={clsx(
+              "h-9 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition",
+              tab === "login" ? "bg-surface text-ink-1 shadow-xs" : "text-ink-2 hover:text-ink-1"
+            )}
+          >
+            <KeyRound className="w-3.5 h-3.5 text-ok" />
+            <span>ورود به حساب</span>
+          </button>
         </div>
 
-        {isFirstVisit && (
-          <>
-            <div className="flex items-center gap-3 text-[11px] text-ink-3">
-              <span className="flex-1 h-px bg-line" />
-              <span>یا شروع سریع روی این دستگاه</span>
-              <span className="flex-1 h-px bg-line" />
-            </div>
-
-            <div className="flex flex-col gap-3">
+        {/* Universal Account Form (Works everywhere without VPN or Google!) */}
+        <form onSubmit={handleUniversalSubmit} className="flex flex-col gap-3">
+          {tab === "register" && (
+            <div>
+              <label className="sb-label">نام نمایشی</label>
               <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="نام شما (اختیاری)"
-                className="w-full h-10 rounded-xl bg-app border border-line px-3.5 text-sm text-ink-1 placeholder:text-ink-3 focus:outline-none focus:border-accent transition"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="مثلاً آرمین"
+                className="sb-field"
               />
+            </div>
+          )}
 
+          <div>
+            <label className="sb-label">ایمیل یا نام کاربری</label>
+            <input
+              required
+              dir="ltr"
+              value={identifier}
+              onChange={(e) => setIdentifier(e.target.value)}
+              placeholder="name@example.com یا username"
+              className="sb-field font-tnum text-left"
+            />
+          </div>
+
+          <div>
+            <label className="sb-label">رمز عبور (حداقل ۶ کاراکتر)</label>
+            <input
+              required
+              type="password"
+              dir="ltr"
+              minLength={6}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+              className="sb-field text-left"
+            />
+          </div>
+
+          {errorMsg && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-danger-soft border border-danger-border text-xs text-danger leading-5">
+              {errorMsg}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full h-11 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-bold inline-flex items-center justify-center gap-2 transition disabled:opacity-60"
+          >
+            {submitting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Globe className="w-4 h-4" />
+            )}
+            <span>
+              {submitting
+                ? "در حال پردازش..."
+                : tab === "register"
+                ? "ساخت حساب رایگان و ورود"
+                : "ورود به حساب کاربری"}
+            </span>
+          </button>
+        </form>
+
+        {/* Secondary Options: Quick Guest Mode + Optional Google Drive */}
+        <div className="flex items-center gap-3 text-[11px] text-ink-3">
+          <span className="flex-1 h-px bg-line" />
+          <span>یا روش‌های دیگر</span>
+          <span className="flex-1 h-px bg-line" />
+        </div>
+
+        <div className="flex flex-col gap-2.5">
+          {isFirstVisit && (
+            <>
               <div className="grid grid-cols-2 gap-2">
                 {(
                   [
@@ -115,7 +206,7 @@ export const WelcomeOnboarding: React.FC = () => {
                     type="button"
                     onClick={() => setTheme(m)}
                     className={clsx(
-                      "h-10 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition",
+                      "h-9 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition",
                       currentTheme === m
                         ? "bg-accent-soft border-accent-border text-accent"
                         : "bg-app border-line text-ink-2 hover:border-line-strong"
@@ -129,15 +220,30 @@ export const WelcomeOnboarding: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => completeOnboarding({ displayName: name, theme: currentTheme })}
-                className="w-full h-11 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-sm font-bold inline-flex items-center justify-center gap-2 transition"
+                onClick={() => completeOnboarding({ displayName, theme: currentTheme })}
+                className="w-full h-10 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 text-xs font-bold inline-flex items-center justify-center gap-2 transition"
               >
-                <span>ورود به فضای کاری</span>
-                <ArrowLeft className="w-4 h-4" />
+                <span>ادامه سریع بدون حساب (دسترسی به همه امکانات)</span>
+                <ArrowLeft className="w-3.5 h-3.5" />
               </button>
-            </div>
-          </>
-        )}
+            </>
+          )}
+
+          <button
+            type="button"
+            disabled={loadingGoogle}
+            onClick={handleGoogle}
+            className="w-full h-10 px-4 rounded-xl bg-app hover:bg-surface-2 border border-line text-ink-2 hover:text-ink-1 font-bold text-xs inline-flex items-center justify-center gap-2.5 transition disabled:opacity-60"
+          >
+            <GoogleLogo className="w-4 h-4" />
+            <span>{loadingGoogle ? "در حال اتصال به گوگل..." : "ورود با گوگل درایو (اختیاری)"}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center justify-center gap-1.5 text-[11px] text-ink-3 pt-1">
+          <ShieldCheck className="w-3.5 h-3.5 text-ok shrink-0" />
+          <span>تمام امکانات سایت برای همه کاربران و در تمام کشورها آزاد است.</span>
+        </div>
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v3.4 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v3.5 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -42,7 +42,7 @@ function corsHeaders(request) {
   const origin = request.headers.get("Origin") || "*";
   return {
     "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, HEAD, OPTIONS",
     "Access-Control-Allow-Headers": "Range, Content-Type, Authorization",
     "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type",
     "Vary": "Origin",
@@ -827,6 +827,117 @@ async function cachedGet(request, ctx, ttlSec, producer) {
   return resp;
 }
 
+
+// =========================================================================
+// UNIVERSAL CROSS-BORDER AUTH & CLOUD SYNC (Cloudflare KV `env.SB_KV`)
+// Works from EVERY country & IP without VPN or Google OAuth!
+// =========================================================================
+function b64urlEncode(bytes) {
+  let bin = "";
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function b64urlDecodeToBytes(str) {
+  const pad = str.length % 4 === 0 ? "" : "=".repeat(4 - (str.length % 4));
+  const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/") + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function getJwtSecret(env) {
+  if (env?.AUTH_SECRET && String(env.AUTH_SECRET).trim().length >= 16) {
+    return String(env.AUTH_SECRET).trim();
+  }
+  if (env?.SB_KV) {
+    let stored = await env.SB_KV.get("sys:jwt_secret");
+    if (!stored) {
+      const rnd = new Uint8Array(32);
+      crypto.getRandomValues(rnd);
+      stored = b64urlEncode(rnd);
+      await env.SB_KV.put("sys:jwt_secret", stored);
+    }
+    return stored;
+  }
+  return "sb-fallback-dev-secret-change-me";
+}
+
+async function hashPasswordPBKDF2(password, saltB64 = "") {
+  const salt = saltB64 ? b64urlDecodeToBytes(saltB64) : crypto.getRandomValues(new Uint8Array(16));
+  const keyMat = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(String(password)),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" },
+    keyMat,
+    256
+  );
+  return { salt: b64urlEncode(salt), hash: b64urlEncode(new Uint8Array(bits)) };
+}
+
+function constantTimeEq(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function signJwt(payload, secret) {
+  const header = b64urlEncode(new TextEncoder().encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
+  const body = b64urlEncode(new TextEncoder().encode(JSON.stringify(payload)));
+  const data = `${header}.${body}`;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
+  return `${data}.${b64urlEncode(new Uint8Array(sig))}`;
+}
+
+async function verifyJwt(token, secret) {
+  const parts = String(token || "").split(".");
+  if (parts.length !== 3) return null;
+  const [header, body, sig] = parts;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const expectedSig = b64urlEncode(
+    new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${header}.${body}`)))
+  );
+  if (!constantTimeEq(sig, expectedSig)) return null;
+  try {
+    const payload = JSON.parse(new TextDecoder().decode(b64urlDecodeToBytes(body)));
+    if (payload.exp && Date.now() / 1000 > payload.exp) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeIdentifier(raw) {
+  return String(raw || "").trim().toLowerCase().replace(/\s+/g, "");
+}
+
+async function authenticateCloudRequest(request, env) {
+  const auth = request.headers.get("Authorization") || "";
+  if (!auth.startsWith("Bearer ")) return null;
+  const secret = await getJwtSecret(env);
+  return await verifyJwt(auth.slice(7).trim(), secret);
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === "OPTIONS") {
@@ -848,8 +959,9 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "3.4",
-            engine: "innertube-live-sts-oauth-v3.4",
+            version: "3.5",
+            engine: "innertube-live-sts-cloudauth-v3.5",
+            hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -902,6 +1014,176 @@ export default {
         );
       }
 
+
+
+      // ===================================================================
+      // 0.8. UNIVERSAL CROSS-BORDER AUTH & CLOUD SYNC ROUTES (/api/auth/*, /api/cloud/*)
+      // ===================================================================
+      if (path === "/api/auth/register" && request.method === "POST") {
+        if (!env?.SB_KV) {
+          return jsonResponse({ error: "KV_NOT_BOUND", message: "فضای ابری Cloudflare KV (SB_KV) هنوز متصل نشده است." }, request, 503, 0);
+        }
+        const body = await request.json().catch(() => ({}));
+        const identifier = normalizeIdentifier(body.identifier || body.email || body.username);
+        const password = String(body.password || "");
+        const displayName = String(body.displayName || "").trim() || identifier.split("@")[0];
+
+        if (!identifier || identifier.length < 3 || identifier.length > 100) {
+          return jsonResponse({ error: "INVALID_ID", message: "نام کاربری یا ایمیل باید حداقل ۳ کاراکتر باشد." }, request, 400, 0);
+        }
+        if (password.length < 6) {
+          return jsonResponse({ error: "WEAK_PASSWORD", message: "رمز عبور باید حداقل ۶ کاراکتر باشد." }, request, 400, 0);
+        }
+
+        const userKey = `user:${identifier}`;
+        const existing = await env.SB_KV.get(userKey);
+        if (existing) {
+          return jsonResponse({ error: "USER_EXISTS", message: "این نام کاربری یا ایمیل قبلاً ثبت شده است. لطفاً وارد شوید." }, request, 409, 0);
+        }
+
+        const { salt, hash } = await hashPasswordPBKDF2(password);
+        const uidVal = `u_${b64urlEncode(crypto.getRandomValues(new Uint8Array(9)))}`;
+        const userRecord = {
+          uid: uidVal,
+          identifier,
+          displayName,
+          salt,
+          hash,
+          createdAt: Date.now(),
+        };
+        await env.SB_KV.put(userKey, JSON.stringify(userRecord));
+
+        const secret = await getJwtSecret(env);
+        const token = await signJwt(
+          { uid: uidVal, identifier, displayName, exp: Math.floor(Date.now() / 1000) + 90 * 86400 },
+          secret
+        );
+        return jsonResponse(
+          { ok: true, token, user: { uid: uidVal, identifier, displayName } },
+          request,
+          201,
+          0
+        );
+      }
+
+      if (path === "/api/auth/login" && request.method === "POST") {
+        if (!env?.SB_KV) {
+          return jsonResponse({ error: "KV_NOT_BOUND", message: "فضای ابری Cloudflare KV (SB_KV) هنوز متصل نشده است." }, request, 503, 0);
+        }
+        const body = await request.json().catch(() => ({}));
+        const identifier = normalizeIdentifier(body.identifier || body.email || body.username);
+        const password = String(body.password || "");
+        if (!identifier || !password) {
+          return jsonResponse({ error: "MISSING_FIELDS", message: "نام کاربری/ایمیل و رمز عبور را وارد کنید." }, request, 400, 0);
+        }
+
+        const rawUser = await env.SB_KV.get(`user:${identifier}`);
+        if (!rawUser) {
+          return jsonResponse({ error: "INVALID_CREDENTIALS", message: "نام کاربری یا رمز عبور اشتباه است." }, request, 401, 0);
+        }
+        const userRecord = JSON.parse(rawUser);
+        const check = await hashPasswordPBKDF2(password, userRecord.salt);
+        if (!constantTimeEq(check.hash, userRecord.hash)) {
+          return jsonResponse({ error: "INVALID_CREDENTIALS", message: "نام کاربری یا رمز عبور اشتباه است." }, request, 401, 0);
+        }
+
+        const secret = await getJwtSecret(env);
+        const token = await signJwt(
+          {
+            uid: userRecord.uid,
+            identifier: userRecord.identifier,
+            displayName: userRecord.displayName,
+            exp: Math.floor(Date.now() / 1000) + 90 * 86400,
+          },
+          secret
+        );
+        return jsonResponse(
+          {
+            ok: true,
+            token,
+            user: { uid: userRecord.uid, identifier: userRecord.identifier, displayName: userRecord.displayName },
+          },
+          request,
+          200,
+          0
+        );
+      }
+
+      if (path === "/api/auth/me" && request.method === "GET") {
+        if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND" }, request, 503, 0);
+        const session = await authenticateCloudRequest(request, env);
+        if (!session) return jsonResponse({ error: "UNAUTHORIZED" }, request, 401, 0);
+        return jsonResponse(
+          { ok: true, user: { uid: session.uid, identifier: session.identifier, displayName: session.displayName } },
+          request,
+          200,
+          0
+        );
+      }
+
+      if (path === "/api/cloud/state" && request.method === "GET") {
+        if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND" }, request, 503, 0);
+        const session = await authenticateCloudRequest(request, env);
+        if (!session) return jsonResponse({ error: "UNAUTHORIZED" }, request, 401, 0);
+        const raw = await env.SB_KV.get(`state:${session.uid}`);
+        if (!raw) return jsonResponse({ ok: true, state: null, updatedAt: 0 }, request, 200, 0);
+        return new Response(raw, {
+          status: 200,
+          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...corsHeaders(request) },
+        });
+      }
+
+      if (path === "/api/cloud/state" && request.method === "PUT") {
+        if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND" }, request, 503, 0);
+        const session = await authenticateCloudRequest(request, env);
+        if (!session) return jsonResponse({ error: "UNAUTHORIZED" }, request, 401, 0);
+        const bodyText = await request.text();
+        if (bodyText.length > 5 * 1024 * 1024) {
+          return jsonResponse({ error: "PAYLOAD_TOO_LARGE", message: "حجم داده‌ها بیش از حد مجاز است." }, request, 413, 0);
+        }
+        const parsed = JSON.parse(bodyText);
+        const payload = JSON.stringify({ ok: true, state: parsed.state ?? parsed, updatedAt: Date.now() });
+        await env.SB_KV.put(`state:${session.uid}`, payload);
+
+        // Maintain up to 5 lightweight daily cloud snapshots
+        const dayTag = String(parsed.dayTag || new Date().toISOString().slice(0, 10)).replace(/[^0-9-]/g, "");
+        if (dayTag) {
+          const snapKey = `snap:${session.uid}:${dayTag}`;
+          const hasSnap = await env.SB_KV.get(snapKey);
+          if (!hasSnap) {
+            await env.SB_KV.put(snapKey, payload, { expirationTtl: 30 * 86400 });
+          }
+        }
+        return jsonResponse({ ok: true, syncedAt: Date.now() }, request, 200, 0);
+      }
+
+      if (path === "/api/cloud/snapshots" && request.method === "GET") {
+        if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND" }, request, 503, 0);
+        const session = await authenticateCloudRequest(request, env);
+        if (!session) return jsonResponse({ error: "UNAUTHORIZED" }, request, 401, 0);
+        const listed = await env.SB_KV.list({ prefix: `snap:${session.uid}:` });
+        const snapshots = (listed.keys || [])
+          .map((k) => ({ id: k.name, name: k.name.replace(`snap:${session.uid}:`, "بکاپ روزانه ") }))
+          .sort((a, b) => b.id.localeCompare(a.id))
+          .slice(0, 7);
+        return jsonResponse({ ok: true, snapshots }, request, 200, 0);
+      }
+
+      if (path.startsWith("/api/cloud/snapshots/") && request.method === "GET") {
+        if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND" }, request, 503, 0);
+        const session = await authenticateCloudRequest(request, env);
+        if (!session) return jsonResponse({ error: "UNAUTHORIZED" }, request, 401, 0);
+        const snapKey = decodeURIComponent(path.slice("/api/cloud/snapshots/".length));
+        if (!snapKey.startsWith(`snap:${session.uid}:`)) {
+          return jsonResponse({ error: "FORBIDDEN" }, request, 403, 0);
+        }
+        const raw = await env.SB_KV.get(snapKey);
+        if (!raw) return jsonResponse({ error: "NOT_FOUND" }, request, 404, 0);
+        return new Response(raw, {
+          status: 200,
+          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...corsHeaders(request) },
+        });
+      }
 
       // 0.7. Zero-Logging OAuth Pass-Through for User's Own YouTube Data API v3 (/api/yt-oauth/*)
       // Allows logged-in users in filtered regions to fetch their own Subscriptions, Liked Videos & Playlists without VPN!
