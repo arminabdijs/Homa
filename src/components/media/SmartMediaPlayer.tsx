@@ -9,6 +9,7 @@ import {
   EyeOff,
   Gauge,
   Headphones,
+  Layers,
   Loader2,
   Maximize,
   Maximize2,
@@ -76,11 +77,11 @@ function buildSameOriginPipUrl(videoId: string, playlistId?: string, startSec = 
   return base.toString();
 }
 
-type SettingsPanel = "root" | "quality" | "speed" | "subtitles";
+type SettingsPanel = "root" | "quality" | "speed" | "subtitles" | "engine";
 type SubtitleSize = "sm" | "md" | "lg";
 
 /* =========================================================================
-   1. UNIFIED YOUTUBE-INSPIRED CINEMA PROGRESS BAR (Single Scrubber, Buffered, Chapters, Hover Preview)
+   1. UNIFIED YOUTUBE-INSPIRED CINEMA PROGRESS BAR (v30 Signature Design — Polished & Glitch-Free)
    ========================================================================= */
 const CinemaProgressBar: React.FC<{
   fallbackDuration: number;
@@ -98,10 +99,11 @@ const CinemaProgressBar: React.FC<{
   const [hoverFrac, setHoverFrac] = useState<number | null>(null);
   const [draggingFrac, setDraggingFrac] = useState<number | null>(null);
 
-  const totalDur = Math.max(1, duration || fallbackDuration || 0);
-  const effectiveSec = draggingFrac !== null ? draggingFrac * totalDur : currentTime || 0;
-  const playedPct = Math.min(100, Math.max(0, (effectiveSec / totalDur) * 100));
-  const bufferedPct = Math.min(100, Math.max(playedPct, (bufferedSec / totalDur) * 100));
+  const knownDur = duration || fallbackDuration || 0;
+  const hasDur = knownDur > 0;
+  const effectiveSec = draggingFrac !== null && hasDur ? draggingFrac * knownDur : currentTime || 0;
+  const playedPct = hasDur ? Math.min(100, Math.max(0, (effectiveSec / knownDur) * 100)) : 0;
+  const bufferedPct = hasDur ? Math.min(100, Math.max(playedPct, (bufferedSec / knownDur) * 100)) : 0;
 
   const calcFrac = (clientX: number): number => {
     const rect = trackRef.current?.getBoundingClientRect();
@@ -109,8 +111,8 @@ const CinemaProgressBar: React.FC<{
     return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
   };
 
-  const previewFrac = draggingFrac !== null ? draggingFrac : hoverFrac;
-  const previewSec = previewFrac !== null ? previewFrac * totalDur : 0;
+  const previewFrac = hasDur ? (draggingFrac !== null ? draggingFrac : hoverFrac) : null;
+  const previewSec = previewFrac !== null ? previewFrac * knownDur : 0;
 
   const previewChapter = useMemo(() => {
     if (previewFrac === null || !chapters.length) return "";
@@ -122,18 +124,18 @@ const CinemaProgressBar: React.FC<{
     return title;
   }, [previewFrac, previewSec, chapters]);
 
-  const loopAPct = loopA !== null && totalDur > 0 ? Math.min(100, (loopA / totalDur) * 100) : null;
-  const loopBPct = loopB !== null && totalDur > 0 ? Math.min(100, (loopB / totalDur) * 100) : null;
+  const loopAPct = loopA !== null && hasDur ? Math.min(100, (loopA / knownDur) * 100) : null;
+  const loopBPct = loopB !== null && hasDur ? Math.min(100, (loopB / knownDur) * 100) : null;
 
   return (
     <div className="relative px-3.5 sm:px-4 pt-1.5 pb-0.5 select-none" dir="ltr">
       {previewFrac !== null && (
         <div
-          className="pointer-events-none absolute -top-9 z-50 -translate-x-1/2 flex flex-col items-center gap-0.5"
-          style={{ left: `clamp(38px, calc(${previewFrac * 100}% + 14px), calc(100% - 38px))` }}
+          className="pointer-events-none absolute -top-10 z-50 -translate-x-1/2 flex flex-col items-center gap-0.5"
+          style={{ left: `clamp(42px, calc(${previewFrac * 100}% + 14px), calc(100% - 42px))` }}
         >
           {previewChapter && (
-            <span className="px-2 py-0.5 rounded-md bg-black/90 backdrop-blur-md border border-white/12 text-[10.5px] font-bold text-white max-w-[210px] truncate shadow-lg">
+            <span className="px-2 py-0.5 rounded-md bg-black/90 backdrop-blur-md border border-white/15 text-[10.5px] font-fa font-bold text-white max-w-[210px] truncate shadow-lg">
               {previewChapter}
             </span>
           )}
@@ -148,10 +150,11 @@ const CinemaProgressBar: React.FC<{
         role="slider"
         aria-label="نوار پیشرفت ویدیو"
         aria-valuemin={0}
-        aria-valuemax={Math.floor(totalDur)}
+        aria-valuemax={Math.floor(knownDur)}
         aria-valuenow={Math.floor(effectiveSec)}
         tabIndex={0}
         onPointerDown={(e) => {
+          if (!hasDur) return;
           e.currentTarget.setPointerCapture(e.pointerId);
           const f = calcFrac(e.clientX);
           setDraggingFrac(f);
@@ -159,14 +162,15 @@ const CinemaProgressBar: React.FC<{
           onScrubChange?.(true);
         }}
         onPointerMove={(e) => {
+          if (!hasDur) return;
           const f = calcFrac(e.clientX);
           setHoverFrac(f);
           if (draggingFrac !== null) setDraggingFrac(f);
         }}
         onPointerUp={(e) => {
-          if (draggingFrac !== null) {
+          if (draggingFrac !== null && hasDur) {
             const f = calcFrac(e.clientX);
-            onSeek(f * totalDur);
+            onSeek(f * knownDur);
             setDraggingFrac(null);
             onScrubChange?.(false);
           }
@@ -186,7 +190,10 @@ const CinemaProgressBar: React.FC<{
             hoverFrac !== null || draggingFrac !== null ? "h-[6px]" : "h-[3.5px]"
           )}
         >
-          <div className="absolute inset-y-0 left-0 bg-white/38 transition-[width] duration-200" style={{ width: `${bufferedPct}%` }} />
+          <div
+            className="absolute inset-y-0 left-0 bg-white/35 transition-[width] duration-200"
+            style={{ width: `${bufferedPct}%` }}
+          />
           {hoverFrac !== null && (
             <div className="absolute inset-y-0 left-0 bg-white/25" style={{ width: `${hoverFrac * 100}%` }} />
           )}
@@ -198,23 +205,30 @@ const CinemaProgressBar: React.FC<{
             }}
           />
           {loopAPct !== null && loopBPct !== null && loopBPct > loopAPct && (
-            <div className="absolute inset-y-0 bg-accent/90" style={{ left: `${loopAPct}%`, width: `${loopBPct - loopAPct}%` }} />
+            <div
+              className="absolute inset-y-0 bg-accent/90"
+              style={{ left: `${loopAPct}%`, width: `${loopBPct - loopAPct}%` }}
+            />
           )}
           {chapters.length > 1 &&
+            hasDur &&
             chapters.slice(1).map((ch) => {
-              const p = (ch.timeSec / totalDur) * 100;
+              const p = (ch.timeSec / knownDur) * 100;
               if (p <= 0 || p >= 100) return null;
               return <span key={ch.timeSec} className="absolute inset-y-0 w-[2px] bg-black/80" style={{ left: `${p}%` }} />;
             })}
         </div>
 
-        <span
-          className={clsx(
-            "pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-[#ff0033] shadow-[0_0_10px_rgba(255,0,51,0.8)] ring-2 ring-white/90 transition-transform duration-150",
-            hoverFrac !== null || draggingFrac !== null ? "w-3.5 h-3.5 scale-100" : "w-3 h-3 scale-0"
-          )}
-          style={{ left: `${playedPct}%` }}
-        />
+        {/* Glowing Red Scrubber Thumb */}
+        {hasDur && (
+          <span
+            className={clsx(
+              "pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-[#ff0033] shadow-[0_0_10px_rgba(255,0,51,0.85)] ring-2 ring-white/90 transition-transform duration-150",
+              hoverFrac !== null || draggingFrac !== null ? "w-3.5 h-3.5 scale-100" : "w-3 h-3 scale-0"
+            )}
+            style={{ left: `${playedPct}%` }}
+          />
+        )}
       </div>
     </div>
   );
@@ -244,7 +258,7 @@ const PlayerTimeAndChapter: React.FC<{
         <span className="opacity-70">{formatDuration(dur) || "--:--"}</span>
       </span>
       {activeChapter && (
-        <span className="hidden lg:inline-flex items-center text-[11px] text-white/75 truncate max-w-[165px] before:content-['•'] before:ml-1.5 before:opacity-50">
+        <span className="hidden lg:inline-flex items-center text-[11px] font-fa text-white/75 truncate max-w-[165px] before:content-['•'] before:ml-1.5 before:opacity-50">
           {activeChapter}
         </span>
       )}
@@ -281,7 +295,7 @@ const BilingualSubtitleOverlay: React.FC<{
     <div
       className={clsx(
         "pointer-events-none absolute inset-x-4 z-30 flex justify-center transition-all duration-200",
-        controlsVisible ? "bottom-20 sm:bottom-22" : "bottom-6 sm:bottom-8"
+        controlsVisible ? "bottom-[84px] sm:bottom-[92px]" : "bottom-6 sm:bottom-8"
       )}
     >
       <div
@@ -289,7 +303,7 @@ const BilingualSubtitleOverlay: React.FC<{
         className={clsx(
           bidi.className,
           sizeCls,
-          "px-3.5 py-1.5 rounded-xl bg-black/80 backdrop-blur-xs text-white font-semibold leading-relaxed text-center max-w-[88%] whitespace-pre-line shadow-[0_2px_12px_rgba(0,0,0,0.7)]"
+          "px-3.5 py-1.5 rounded-xl bg-black/82 backdrop-blur-xs text-white font-semibold leading-relaxed text-center max-w-[88%] whitespace-pre-line shadow-[0_2px_12px_rgba(0,0,0,0.7)]"
         )}
       >
         {activeText}
@@ -299,12 +313,17 @@ const BilingualSubtitleOverlay: React.FC<{
 };
 
 /* =========================================================================
-   2. MAIN UNIFIED CINEMA MEDIA PLAYER (v33)
-      - 100% Edge-to-Edge Fullscreen (ZERO vertical squeeze / ZERO black pillars!)
-      - Gorgeous v30 Single Crimson Progress Bar + Auto-Hiding Glass HUD
-      - Smart Real-Time Ad Detection (auto-retracts HUD so Skip Ad is 100% clickable!)
-      - Official www.youtube.com/embed (logged-in session = normal ad rate + 0ms start!)
-      - Instant 1-Click Zero-Chrome Always-On-Top PiP + Real-time YouTube History Sync
+   2. MAIN UNIFIED CINEMA MEDIA PLAYER (v34 — v30 Design Perfected!)
+      - Exact v30 unified Cinema look (single crimson progress bar, floating glass dock,
+        bilingual subtitles, settings gear, A-B loop, quick notes, 100% edge-to-edge Fullscreen)
+      - ALL v30 bugs fixed:
+        1. Zero "More videos" pause clash (sleek Cinema Pause Shield masks YouTube's shelf)
+        2. Skip Ad 100% clickable ALWAYS (4-signal ad detector + Skip-Ad safe cutout in gesture layer)
+        3. Official www.youtube.com/embed (logged-in session -> normal ad rate + 0ms startup!)
+        4. Play/Pause checks real YouTube playerState === 1 (never inverted on first click)
+        5. CC button auto-falls back to YouTube's built-in captions if Worker returns 0 tracks
+        6. Instant 1-click PiP (Native OS PiP on HTML5 <video>, zero-chrome 360x202 Document PiP on Embed)
+        7. Optional 1-click switch to Ad-Free Native HTML5 inside Settings Gear (zero startup penalty!)
    ========================================================================= */
 interface Props {
   item: MediaItem;
@@ -361,6 +380,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const mpRepeat = usePlannerStore((s) => s.mediaPlayer.repeat);
   const mpAudioOnly = usePlannerStore((s) => s.mediaPlayer.audioOnly);
 
+  const updateSettings = usePlannerStore((s) => s.updateSettings);
   const recordVideoWatchProgress = usePlannerStore((s) => s.recordVideoWatchProgress);
   const addToast = usePlannerStore((s) => s.addToast);
   const playNextMedia = usePlannerStore((s) => s.playNextMedia);
@@ -385,6 +405,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const curTimeRef = useRef<number>(0);
   const durRef = useRef<number>(item.durationSec || 0);
+  const maxMainDurRef = useRef<number>(item.durationSec || 0);
   const stateRef = useRef<number>(-1);
   const endedFiredRef = useRef<boolean>(false);
   const reportedStartRef = useRef<boolean>(false);
@@ -434,12 +455,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [gestureFlash, setGestureFlash] = useState<"play" | "pause" | "-10" | "+10" | null>(null);
   const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(null);
 
-  // Subtitles State (lazy loaded on CC / Settings click — 0ms startup impact!)
+  // Subtitles State (lazy loaded on CC / Settings click — 0ms startup impact + YouTube native CC fallback!)
   const [subtitleTracks, setSubtitleTracks] = useState<YouTubeSubtitleTrack[]>([]);
   const [captionsFetched, setCaptionsFetched] = useState(false);
   const [loadingCaptions, setLoadingCaptions] = useState(false);
   const [selectedSubCode, setSelectedSubCode] = useState<string>("");
   const [subtitlesEnabled, setSubtitlesEnabled] = useState<boolean>(false);
+  const [ytNativeCcActive, setYtNativeCcActive] = useState<boolean>(false);
   const [subtitleSize, setSubtitleSize] = useState<SubtitleSize>("md");
   const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
 
@@ -574,11 +596,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setSubtitleCues([]);
     setSelectedSubCode("");
     setSubtitlesEnabled(false);
+    setYtNativeCcActive(false);
     endedFiredRef.current = false;
     reportedStartRef.current = false;
     lastUiTickSecRef.current = -1;
     curTimeRef.current = resumeStartRef.current;
     durRef.current = item.durationSec || 0;
+    maxMainDurRef.current = item.durationSec || 0;
     stateRef.current = -1;
 
     if (item.kind === "local-audio" || item.kind === "local-video") {
@@ -653,6 +677,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         })
         .catch(() => {
           if (!cancelled) {
+            // Silent graceful fallback to instant Official Embed
             setYtStream({
               source: "direct-embed",
               videoId: vid,
@@ -673,7 +698,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   }, [item.id, item.kind, item.videoId, item.playlistId, item.localBlobKey, item.url, wantRelayStream, ytProxyUrl, reloadTick, preResolvedStream]);
 
-  // Lazy-fetch captions ONLY when user clicks CC or opens Subtitles settings
   const ensureCaptionsLoaded = async (): Promise<YouTubeSubtitleTrack[]> => {
     if (captionsFetched) return subtitleTracks;
     if (!item.videoId) return [];
@@ -735,7 +759,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     ? ""
     : selectedQualityUrl || ytStream?.videoUrl || "";
 
-  // Strictly memoized Official YouTube Embed URL (`controls=0&fs=0`) -> NEVER reloads on Theater, Fullscreen, Focus, Speed, or CC!
+  // Strictly memoized Official YouTube Embed URL (`controls=0&fs=0`) -> ZERO reload on Theater/Fullscreen/Focus!
   const officialEmbedSrc = useMemo(() => {
     if (!useOfficialEmbed || !item.videoId || pipActive) return "";
     const base = buildDirectEmbedUrl(item.videoId, item.playlistId, true, resumeStartRef.current);
@@ -743,7 +767,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   }, [useOfficialEmbed, item.videoId, item.playlistId, reloadTick, pipActive]);
 
   // =========================================================================
-  // TWO-WAY YOUTUBE POSTMESSAGE BRIDGE + REAL-TIME AD DETECTION + HISTORY SYNC
+  // TWO-WAY YOUTUBE POSTMESSAGE BRIDGE + 4-SIGNAL AD DETECTOR + HISTORY SYNC
   // =========================================================================
   useEffect(() => {
     if (!useOfficialEmbed || !item.videoId || pipActive) return;
@@ -850,55 +874,43 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           videoData?: { video_id?: string };
         };
 
-        // REAL-TIME AD DETECTION:
-        // During YouTube pre-roll or mid-roll ads, videoData.video_id != item.videoId OR duration is short ad vs long real video!
+        // 4-SIGNAL REAL-TIME AD DETECTOR (keeps Skip Ad 100% clickable!)
         const deliveredVid = info.videoData?.video_id || "";
+        const refMainDur = Math.max(item.durationSec || 0, maxMainDurRef.current);
+
+        let detectedAd: boolean | null = null;
         if (deliveredVid && item.videoId) {
-          if (deliveredVid !== item.videoId) {
-            if (!adActiveLocal) {
-              adActiveLocal = true;
-              setIsAdPlaying(true);
-            }
-          } else {
-            if (adActiveLocal) {
-              adActiveLocal = false;
-              setIsAdPlaying(false);
-            }
-          }
+          detectedAd = deliveredVid !== item.videoId;
         } else if (typeof info.videoUrl === "string" && info.videoUrl && item.videoId) {
-          const urlIsAd = !info.videoUrl.includes(item.videoId);
-          if (urlIsAd !== adActiveLocal) {
-            adActiveLocal = urlIsAd;
-            setIsAdPlaying(urlIsAd);
-          }
-        } else if (
-          typeof info.duration === "number" &&
-          info.duration > 0 &&
-          item.durationSec &&
-          item.durationSec > 90
-        ) {
-          // Fallback heuristic: if main video is > 90s and reported duration is <= 45s, it's an ad!
-          const looksLikeAd = info.duration <= 45;
-          if (looksLikeAd !== adActiveLocal) {
-            adActiveLocal = looksLikeAd;
-            setIsAdPlaying(looksLikeAd);
-          }
+          detectedAd = !info.videoUrl.includes(item.videoId);
+        }
+
+        if (detectedAd === null && typeof info.duration === "number" && info.duration > 0 && refMainDur > 60) {
+          const mismatch = Math.abs(info.duration - refMainDur) > Math.max(15, refMainDur * 0.15);
+          if (info.duration < 180 && mismatch) detectedAd = true;
+          else if (!mismatch) detectedAd = false;
+        }
+
+        if (detectedAd !== null && detectedAd !== adActiveLocal) {
+          adActiveLocal = detectedAd;
+          setIsAdPlaying(detectedAd);
         }
 
         if (adActiveLocal) {
-          // Do NOT overwrite real video duration or watch progress with ad numbers!
+          // Never pollute real video progress or duration with ad playback
           return;
         }
 
         if (typeof info.duration === "number" && info.duration > 0) {
           durRef.current = info.duration;
+          if (info.duration > maxMainDurRef.current) maxMainDurRef.current = info.duration;
         }
         if (typeof info.videoLoadedFraction === "number" && durRef.current > 0) {
           setBufferedSec(info.videoLoadedFraction * durRef.current);
         }
         if (typeof info.currentTime === "number" && Number.isFinite(info.currentTime)) {
           curTimeRef.current = info.currentTime;
-          if (info.currentTime > 0.3) setHasRealVideoStarted(true);
+          if (info.currentTime > 0.35) setHasRealVideoStarted(true);
 
           const a = loopARef.current;
           const b = loopBRef.current;
@@ -1137,6 +1149,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
+  // Fixed Play/Pause: Checks actual stateRef.current === 1 (never inverted on initial unstarted load!)
   const togglePlay = () => {
     const el = activeMediaEl();
     if (el) {
@@ -1152,7 +1165,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
     if (useOfficialEmbed) {
-      if (stateRef.current === 1 || mpPlaying) {
+      if (stateRef.current === 1) {
         sendYtCommand("pauseVideo");
         setMediaPlaying(false);
         flashGesture("pause");
@@ -1164,7 +1177,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
-  // Click = Play/Pause (debounced cleanly against double-click = Fullscreen!)
   const handleStageClick = () => {
     if (settingsOpen) {
       setSettingsOpen(false);
@@ -1179,7 +1191,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     clickTimerRef.current = window.setTimeout(() => {
       clickTimerRef.current = null;
       togglePlay();
-    }, 210);
+    }, 200);
   };
 
   // =========================================================================
@@ -1286,21 +1298,36 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
+  // Subtitles toggle: Custom WebVTT (Vazirmatn/Roboto Flex) first, automatic fallback to YouTube built-in CC!
   const handleToggleCC = async () => {
     if (subtitlesEnabled) {
       setSubtitlesEnabled(false);
       return;
     }
-    const tracks = await ensureCaptionsLoaded();
-    if (!tracks.length) {
-      addToast("زیرنویسی برای این ویدیو ثبت نشده است.", { type: "warn" });
+    if (ytNativeCcActive) {
+      sendYtCommand("unloadModule", ["captions"]);
+      setYtNativeCcActive(false);
       return;
     }
-    if (!selectedSubCode) {
-      const pref = tracks.find((t) => t.code.startsWith("fa")) || tracks.find((t) => t.code.startsWith("en")) || tracks[0];
-      if (pref) setSelectedSubCode(pref.code);
+
+    const tracks = await ensureCaptionsLoaded();
+    if (tracks.length > 0) {
+      if (!selectedSubCode) {
+        const pref = tracks.find((t) => t.code.startsWith("fa")) || tracks.find((t) => t.code.startsWith("en")) || tracks[0];
+        if (pref) setSelectedSubCode(pref.code);
+      }
+      setSubtitlesEnabled(true);
+      return;
     }
-    setSubtitlesEnabled(true);
+
+    if (useOfficialEmbed) {
+      sendYtCommand("loadModule", ["captions"]);
+      sendYtCommand("setOption", ["captions", "reload", true]);
+      setYtNativeCcActive(true);
+      return;
+    }
+
+    addToast("زیرنویسی برای این ویدیو ثبت نشده است.", { type: "warn" });
   };
 
   useEffect(() => {
@@ -1353,7 +1380,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [compact, hasControllablePlayer, isAdPlaying, onToggleTheater, subtitleTracks, subtitlesEnabled, selectedSubCode, captionsFetched]);
+  }, [compact, hasControllablePlayer, isAdPlaying, onToggleTheater, subtitleTracks, subtitlesEnabled, ytNativeCcActive, selectedSubCode, captionsFetched]);
 
   const handleNativeTimeUpdate = (el: HTMLMediaElement) => {
     const cur = el.currentTime || 0;
@@ -1419,15 +1446,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     return "خودکار";
   }, [useHlsPlayback, selectedHlsLevel, hlsLevels, useNativeYtVideo, ytStream, selectedQualityUrl]);
 
-  // Transparent Gesture Layer activates ONLY once real video has started and NO ad is playing!
-  // -> Gives effortless mousemove HUD wake-up, single-click play/pause & double-click Fullscreen everywhere on video!
-  // -> Disappears automatically during ads so YouTube's Skip Ad button is 100% unobstructed & clickable!
+  // Gesture layer activates ONLY during real video (NEVER during ads!) and keeps a Skip-Ad safe cutout on bottom-right!
   const enableEmbedGestureLayer = Boolean(
     useOfficialEmbed && ytBridgeReady && hasRealVideoStarted && !isAdPlaying && !embedErrorCode && !pipActive
   );
 
-  // Show our unified Cinema HUD unless an ad is actively playing or PiP placeholder is shown
+  // Sleek Cinema Pause Shield masks YouTube's messy "More videos" pause shelf cleanly!
+  const showEmbedPauseShield = Boolean(
+    useOfficialEmbed && hasRealVideoStarted && !mpPlaying && !isAdPlaying && !pipActive && !embedErrorCode && autoNextCountdown === null
+  );
+
   const showCinemaHud = Boolean(hasControllablePlayer && !isAdPlaying && !pipActive && !embedErrorCode && !errorMsg);
+  const ccAnyActive = subtitlesEnabled || ytNativeCcActive;
 
   return (
     <div
@@ -1449,7 +1479,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       )}
     >
       {/* =========================================================
-          EDGE-TO-EDGE VIDEO STAGE (100% Width & Height in Normal, Theater & Fullscreen!)
+          EDGE-TO-EDGE VIDEO STAGE (100% Fullscreen — ZERO Squeeze, ZERO Black Side Bars!)
          ========================================================= */}
       <div className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden">
         {((useOfficialEmbed && !ytIframeLoaded && !pipActive) || loading) && posterThumb && (
@@ -1469,10 +1499,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Unobtrusive Top-Left Pill while a YouTube Ad is playing (HUD stays retracted so Skip Ad is 100% clickable!) */}
+        {/* Non-blocking Top-Left Ad Pill (Bottom HUD retracts completely so Skip Ad is 100% unobstructed!) */}
         {isAdPlaying && useOfficialEmbed && !pipActive && (
           <div className="pointer-events-none absolute top-3 left-3 z-30 px-3 py-1 rounded-full bg-black/75 backdrop-blur-md border border-white/15 text-[11px] font-bold text-amber-300 shadow-lg">
-            تبلیغ یوتیوب — پس از پایان یا Skip، کنترل‌ها خودکار بازمی‌گردند
+            تبلیغ · دکمه Skip آزاد است
           </div>
         )}
 
@@ -1751,13 +1781,44 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               className="w-full h-full border-0 block"
             />
 
-            {/* Smart Transparent Gesture Layer (Active ONLY during real video, disabled during Ads!) */}
-            {enableEmbedGestureLayer && (
+            {/* Skip-Ad Safe Gesture Zones: Covers video for hover HUD & click/double-click, NEVER blocks bottom-right Skip Ad! */}
+            {enableEmbedGestureLayer && !showEmbedPauseShield && (
+              <>
+                <div
+                  onClick={handleStageClick}
+                  onMouseMove={bumpHud}
+                  className="absolute inset-x-0 top-0 bottom-[132px] z-20 cursor-pointer"
+                />
+                <div
+                  onClick={handleStageClick}
+                  onMouseMove={bumpHud}
+                  className="absolute left-0 right-[185px] bottom-[68px] h-[64px] z-20 cursor-pointer"
+                />
+              </>
+            )}
+
+            {/* Sleek Cinema Pause Shield: Completely masks YouTube's messy "More videos" pause shelf & white center button! */}
+            {showEmbedPauseShield && (
               <div
                 onClick={handleStageClick}
                 onMouseMove={bumpHud}
-                className="absolute inset-0 z-20 cursor-pointer"
-              />
+                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/35 animate-fade"
+              >
+                {/* Solid top & bottom shields hide YouTube's pause title bar and "More videos" carousel cleanly */}
+                <div className="pointer-events-none absolute top-0 inset-x-0 h-20 bg-gradient-to-b from-black/95 via-black/65 to-transparent" />
+                <div className="pointer-events-none absolute bottom-0 inset-x-0 h-36 bg-gradient-to-t from-black via-black/95 to-transparent" />
+                <button
+                  type="button"
+                  aria-label="ادامه پخش"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    togglePlay();
+                  }}
+                  className="relative z-10 w-16 h-16 rounded-full bg-black/70 hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_8px_32px_rgba(0,0,0,0.65)] backdrop-blur-md transition-all duration-150 hover:scale-105"
+                >
+                  <Play className="w-7 h-7 fill-current ml-1" />
+                </button>
+              </div>
             )}
           </div>
         ) : null}
@@ -1855,7 +1916,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setQuickNoteText("");
             setQuickNoteOpen(false);
           }}
-          className="absolute bottom-22 left-1/2 -translate-x-1/2 z-50 w-[min(92%,480px)] p-2.5 rounded-2xl bg-[#111318]/94 backdrop-blur-xl border border-white/15 shadow-2xl flex items-center gap-2 animate-pop"
+          className="absolute bottom-[88px] left-1/2 -translate-x-1/2 z-50 w-[min(92%,480px)] p-2.5 rounded-2xl bg-[#111318]/94 backdrop-blur-xl border border-white/15 shadow-2xl flex items-center gap-2 animate-pop"
         >
           <span className="px-2.5 py-1.5 rounded-xl bg-accent/20 text-accent text-xs font-en font-bold tabular-nums shrink-0" dir="ltr">
             {formatDuration(quickNoteSec) || "0:00"}
@@ -1886,11 +1947,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       {settingsOpen && showCinemaHud && (
         <div
           dir="rtl"
-          className="absolute bottom-20 right-3 sm:right-4 z-50 w-64 max-h-[68%] overflow-y-auto rounded-2xl bg-[#12141a]/95 backdrop-blur-xl border border-white/15 text-white shadow-2xl py-2 animate-pop"
+          className="absolute bottom-[76px] right-3 sm:right-4 z-50 w-64 max-h-[68%] overflow-y-auto rounded-2xl bg-[#12141a]/95 backdrop-blur-xl border border-white/15 text-white shadow-2xl py-2 animate-pop"
         >
           {settingsPanel === "root" && (
             <div className="flex flex-col text-xs">
-              {/* Quality: ONLY shown when real Native HTML5/HLS quality switching is available! */}
               {(useHlsPlayback || (useNativeYtVideo && ytStream && ytStream.qualities.length > 1)) && (
                 <button
                   type="button"
@@ -1908,7 +1968,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
-              {/* Speed */}
               <button
                 type="button"
                 onClick={() => setSettingsPanel("speed")}
@@ -1924,7 +1983,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </span>
               </button>
 
-              {/* Subtitles / CC */}
               <button
                 type="button"
                 onClick={() => {
@@ -1939,13 +1997,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </span>
                 <span className="inline-flex items-center gap-1 text-[11px] text-white/70 truncate max-w-[100px]">
                   <span className="truncate">
-                    {subtitlesEnabled && activeSubtitleTrack ? activeSubtitleTrack.label : "خاموش"}
+                    {subtitlesEnabled && activeSubtitleTrack
+                      ? activeSubtitleTrack.label
+                      : ytNativeCcActive
+                      ? "زیرنویس یوتیوب"
+                      : "خاموش"}
                   </span>
                   <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
                 </span>
               </button>
 
-              {/* Repeat & Shuffle */}
               <button
                 type="button"
                 onClick={cycleMediaRepeat}
@@ -1986,20 +2047,36 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
-              {isYouTube && item.videoId && (
+              {isYouTube && (
                 <>
                   <div className="my-1 border-t border-white/10" />
-                  <a
-                    href={`https://www.youtube.com/watch?v=${item.videoId}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  <button
+                    type="button"
+                    onClick={() => setSettingsPanel("engine")}
                     className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition"
                   >
                     <span className="inline-flex items-center gap-2 font-bold">
-                      <ExternalLink className="w-4 h-4 text-white/75" />
-                      <span>باز کردن در یوتیوب</span>
+                      <Layers className="w-4 h-4 text-white/75" />
+                      <span>موتور پخش</span>
                     </span>
-                  </a>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-white/70">
+                      <span>{!useOfficialEmbed ? "بومی HTML5" : "سریع رسمی"}</span>
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </span>
+                  </button>
+                  {item.videoId && (
+                    <a
+                      href={`https://www.youtube.com/watch?v=${item.videoId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition"
+                    >
+                      <span className="inline-flex items-center gap-2 font-bold">
+                        <ExternalLink className="w-4 h-4 text-white/75" />
+                        <span>باز کردن در یوتیوب</span>
+                      </span>
+                    </a>
+                  )}
                 </>
               )}
             </div>
@@ -2132,12 +2209,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 type="button"
                 onClick={() => {
                   setSubtitlesEnabled(false);
+                  if (ytNativeCcActive) {
+                    sendYtCommand("unloadModule", ["captions"]);
+                    setYtNativeCcActive(false);
+                  }
                   setSettingsPanel("root");
                 }}
                 className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between"
               >
                 <span>خاموش</span>
-                {!subtitlesEnabled && <Check className="w-4 h-4 text-accent" />}
+                {!ccAnyActive && <Check className="w-4 h-4 text-accent" />}
               </button>
               {loadingCaptions ? (
                 <div className="px-3.5 py-3 flex items-center justify-center gap-2 text-[11px] text-white/70">
@@ -2150,6 +2231,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     key={`${tr.code}_${tr.isAuto ? "a" : "m"}`}
                     type="button"
                     onClick={() => {
+                      if (ytNativeCcActive) {
+                        sendYtCommand("unloadModule", ["captions"]);
+                        setYtNativeCcActive(false);
+                      }
                       setSelectedSubCode(tr.code);
                       setSubtitlesEnabled(true);
                       setSettingsPanel("root");
@@ -2160,6 +2245,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     {subtitlesEnabled && selectedSubCode === tr.code && <Check className="w-4 h-4 text-accent shrink-0" />}
                   </button>
                 ))
+              ) : useOfficialEmbed ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sendYtCommand("loadModule", ["captions"]);
+                    sendYtCommand("setOption", ["captions", "reload", true]);
+                    setYtNativeCcActive(true);
+                    setSettingsPanel("root");
+                  }}
+                  className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2"
+                >
+                  <span>زیرنویس خودکار یوتیوب</span>
+                  {ytNativeCcActive && <Check className="w-4 h-4 text-accent shrink-0" />}
+                </button>
               ) : (
                 <div className="px-3.5 py-3 text-[11px] text-white/55 text-center">
                   زیرنویسی برای این ویدیو موجود نیست.
@@ -2167,23 +2266,61 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               )}
             </div>
           )}
+
+          {settingsPanel === "engine" && (
+            <div className="flex flex-col text-xs">
+              <button
+                type="button"
+                onClick={() => setSettingsPanel("root")}
+                className="px-3.5 py-2 border-b border-white/10 flex items-center gap-1.5 font-bold"
+              >
+                <ChevronRight className="w-4 h-4" />
+                <span>موتور پخش</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  resumeStartRef.current = Math.floor(getCurrentSec());
+                  updateSettings({ ytMode: "direct" });
+                  setSettingsOpen(false);
+                }}
+                className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 text-right"
+              >
+                <div>
+                  <div className="font-bold">پخش سریع رسمی (پیشنهادی)</div>
+                  <div className="text-[10.5px] text-white/60 mt-0.5">شروع ۰ میلی‌ثانیه‌ای + پایداری کامل</div>
+                </div>
+                {ytMode !== "proxy" && <Check className="w-4 h-4 text-accent shrink-0" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  resumeStartRef.current = Math.floor(getCurrentSec());
+                  updateSettings({ ytMode: "proxy" });
+                  setSettingsOpen(false);
+                }}
+                className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 text-right"
+              >
+                <div>
+                  <div className="font-bold">پلیر بومی HTML5 (بدون تبلیغ)</div>
+                  <div className="text-[10.5px] text-white/60 mt-0.5">PiP بومی مرورگر + انتخاب کیفیت (نیاز به YT_COOKIE فعال)</div>
+                </div>
+                {ytMode === "proxy" && <Check className="w-4 h-4 text-accent shrink-0" />}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
       {/* =========================================================
           UNIFIED AUTO-HIDING BOTTOM CINEMA OVERLAY DOCK (Normal · Theater · 100% Fullscreen!)
-          - Rich dark glass backdrop cleanly hides YouTube's paused shelf underneath
-          - Auto-retracts completely during YouTube ads so Skip Ad is 100% unobstructed!
          ========================================================= */}
       {showCinemaHud && (
         <div
           dir="ltr"
           onMouseEnter={bumpHud}
           className={clsx(
-            "absolute bottom-0 inset-x-0 z-30 flex flex-col pt-7 pb-1.5 text-white transition-all duration-200",
-            !mpPlaying && hasRealVideoStarted
-              ? "bg-gradient-to-t from-[#090b0f] via-[#090b0f]/95 to-transparent"
-              : "bg-gradient-to-t from-black/95 via-black/72 to-transparent",
+            "absolute bottom-0 inset-x-0 z-30 flex flex-col pt-7 pb-1.5 text-white bg-gradient-to-t from-black/95 via-black/70 to-transparent transition-all duration-200",
             hudVisible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1 pointer-events-none"
           )}
         >
@@ -2208,7 +2345,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 onClick={togglePlay}
                 className="w-8 h-8 rounded-full hover:bg-white/15 text-white inline-flex items-center justify-center transition shrink-0"
               >
-                {mpPlaying ? <Pause className="w-4.5 h-4.5" /> : <Play className="w-4.5 h-4.5 fill-current ml-0.5" />}
+                {mpPlaying ? <Pause className="w-[18px] h-[18px]" /> : <Play className="w-[18px] h-[18px] fill-current ml-0.5" />}
               </button>
 
               <button
@@ -2300,11 +2437,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={handleToggleCC}
-                  title="زیرنویس دوزبانه (کلید C)"
+                  title="زیرنویس (کلید C)"
                   className="relative w-8 h-8 rounded-full hover:bg-white/15 text-white/90 hover:text-white inline-flex items-center justify-center transition"
                 >
                   {loadingCaptions ? <Loader2 className="w-4 h-4 animate-spin" /> : <Subtitles className="w-4 h-4" />}
-                  {subtitlesEnabled && <span className="absolute bottom-1 inset-x-2 h-[2.5px] rounded-full bg-[#ff0033]" />}
+                  {ccAnyActive && <span className="absolute bottom-1 inset-x-2 h-[2.5px] rounded-full bg-[#ff0033]" />}
                 </button>
               )}
 
@@ -2316,7 +2453,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     setSettingsPanel("root");
                     setQuickNoteOpen(false);
                   }}
-                  title="تنظیمات (سرعت، زیرنویس، تکرار)"
+                  title="تنظیمات (سرعت، زیرنویس، تکرار، موتور پخش)"
                   className={clsx(
                     "w-8 h-8 rounded-full hover:bg-white/15 text-white/90 hover:text-white inline-flex items-center justify-center transition",
                     settingsOpen && "bg-white/20 rotate-45"
