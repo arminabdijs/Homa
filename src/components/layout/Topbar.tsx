@@ -69,8 +69,8 @@ export const Topbar: React.FC = () => {
   const clockTooltip = `${clockInfo.timezone} · ${
     clockInfo.source === "gps"
       ? "همگام با موقعیت مکانی و ساعت شبکه"
-      : clockInfo.source === "server" || clockInfo.source === "ip"
-      ? "همگام با ساعت دقیق شبکه"
+      : clockInfo.source === "server"
+      ? "همگام با ساعت دقیق UTC (مقاوم در برابر VPN)"
       : "ساعت سیستم"
   }`;
 

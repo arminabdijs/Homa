@@ -477,7 +477,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       });
 
       // Automatically sync real network UTC time & timezone on launch
-      syncNetworkTime(loaded.settings.timezone === "auto").then(() => {
+      syncNetworkTime().then(() => {
         get().checkDayAndClock(!get().userChangedDate);
       });
     },

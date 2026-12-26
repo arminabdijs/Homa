@@ -43,6 +43,7 @@ import {
   formatOffsetBadge,
   getActiveTimezone,
   getClockState,
+  resetToSystemTimezone,
   stopLocationWatch,
   subscribeClock,
   syncNetworkTime,
@@ -334,16 +335,14 @@ export const SettingsView: React.FC = () => {
               )}
             >
               {clockSt.source === "gps"
-                ? "پایش زنده موقعیت مکانی"
-                : clockSt.source === "ip"
-                ? "همگام با موقعیت شبکه"
+                ? "GPS دقیق (مقاوم در برابر VPN)"
                 : clockSt.source === "server"
-                ? "همگام با ساعت شبکه"
+                ? "ساعت UTC شبکه (مقاوم در برابر VPN)"
                 : "ساعت سیستم"}
             </span>
           </div>
           <p className="text-xs text-ink-2 leading-6">
-            ساعت، روز هفته و منطقه زمانی به‌صورت خودکار با شبکه و موقعیت شما همگام می‌شوند تا با تغییر کشور یا عقب بودن ساعت سیستم، همیشه دقیق بمانند.
+            زمان دقیق از سرور جهانی UTC دریافت می‌شود (برای اصلاح عقب یا جلو بودن ساعت سیستم) و منطقه زمانی فقط از GPS دقیق یا سیستم‌عامل خوانده می‌شود؛ بنابراین روشن بودن VPN هیچ تغییری در ساعت و تاریخ شما ایجاد نمی‌کند.
           </p>
         </div>
 
@@ -362,10 +361,10 @@ export const SettingsView: React.FC = () => {
                 <span>{getDayParityLabel(todayKey())}</span>
                 <span>·</span>
                 <span className="font-tnum text-ink-2" dir="ltr">{clockSt.timezone}</span>
-                {clockSt.locationLabel && clockSt.locationLabel !== "GPS" && clockSt.locationLabel !== "GPS دقیق" && (
+                {clockSt.locationLabel && (
                   <>
                     <span>·</span>
-                    <span className="text-ink-3 truncate max-w-[180px]" dir="ltr">{clockSt.locationLabel}</span>
+                    <span className="text-ink-3">{clockSt.locationLabel}</span>
                   </>
                 )}
               </div>
@@ -396,11 +395,9 @@ export const SettingsView: React.FC = () => {
               type="button"
               disabled={clockSt.syncing}
               onClick={async () => {
-                const isAuto = (cfg.timezone || "auto") === "auto";
-                const st = await syncNetworkTime(isAuto);
+                const st = await syncNetworkTime();
                 checkDayAndClock(true);
-                const tzNote = isAuto ? ` · ${st.timezone}` : "";
-                addToast(`${formatOffsetBadge(st.offsetMs)}${tzNote}`);
+                addToast(`${formatOffsetBadge(st.offsetMs)} · ${st.timezone}`);
               }}
               className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition disabled:opacity-60"
             >
@@ -418,7 +415,11 @@ export const SettingsView: React.FC = () => {
               id="tzSelectField"
               value={cfg.timezone || "auto"}
               onChange={(e) => {
-                if (e.target.value !== "auto") stopLocationWatch();
+                if (e.target.value === "auto") {
+                  resetToSystemTimezone();
+                } else {
+                  stopLocationWatch();
+                }
                 updateSettings({ timezone: e.target.value });
                 checkDayAndClock(true);
                 addToast("منطقه زمانی و تاریخ به‌روزرسانی شد.");
@@ -438,7 +439,7 @@ export const SettingsView: React.FC = () => {
             <div className="h-10 w-full rounded-xl bg-app border border-line px-3.5 flex items-center justify-between gap-2 text-xs text-ink-2">
               <span className="truncate">{formatOffsetBadge(clockSt.offsetMs)}</span>
               <span className="font-tnum text-[11px] text-ink-3 shrink-0" dir="ltr">
-                {clockSt.detectedIp ? `${clockSt.detectedIp} · ` : ""}{clockSt.timezone}
+                {clockSt.timezone}
               </span>
             </div>
           </div>
