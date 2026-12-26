@@ -9,7 +9,7 @@ import {
   RefreshCw,
   Repeat,
   Repeat1,
-  Shield,
+  ShieldCheck,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -24,6 +24,7 @@ import { getLocalMediaUrl } from "../../lib/mediaVault";
 import {
   formatDuration,
   getEffectiveProxyUrl,
+  getThumbnailUrl,
   resolveYouTubePlayable,
   type ResolvedYouTubeStream,
 } from "../../lib/youtube";
@@ -40,7 +41,14 @@ interface Props {
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
-export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preResolvedStream, onResolvedStream, onEndedOverride, onCaptureTimestamp }) => {
+export const SmartMediaPlayer: React.FC<Props> = ({
+  item,
+  compact = false,
+  preResolvedStream,
+  onResolvedStream,
+  onEndedOverride,
+  onCaptureTimestamp,
+}) => {
   const settings = usePlannerStore((s) => s.data.settings);
   const updateSettings = usePlannerStore((s) => s.updateSettings);
   const mp = usePlannerStore((s) => s.mediaPlayer);
@@ -67,8 +75,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
 
   const ytMode: YouTubeEngineMode = settings.ytMode || "auto";
   const effectiveProxy = getEffectiveProxyUrl(settings.ytProxyUrl);
+  const posterThumb =
+    item.thumbnail || (item.videoId ? getThumbnailUrl(item.videoId, settings.ytProxyUrl, true) : "");
 
-  // Load media source whenever item, ytMode, proxy, or manual retry changes
   useEffect(() => {
     let cancelled = false;
     setErrorMsg("");
@@ -105,7 +114,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
         return;
       }
       setLoading(true);
-      resolveYouTubePlayable(item.videoId, item.playlistId, ytMode, settings.ytProxyUrl)
+      resolveYouTubePlayable(item.videoId, item.playlistId, ytMode, settings.ytProxyUrl, reloadTick > 0)
         .then((resolved) => {
           if (cancelled) return;
           setYtStream(resolved);
@@ -124,7 +133,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
 
   const activeMediaEl = (): HTMLMediaElement | null => videoRef.current || audioRef.current;
 
-  // Sync volume & playback rate with active native HTML5 element
   useEffect(() => {
     const el = activeMediaEl();
     if (!el) return;
@@ -154,11 +162,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
   const handlePiP = async () => {
     if (!videoRef.current) return;
     try {
-      if (document.pictureInPictureElement) {
-        await document.exitPictureInPicture();
-      } else if (document.pictureInPictureEnabled) {
-        await videoRef.current.requestPictureInPicture();
-      }
+      if (document.pictureInPictureElement) await document.exitPictureInPicture();
+      else if (document.pictureInPictureEnabled) await videoRef.current.requestPictureInPicture();
     } catch {}
   };
 
@@ -166,12 +171,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
   const isLocalOrDirectVideo = item.kind === "local-video" || item.kind === "video-url";
   const isYouTube = item.kind === "youtube";
 
-  // Determine whether we can use native HTML5 stream for YouTube
   const ytHasNativeVideo = Boolean(isYouTube && ytStream && (selectedQualityUrl || ytStream.videoUrl));
   const ytHasNativeAudio = Boolean(isYouTube && ytStream && (ytStream.audioUrl || ytStream.videoUrl));
   const useNativeYtAudio = isYouTube && mp.audioOnly && ytHasNativeAudio;
   const useNativeYtVideo = isYouTube && !mp.audioOnly && ytHasNativeVideo;
-  const useYtIframe = isYouTube && !useNativeYtAudio && !useNativeYtVideo && Boolean(ytStream?.embedUrl);
+  const useYtIframe = isYouTube && !loading && !useNativeYtAudio && !useNativeYtVideo && Boolean(ytStream?.embedUrl);
 
   const isNativeElement = isLocalOrDirectAudio || isLocalOrDirectVideo || useNativeYtAudio || useNativeYtVideo;
   const nativeSrc = isLocalOrDirectAudio || isLocalOrDirectVideo
@@ -180,37 +184,40 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
     ? ytStream?.audioUrl || ytStream?.videoUrl || ""
     : selectedQualityUrl || ytStream?.videoUrl || "";
 
-  const sourceBadge =
-    isYouTube && ytStream
-      ? ytStream.source === "worker"
-        ? { text: "پروکسی اختصاصی (بدون فیلتر)", cls: "bg-ok-soft text-ok" }
-        : ytStream.source === "piped" || ytStream.source === "invidious"
-        ? { text: "ریلی آزاد (بدون فیلتر)", cls: "bg-ok-soft text-ok" }
-        : { text: "پخش مستقیم یوتیوب", cls: "bg-surface-2 text-ink-2" }
-      : isLocalOrDirectAudio || isLocalOrDirectVideo
-      ? { text: item.kind.startsWith("local") ? "فایل آفلاین" : "استریم مستقیم", cls: "bg-accent-soft text-accent" }
-      : null;
+  const isRelayStream = Boolean(isYouTube && ytStream && ytStream.source !== "direct-embed");
 
   return (
-    <div className="rounded-2xl surface-card overflow-hidden flex flex-col">
-      {/* Visual Stage */}
-      <div className={clsx("relative bg-black/90 flex items-center justify-center", compact ? "min-h-[150px]" : "aspect-video")}>
+    <div className="rounded-2xl overflow-hidden border border-line bg-surface shadow-lg flex flex-col">
+      {/* Cinema Stage — NEVER a blank black void: shows crisp blurred poster immediately while loading */}
+      <div className={clsx("relative bg-[#0a0b0e] flex items-center justify-center overflow-hidden", compact ? "min-h-[156px]" : "aspect-video")}>
         {loading && (
-          <div className="absolute inset-0 z-10 bg-black/75 flex flex-col items-center justify-center gap-2 text-xs text-white/80">
-            <Loader2 className="w-6 h-6 animate-spin text-accent" />
-            <span>در حال آماده‌سازی جریان پخش...</span>
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center">
+            {posterThumb && (
+              <img
+                src={posterThumb}
+                alt=""
+                className="absolute inset-0 w-full h-full object-cover opacity-35 blur-[2px] scale-105"
+              />
+            )}
+            <div className="relative z-10 px-4 py-2.5 rounded-full bg-black/70 backdrop-blur-md border border-white/10 flex items-center gap-2.5 text-xs text-white font-bold shadow-xl">
+              <Loader2 className="w-4 h-4 animate-spin text-accent" />
+              <span>در حال اتصال سریع به جریان پخش...</span>
+            </div>
           </div>
         )}
 
         {errorMsg ? (
-          <div className="p-6 text-center flex flex-col items-center gap-2.5 text-xs text-white/80">
+          <div className="relative z-10 p-6 text-center flex flex-col items-center gap-3 text-xs text-white/85">
+            {posterThumb && (
+              <img src={posterThumb} alt="" className="absolute inset-0 w-full h-full object-cover opacity-20 blur-sm -z-10" />
+            )}
             <WifiOff className="w-7 h-7 text-warn" />
             <p className="max-w-sm leading-6">{errorMsg}</p>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setReloadTick((t) => t + 1)}
-                className="h-8 px-3 rounded-lg bg-accent text-accent-fg font-bold inline-flex items-center gap-1"
+                className="h-8 px-3.5 rounded-xl bg-accent text-accent-fg font-bold inline-flex items-center gap-1.5"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>تلاش مجدد</span>
@@ -219,9 +226,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
                 <button
                   type="button"
                   onClick={() => updateSettings({ ytMode: "direct" })}
-                  className="h-8 px-3 rounded-lg bg-white/10 text-white font-bold"
+                  className="h-8 px-3.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold"
                 >
-                  تغییر به پخش مستقیم
+                  پخش مستقیم
                 </button>
               )}
             </div>
@@ -231,7 +238,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
             ref={videoRef}
             key={nativeSrc}
             src={nativeSrc}
-            poster={item.thumbnail}
+            poster={posterThumb}
             autoPlay={mp.playing}
             playsInline
             controls={!compact}
@@ -243,31 +250,40 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
             }}
             onEnded={() => (onEndedOverride ? onEndedOverride() : playNextMedia())}
             onError={() => {
-              if (isYouTube && ytStream?.embedUrl && ytMode !== "direct") {
-                // Smooth auto-fallback to iframe embed if stream URL expired
-                setYtStream({ ...ytStream, source: "direct-embed", videoUrl: undefined, audioUrl: undefined });
+              if (isYouTube && ytStream?.audioUrl && !mp.audioOnly) {
+                // If muxed video stream fails, gracefully fall back to audio stream or retry
+                setMediaAudioOnly(true);
               } else {
-                setErrorMsg("پخش این ویدیو با خطا مواجه شد. موتور پخش را تغییر دهید یا دوباره تلاش کنید.");
+                setErrorMsg("پخش استریم با خطا مواجه شد. روی «تلاش مجدد» بزنید یا کد Worker نسخه ۳ را روی کلودفلر به‌روزرسانی کنید.");
               }
             }}
             className={clsx("w-full h-full object-contain bg-black", compact && "max-h-[210px]")}
           />
         ) : useNativeYtAudio || isLocalOrDirectAudio || (isLocalOrDirectVideo && mp.audioOnly) ? (
-          <div className="w-full h-full p-5 flex flex-col items-center justify-center gap-3 bg-gradient-to-b from-surface-2 to-app text-center">
-            {item.thumbnail ? (
+          <div className="relative w-full h-full p-5 flex flex-col items-center justify-center gap-3 overflow-hidden text-center">
+            {posterThumb && (
               <img
-                src={item.thumbnail}
-                alt={item.title}
-                className={clsx("rounded-xl object-cover border border-line shadow-md", compact ? "w-16 h-16" : "w-32 h-32")}
+                src={posterThumb}
+                alt=""
+                className="absolute inset-0 w-full h-full object-cover opacity-20 blur-xl scale-110 pointer-events-none"
               />
-            ) : (
-              <div className={clsx("rounded-2xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center", compact ? "w-14 h-14" : "w-24 h-24")}>
-                <Headphones className={compact ? "w-6 h-6" : "w-10 h-10"} />
-              </div>
             )}
-            <div className="min-w-0 max-w-md">
-              <div className="text-sm font-bold text-ink-1 truncate">{item.title}</div>
-              {item.channel && <div className="text-xs text-ink-3 mt-0.5 truncate">{item.channel}</div>}
+            <div className="relative z-10 flex flex-col items-center gap-3">
+              {posterThumb ? (
+                <img
+                  src={posterThumb}
+                  alt={item.title}
+                  className={clsx("rounded-2xl object-cover border border-white/15 shadow-2xl", compact ? "w-20 h-14" : "w-56 aspect-video")}
+                />
+              ) : (
+                <div className={clsx("rounded-2xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center", compact ? "w-14 h-14" : "w-20 h-20")}>
+                  <Headphones className={compact ? "w-6 h-6" : "w-9 h-9"} />
+                </div>
+              )}
+              <div className="min-w-0 max-w-md px-2">
+                <div className="text-sm font-bold text-white truncate">{item.title}</div>
+                {item.channel && <div className="text-xs text-white/65 mt-0.5 truncate">{item.channel}</div>}
+              </div>
             </div>
             <audio
               ref={audioRef}
@@ -281,32 +297,41 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
                 setMediaProgress(el.currentTime, el.duration || item.durationSec || 0);
               }}
               onEnded={() => (onEndedOverride ? onEndedOverride() : playNextMedia())}
-              onError={() => {
-                if (isYouTube && ytStream?.embedUrl) {
-                  setMediaAudioOnly(false);
-                  setYtStream({ ...ytStream, source: "direct-embed", videoUrl: undefined, audioUrl: undefined });
-                } else {
-                  setErrorMsg("فایل صوتی قابل پخش نیست.");
-                }
-              }}
+              onError={() => setErrorMsg("فایل صوتی قابل پخش نیست.")}
             />
           </div>
         ) : useYtIframe ? (
-          <iframe
-            key={`${ytStream!.embedUrl}-${reloadTick}`}
-            src={ytStream!.embedUrl}
-            title={item.title}
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-            allowFullScreen
-            referrerPolicy="strict-origin-when-cross-origin"
-            className={clsx("w-full h-full border-0", compact ? "min-h-[190px]" : "aspect-video")}
-          />
+          <div className="relative w-full h-full">
+            <iframe
+              key={`${ytStream!.embedUrl}-${reloadTick}`}
+              src={ytStream!.embedUrl}
+              title={item.title}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allowFullScreen
+              referrerPolicy="strict-origin-when-cross-origin"
+              className={clsx("w-full h-full border-0", compact ? "min-h-[190px]" : "aspect-video")}
+            />
+            {effectiveProxy && ytMode !== "direct" && (
+              <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-black/75 backdrop-blur-md border border-white/10 text-[11px] text-white/85">
+                <span className="truncate">
+                  استریم ریلی دریافت نشد (حالت Embed مستقیم) — اگر بدون VPN تصویر سیاه است، کد Worker نسخه ۳ را دیپلوی کنید.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setReloadTick((t) => t + 1)}
+                  className="px-2.5 py-1 rounded-lg bg-accent text-accent-fg font-bold shrink-0 inline-flex items-center gap-1"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>تلاش مجدد</span>
+                </button>
+              </div>
+            )}
+          </div>
         ) : null}
       </div>
 
-      {/* Transport Controls & Engine Switcher */}
-      <div className="p-3.5 bg-surface border-t border-line flex flex-col gap-2.5">
-        {/* Progress Scrubber for Native Audio/Video */}
+      {/* Sleek Minimal Control Bar */}
+      <div className="px-3.5 py-2.5 bg-surface border-t border-line flex flex-col gap-2">
         {isNativeElement && (
           <div className="flex items-center gap-2.5" dir="ltr">
             <span className="text-[11px] font-tnum text-ink-3 w-10 text-right">
@@ -326,25 +351,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
           </div>
         )}
 
-        {/* Controls Row */}
         <div className="flex items-center justify-between flex-wrap gap-2">
-          {/* Playback Buttons */}
+          {/* Transport Buttons */}
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              title="قبلی"
-              onClick={playPrevMedia}
-              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 inline-flex items-center justify-center transition"
-            >
-              <SkipForward className="w-4 h-4" />
-            </button>
-
             {isNativeElement && (
               <button
                 type="button"
                 title={mp.playing ? "توقف" : "پخش"}
                 onClick={toggleNativePlay}
-                className="w-9 h-9 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg inline-flex items-center justify-center transition"
+                className="w-8 h-8 rounded-full bg-accent hover:bg-accent-hover text-accent-fg inline-flex items-center justify-center transition"
               >
                 {mp.playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
               </button>
@@ -352,20 +367,29 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
 
             <button
               type="button"
+              title="قبلی"
+              onClick={playPrevMedia}
+              className="w-8 h-8 rounded-full hover:bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
+            >
+              <SkipForward className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
               title="بعدی"
               onClick={playNextMedia}
-              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 inline-flex items-center justify-center transition"
+              className="w-8 h-8 rounded-full hover:bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
             >
               <SkipBack className="w-4 h-4" />
             </button>
 
             <button
               type="button"
-              title="پخش تصادفی (Shuffle)"
+              title="تصادفی"
               onClick={toggleMediaShuffle}
               className={clsx(
-                "w-8 h-8 rounded-xl border inline-flex items-center justify-center transition",
-                mp.shuffle ? "bg-accent-soft border-accent-border text-accent" : "bg-app border-line text-ink-3 hover:text-ink-1"
+                "w-8 h-8 rounded-full inline-flex items-center justify-center transition",
+                mp.shuffle ? "bg-accent-soft text-accent" : "text-ink-3 hover:bg-surface-2 hover:text-ink-1"
               )}
             >
               <Shuffle className="w-3.5 h-3.5" />
@@ -376,43 +400,69 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
               title={mp.repeat === "one" ? "تکرار همین مورد" : mp.repeat === "all" ? "تکرار کل لیست" : "بدون تکرار"}
               onClick={cycleMediaRepeat}
               className={clsx(
-                "w-8 h-8 rounded-xl border inline-flex items-center justify-center transition",
-                mp.repeat !== "off" ? "bg-accent-soft border-accent-border text-accent" : "bg-app border-line text-ink-3 hover:text-ink-1"
+                "w-8 h-8 rounded-full inline-flex items-center justify-center transition",
+                mp.repeat !== "off" ? "bg-accent-soft text-accent" : "text-ink-3 hover:bg-surface-2 hover:text-ink-1"
               )}
             >
               {mp.repeat === "one" ? <Repeat1 className="w-3.5 h-3.5" /> : <Repeat className="w-3.5 h-3.5" />}
             </button>
 
+            {isNativeElement && (
+              <div className="hidden sm:flex items-center gap-1.5 mr-1">
+                <button
+                  type="button"
+                  title={muted ? "وصل صدا" : "بی‌صدا"}
+                  onClick={() => setMuted((m) => !m)}
+                  className="w-7 h-7 rounded-full hover:bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"
+                >
+                  {muted || mp.volume === 0 ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                </button>
+                {!compact && (
+                  <input
+                    type="range"
+                    aria-label="بلندی صدا"
+                    min={0}
+                    max={100}
+                    value={Math.round((muted ? 0 : mp.volume) * 100)}
+                    onChange={(e) => {
+                      setMuted(false);
+                      setMediaVolume(Number(e.target.value) / 100);
+                    }}
+                    className="sb-range w-16"
+                  />
+                )}
+              </div>
+            )}
+
             {onCaptureTimestamp && isNativeElement && (
               <button
                 type="button"
                 onClick={() => onCaptureTimestamp(mp.currentTime)}
-                className="h-8 px-2.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1 transition"
+                className="h-7 px-2.5 rounded-full bg-surface-2 hover:bg-elevated text-[11px] font-bold text-ink-1"
               >
-                + ثبت زمان ({formatDuration(mp.currentTime) || "0:00"})
+                + زمان ({formatDuration(mp.currentTime) || "0:00"})
               </button>
             )}
           </div>
 
-          {/* Right Utility Controls: Audio-Only, Speed, Quality, PiP, Engine Mode */}
+          {/* Right Clean Utility Controls */}
           <div className="flex items-center gap-1.5 flex-wrap">
-            {sourceBadge && (
-              <span className={clsx("px-2 py-0.5 rounded-full text-[10.5px] font-bold inline-flex items-center gap-1", sourceBadge.cls)}>
-                <Shield className="w-3 h-3" />
-                <span>{sourceBadge.text}</span>
+            {isRelayStream && (
+              <span className="h-7 px-2.5 rounded-full bg-ok-soft text-ok text-[11px] font-bold inline-flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>ریلی سریع</span>
               </span>
             )}
 
             {(isYouTube || isLocalOrDirectVideo) && (
               <button
                 type="button"
-                title={mp.audioOnly ? "نمایش ویدیو" : "حالت فقط صدا (مصرف اینترنت کمتر)"}
                 onClick={() => setMediaAudioOnly(!mp.audioOnly)}
                 className={clsx(
-                  "h-8 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition",
+                  "h-7 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition",
                   mp.audioOnly
-                    ? "bg-accent-soft border-accent-border text-accent"
-                    : "bg-app border-line text-ink-2 hover:text-ink-1"
+                    ? "bg-accent text-accent-fg"
+                    : "bg-surface-2 text-ink-2 hover:text-ink-1"
                 )}
               >
                 {mp.audioOnly ? <Video className="w-3.5 h-3.5" /> : <Headphones className="w-3.5 h-3.5" />}
@@ -421,42 +471,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
             )}
 
             {isNativeElement && (
-              <>
-                <select
-                  aria-label="سرعت پخش"
-                  value={mp.playbackRate}
-                  onChange={(e) => setMediaPlaybackRate(Number(e.target.value))}
-                  className="h-8 rounded-xl bg-app border border-line px-2 text-[11px] font-tnum text-ink-1"
-                >
-                  {SPEEDS.map((sp) => (
-                    <option key={sp} value={sp}>{sp}x</option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  title={muted ? "وصل صدا" : "بی‌صدا"}
-                  onClick={() => setMuted((m) => !m)}
-                  className="w-8 h-8 rounded-xl bg-app border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"
-                >
-                  {muted || mp.volume === 0 ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                </button>
-              </>
-            )}
-
-            {!compact && isNativeElement && (
-              <input
-                type="range"
-                aria-label="بلندی صدا"
-                min={0}
-                max={100}
-                value={Math.round((muted ? 0 : mp.volume) * 100)}
-                onChange={(e) => {
-                  setMuted(false);
-                  setMediaVolume(Number(e.target.value) / 100);
-                }}
-                className="sb-range w-20"
-              />
+              <select
+                aria-label="سرعت پخش"
+                value={mp.playbackRate}
+                onChange={(e) => setMediaPlaybackRate(Number(e.target.value))}
+                className="h-7 rounded-full bg-surface-2 border border-line px-2.5 text-[11px] font-tnum text-ink-1"
+              >
+                {SPEEDS.map((sp) => (
+                  <option key={sp} value={sp}>{sp}x</option>
+                ))}
+              </select>
             )}
 
             {useNativeYtVideo && ytStream && ytStream.qualities.length > 1 && (
@@ -464,7 +488,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
                 aria-label="کیفیت ویدیو"
                 value={selectedQualityUrl}
                 onChange={(e) => setSelectedQualityUrl(e.target.value)}
-                className="h-8 rounded-xl bg-app border border-line px-2 text-[11px] font-tnum text-ink-1"
+                className="h-7 rounded-full bg-surface-2 border border-line px-2.5 text-[11px] font-tnum text-ink-1"
               >
                 {ytStream.qualities.map((q) => (
                   <option key={q.url} value={q.url}>{q.label}</option>
@@ -477,23 +501,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
                 type="button"
                 title="تصویر در تصویر (PiP)"
                 onClick={handlePiP}
-                className="w-8 h-8 rounded-xl bg-app border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"
+                className="w-7 h-7 rounded-full bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"
               >
                 <PictureInPicture2 className="w-3.5 h-3.5" />
               </button>
             )}
 
             {isYouTube && (
-              <select
-                aria-label="موتور پخش یوتیوب"
-                value={ytMode}
-                onChange={(e) => updateSettings({ ytMode: e.target.value as YouTubeEngineMode })}
-                className="h-8 rounded-xl bg-app border border-line px-2 text-[11px] text-ink-2"
+              <button
+                type="button"
+                title="تغییر سریع بین ریلی و مستقیم"
+                onClick={() => updateSettings({ ytMode: ytMode === "direct" ? "auto" : "direct" })}
+                className="h-7 px-2.5 rounded-full bg-surface-2 hover:bg-elevated text-[11px] text-ink-2 hover:text-ink-1 transition"
               >
-                <option value="auto">موتور: خودکار {effectiveProxy ? "(ریلی فعال)" : ""}</option>
-                <option value="proxy">موتور: پروکسی بدون فیلتر</option>
-                <option value="direct">موتور: مستقیم یوتیوب</option>
-              </select>
+                {ytMode === "direct" ? "مستقیم" : "ریلی"}
+              </button>
             )}
 
             {isYouTube && item.videoId && (
@@ -502,7 +524,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preRe
                 target="_blank"
                 rel="noopener noreferrer"
                 title="باز کردن در یوتیوب"
-                className="w-8 h-8 rounded-xl bg-app border border-line text-ink-3 hover:text-ink-1 inline-flex items-center justify-center"
+                className="w-7 h-7 rounded-full bg-surface-2 text-ink-3 hover:text-ink-1 inline-flex items-center justify-center"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>

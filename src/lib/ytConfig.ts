@@ -1,7 +1,7 @@
 /**
  * آدرس Cloudflare Worker اختصاصی برای دسترسی کامل و بدون فیلتر به یوتیوب
  */
-const FALLBACK_YT_PROXY_URL = "https://second-brain-yt.arminabdijs.workers.dev/";
+const FALLBACK_YT_PROXY_URL = "https://second-brain-yt.arminabdijs.workers.dev";
 
 const envProxy = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_YT_PROXY_URL;
 
