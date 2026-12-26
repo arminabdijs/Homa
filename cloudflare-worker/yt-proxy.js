@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v4.4 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.5 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -1150,6 +1150,37 @@ function buildYouTubeSearchParams(filter, sort, duration, upload) {
   return btoa(bin);
 }
 
+
+function extractCaptionTracks(data, originBase) {
+  const tracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+  if (!Array.isArray(tracks) || !tracks.length) return [];
+  const seen = new Set();
+  const out = [];
+  for (const t of tracks) {
+    const baseUrl = String(t?.baseUrl || "").trim();
+    const code = String(t?.languageCode || "").trim();
+    if (!baseUrl || !code) continue;
+    const isAuto = t?.kind === "asr";
+    const key = `${code}:${isAuto ? "asr" : "man"}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const name = textOf(t?.name) || code.toUpperCase();
+    out.push({
+      code,
+      label: isAuto ? `${name} (خودکار)` : name,
+      isAuto,
+      url: `${originBase}/api/subtitles?url=${encodeURIComponent(baseUrl)}`,
+    });
+  }
+  // Prefer manual subtitles over auto-generated, Persian & English first
+  out.sort((a, b) => {
+    const score = (x) =>
+      (x.code.startsWith("fa") ? 40 : x.code.startsWith("en") ? 30 : 10) + (x.isAuto ? 0 : 15);
+    return score(b) - score(a);
+  });
+  return out.slice(0, 20);
+}
+
 function parsePlayerResponse(data, vid, engineName, originBase) {
   const wrapMedia = (u) => `${originBase}/api/media?url=${encodeURIComponent(u)}`;
   const wrapHls = (u) => `${originBase}/api/hls?url=${encodeURIComponent(u)}`;
@@ -1213,6 +1244,7 @@ function parsePlayerResponse(data, vid, engineName, originBase) {
       hasAudio: true,
     })),
     fallbackVideoUrls: muxed.slice(1).map((v) => wrapMedia(v.url)),
+    subtitles: extractCaptionTracks(data, originBase),
     _diag: { directCount: directFormats.length + directAdaptive.length, cipherCount, hasHls: Boolean(hlsUrl) },
   };
 }
@@ -1438,7 +1470,42 @@ async function buildStreamProbes(vid, originBase, env) {
     });
   }
 
-  // 3. Anonymous Backup (ANDROID_VR clean headers + TV_EMBEDDED with live STS)
+  // 3. Anonymous Backup (ANDROID_VR + TV_EMBEDDED with live STS)
+  probes.push({
+    name: "anon-android-vr",
+    run: async () => {
+      const data = await ytInnerTube(
+        "player",
+        {
+          videoId: vid,
+          context: {
+            client: {
+              clientName: "ANDROID_VR",
+              clientVersion: "1.61.48",
+              deviceMake: "Oculus",
+              deviceModel: "Quest 3",
+              osName: "Android",
+              osVersion: "12L",
+              androidSdkVersion: 32,
+              hl: "en",
+              gl: "US",
+            },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        {
+          "User-Agent": "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+          "X-YouTube-Client-Name": "28",
+          "X-YouTube-Client-Version": "1.61.48",
+        },
+        4200,
+        false
+      );
+      return parsePlayerResponse(data, vid, "anon-android-vr", originBase);
+    },
+  });
+
   probes.push({
     name: "anon-tv-embed",
     run: async () => {
@@ -1818,8 +1885,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "4.4",
-            engine: "youtube-pro-fastwatch-v4.4",
+            version: "4.5",
+            engine: "youtube-pro-native-captions-v4.5",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -2374,6 +2441,85 @@ export default {
         return cachedGet(request, ctx, bypass ? 0 : 300, async () => {
           const winner = await resolveBestStream(vid, originBase, env);
           return jsonResponse(winner, request, 200, 300);
+        });
+      }
+
+
+      // 7.5. Real YouTube Caption Tracks Discovery (/api/captions/:videoId)
+      const capMatch = path.match(/^\/api\/captions\/([a-zA-Z0-9_-]{11})$/);
+      if (capMatch) {
+        const vid = capMatch[1];
+        return cachedGet(request, ctx, 600, async () => {
+          try {
+            const rtCfg = await getYouTubeRuntimeConfig(env?.YT_COOKIE || "");
+            const data = await ytInnerTubeSmart(
+              "player",
+              {
+                videoId: vid,
+                playbackContext: {
+                  contentPlaybackContext: {
+                    html5Preference: "HTML5_PREF_WANTS",
+                    signatureTimestamp: rtCfg.sts,
+                  },
+                },
+                context: {
+                  client: {
+                    clientName: "WEB",
+                    clientVersion: rtCfg.webVersion,
+                    hl: "en",
+                    gl: "US",
+                  },
+                },
+                contentCheckOk: true,
+                racyCheckOk: true,
+              },
+              env,
+              4500
+            );
+            const subtitles = extractCaptionTracks(data, originBase);
+            return jsonResponse({ videoId: vid, subtitles }, request, 200, 600);
+          } catch {
+            return jsonResponse({ videoId: vid, subtitles: [] }, request, 200, 120);
+          }
+        });
+      }
+
+      // 7.6. Clean WebVTT Subtitle Proxy (/api/subtitles?url=...)
+      if (path === "/api/subtitles") {
+        const rawTarget = url.searchParams.get("url") || "";
+        if (!isAllowedHost(rawTarget)) {
+          return jsonResponse({ error: "Subtitle host not allowed" }, request, 403, 0);
+        }
+        return cachedGet(request, ctx, 86400, async () => {
+          const u = new URL(rawTarget);
+          u.searchParams.set("fmt", "vtt");
+          const upstream = await fetchWithTimeout(
+            u.toString(),
+            {
+              headers: {
+                "User-Agent": SAFARI_UA,
+                Referer: "https://www.youtube.com/",
+                "Accept-Language": "en-US,en;q=0.9",
+              },
+            },
+            5000
+          );
+          if (!upstream.ok) {
+            return new Response("WEBVTT\n\n", {
+              status: 200,
+              headers: { "Content-Type": "text/vtt; charset=utf-8", ...corsHeaders(request) },
+            });
+          }
+          const txt = await upstream.text();
+          const vtt = txt.trim().startsWith("WEBVTT") ? txt : `WEBVTT\n\n${txt}`;
+          return new Response(vtt, {
+            status: 200,
+            headers: {
+              "Content-Type": "text/vtt; charset=utf-8",
+              "Cache-Control": "public, max-age=86400",
+              ...corsHeaders(request),
+            },
+          });
         });
       }
 

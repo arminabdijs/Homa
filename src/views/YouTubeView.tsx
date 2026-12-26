@@ -960,7 +960,7 @@ export const YouTubeView: React.FC = () => {
   const [proxyDraft, setProxyDraft] = useState(() => data.settings.ytProxyUrl || "");
 
   const effectiveProxy = getEffectiveProxyUrl(data.settings.ytProxyUrl);
-  const ytMode: YouTubeEngineMode = data.settings.ytMode || "direct";
+  const ytMode: YouTubeEngineMode = data.settings.ytMode || "auto";
   const activeAccountName = universalUser?.displayName || googleProfile?.name || data.settings.displayName || "";
   const watchProgressMap = data.youtubeWatchProgress || {};
 
@@ -2500,7 +2500,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.4)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.5)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -2954,6 +2954,7 @@ export const YouTubeView: React.FC = () => {
           >
             <SmartMediaPlayer
               item={watchItem}
+              chapters={mergedChapters}
               seekRequest={seekRequest}
               theaterMode={theaterMode}
               onToggleTheater={() => setTheaterMode((v) => !v)}

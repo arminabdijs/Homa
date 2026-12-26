@@ -279,8 +279,14 @@ export function buildDirectEmbedUrl(
   autoplay = true,
   startSec = 0
 ): string {
+  // Chromeless embed (`controls=0`, `fs=0`, `disablekb=1`): hides YouTube's duplicate progress bar & controls
+  // so our unified custom Cinema Player owns 100% of the scrubber, subtitles, settings & fullscreen!
   const params = new URLSearchParams({
     enablejsapi: "1",
+    controls: "0",
+    fs: "0",
+    disablekb: "1",
+    cc_load_policy: "0",
     rel: "0",
     modestbranding: "1",
     iv_load_policy: "3",
@@ -722,6 +728,110 @@ export async function searchYouTube(query: string, userProxyUrl?: string) {
 /* =========================================================================
    4. FAST WATCH METADATA + RELATED VIDEOS (/api/watch/:vid ~220ms)
    ========================================================================= */
+
+export interface YouTubeSubtitleTrack {
+  label: string;
+  code: string;
+  url: string;
+  isAuto?: boolean;
+}
+
+export interface SubtitleCue {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export async function fetchYouTubeCaptions(
+  videoId: string,
+  userProxyUrl?: string
+): Promise<YouTubeSubtitleTrack[]> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  if (!proxy || !videoId) return [];
+  const ck = `captions:${videoId}:${proxy}`;
+  const cached = cacheGet<YouTubeSubtitleTrack[]>(ck);
+  if (cached) return cached;
+  try {
+    const d = await fetchJsonTimeout<{ subtitles?: YouTubeSubtitleTrack[] }>(
+      `${proxy}/api/captions/${encodeURIComponent(videoId)}`,
+      5500
+    );
+    const list = Array.isArray(d?.subtitles) ? d.subtitles : [];
+    cacheSet(ck, list, 10 * 60 * 1000);
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+function parseVttTimestamp(ts: string): number {
+  const clean = ts.trim().replace(",", ".");
+  const parts = clean.split(":").map(Number);
+  if (parts.some((n) => Number.isNaN(n))) return 0;
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return parts[0] || 0;
+}
+
+export function parseWebVttCues(vttRaw: string): SubtitleCue[] {
+  const text = String(vttRaw || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const blocks = text.split(/\n{2,}/);
+  const cues: SubtitleCue[] = [];
+  for (const block of blocks) {
+    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) continue;
+    const timeIdx = lines.findIndex((l) => l.includes("-->"));
+    if (timeIdx === -1) continue;
+    const [startRaw, endRaw] = lines[timeIdx].split("-->");
+    if (!startRaw || !endRaw) continue;
+    const start = parseVttTimestamp(startRaw.trim().split(/\s+/)[0]);
+    const end = parseVttTimestamp(endRaw.trim().split(/\s+/)[0]);
+    const body = lines
+      .slice(timeIdx + 1)
+      .join("\n")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&#39;/g, "'")
+      .replace(/&quot;/g, '"')
+      .trim();
+    if (!body || end <= start) continue;
+    // Deduplicate rolling auto-caption overlaps
+    const prev = cues[cues.length - 1];
+    if (prev && prev.text === body && Math.abs(prev.end - start) < 0.35) {
+      prev.end = Math.max(prev.end, end);
+    } else {
+      cues.push({ start, end, text: body });
+    }
+  }
+  return cues;
+}
+
+export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> {
+  if (!vttUrl) return [];
+  const ck = `vtt:${vttUrl}`;
+  const cached = cacheGet<SubtitleCue[]>(ck);
+  if (cached) return cached;
+  try {
+    const ctrl = new AbortController();
+    const tid = window.setTimeout(() => ctrl.abort(), 5500);
+    try {
+      const res = await fetch(vttUrl, { signal: ctrl.signal });
+      if (!res.ok) return [];
+      const raw = await res.text();
+      const cues = parseWebVttCues(raw);
+      if (cues.length) cacheSet(ck, cues, 15 * 60 * 1000);
+      return cues;
+    } finally {
+      window.clearTimeout(tid);
+    }
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchWatchDetails(
   videoId: string,
   userProxyUrl?: string,
