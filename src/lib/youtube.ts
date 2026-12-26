@@ -285,7 +285,7 @@ export function buildDirectEmbedUrl(
   const params = new URLSearchParams({
     enablejsapi: "1",
     controls: "1",
-    fs: "1",
+    fs: "0",
     rel: "0",
     iv_load_policy: "3",
     playsinline: "1",
@@ -894,18 +894,18 @@ export function reportYouTubeWatchProgress(
   videoId: string,
   currentTime: number,
   durationSec: number,
-  state: "playing" | "paused" | "ended",
+  state: "start" | "playing" | "seek" | "paused" | "ended",
   userProxyUrl?: string
 ): void {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return;
   const now = Date.now();
   const prev = lastReportedMap.get(videoId);
-  if (state === "playing" && prev && now - prev.ts < 11000 && Math.abs(prev.sec - currentTime) < 8) {
+  if (state === "playing" && prev && now - prev.ts < 7500 && Math.abs(prev.sec - currentTime) < 6) {
     return;
   }
   lastReportedMap.set(videoId, { sec: currentTime, ts: now });
-  if (lastReportedMap.size > 100) lastReportedMap.clear();
+  if (lastReportedMap.size > 120) lastReportedMap.clear();
 
   fetch(`${proxy}/api/yt-report-progress`, {
     method: "POST",

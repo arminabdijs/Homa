@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v4.5 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.6 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -198,16 +198,20 @@ function randomCpn() {
   return out;
 }
 
-async function reportWatchProgressToYouTube(videoId, currentTimeSec, durationSec, state, env) {
+async function fetchTrackingSession(videoId, env) {
   const auth = env?.YT_COOKIE ? await buildYouTubeAuthHeaders(env.YT_COOKIE, "https://www.youtube.com") : null;
-  if (!auth || !videoId) return { ok: false, reason: "no_cookie" };
+  if (!auth) return { ok: false, reason: "no_cookie" };
 
-  let track = trackingCache.get(videoId);
-  if (!track || track.exp < Date.now()) {
-    const rtCfg = await getYouTubeRuntimeConfig(env.YT_COOKIE);
-    const data = await ytInnerTube(
-      "player",
-      {
+  const rtCfg = await getYouTubeRuntimeConfig(env.YT_COOKIE);
+  const chromeUa =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
+
+  const attempts = [
+    {
+      name: "WEB",
+      cver: rtCfg.webVersion,
+      ua: chromeUa,
+      body: {
         videoId,
         playbackContext: {
           contentPlaybackContext: {
@@ -216,90 +220,217 @@ async function reportWatchProgressToYouTube(videoId, currentTimeSec, durationSec
           },
         },
         context: {
-          client: {
-            clientName: "WEB",
-            clientVersion: rtCfg.webVersion,
-            hl: "en",
-            gl: "US",
-          },
+          client: { clientName: "WEB", clientVersion: rtCfg.webVersion, hl: "en", gl: "US" },
         },
         contentCheckOk: true,
         racyCheckOk: true,
       },
-      {
+      headers: {
+        ...auth.headers,
+        "User-Agent": chromeUa,
+        "X-YouTube-Client-Name": "1",
+        "X-YouTube-Client-Version": rtCfg.webVersion,
+      },
+    },
+    {
+      name: "WEB_SAFARI",
+      cver: rtCfg.webVersion,
+      ua: SAFARI_UA,
+      body: {
+        videoId,
+        playbackContext: {
+          contentPlaybackContext: {
+            html5Preference: "HTML5_PREF_WANTS",
+            signatureTimestamp: rtCfg.sts,
+          },
+        },
+        context: {
+          client: { clientName: "WEB", clientVersion: rtCfg.webVersion, hl: "en", gl: "US" },
+        },
+        contentCheckOk: true,
+        racyCheckOk: true,
+      },
+      headers: {
         ...auth.headers,
         "User-Agent": SAFARI_UA,
         "X-YouTube-Client-Name": "1",
         "X-YouTube-Client-Version": rtCfg.webVersion,
       },
-      4500,
-      false
-    ).catch(() => null);
+    },
+    {
+      name: "TVHTML5",
+      cver: "7.20250215.10.00",
+      ua: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+      body: {
+        videoId,
+        playbackContext: {
+          contentPlaybackContext: {
+            html5Preference: "HTML5_PREF_WANTS",
+            signatureTimestamp: rtCfg.sts,
+          },
+        },
+        context: {
+          client: { clientName: "TVHTML5", clientVersion: "7.20250215.10.00", hl: "en", gl: "US" },
+        },
+        contentCheckOk: true,
+        racyCheckOk: true,
+      },
+      headers: {
+        ...auth.headers,
+        Referer: "https://www.youtube.com/tv",
+        "User-Agent": "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+        "X-YouTube-Client-Name": "7",
+        "X-YouTube-Client-Version": "7.20250215.10.00",
+      },
+    },
+  ];
 
-    const pbUrl = data?.playbackTracking?.videostatsPlaybackUrl?.baseUrl || "";
-    const wtUrl = data?.playbackTracking?.videostatsWatchtimeUrl?.baseUrl || "";
-    if (!wtUrl && !pbUrl) return { ok: false, reason: "no_tracking_url" };
+  let lastReason = "no_tracking_url";
+  for (const att of attempts) {
+    try {
+      const data = await ytInnerTube("player", att.body, att.headers, 4500, false);
+      const pbUrl = data?.playbackTracking?.videostatsPlaybackUrl?.baseUrl || "";
+      const wtUrl = data?.playbackTracking?.videostatsWatchtimeUrl?.baseUrl || "";
+      if (pbUrl || wtUrl) {
+        return {
+          ok: true,
+          clientUsed: att.name,
+          clientName: att.name === "TVHTML5" ? "TVHTML5" : "WEB",
+          cver: att.cver,
+          ua: att.ua,
+          pbUrl,
+          wtUrl,
+          len: Number(data?.videoDetails?.lengthSeconds) || 0,
+        };
+      }
+      if (data?.playabilityStatus?.status) {
+        lastReason = `${att.name}:${data.playabilityStatus.status}`;
+      }
+    } catch (e) {
+      lastReason = `${att.name}:${String(e?.message || e).slice(0, 80)}`;
+    }
+  }
+  return { ok: false, reason: lastReason };
+}
+
+async function reportWatchProgressToYouTube(videoId, currentTimeSec, durationSec, state, env) {
+  const auth = env?.YT_COOKIE ? await buildYouTubeAuthHeaders(env.YT_COOKIE, "https://www.youtube.com") : null;
+  if (!auth || !videoId) return { ok: false, reason: "no_cookie" };
+
+  let track = trackingCache.get(videoId);
+  if (!track || track.exp < Date.now()) {
+    const sess = await fetchTrackingSession(videoId, env);
+    if (!sess.ok) return { ok: false, reason: sess.reason || "no_tracking_url" };
 
     track = {
-      pbUrl,
-      wtUrl,
+      pbUrl: sess.pbUrl,
+      wtUrl: sess.wtUrl,
+      clientUsed: sess.clientUsed,
+      clientName: sess.clientName,
+      cver: sess.cver,
+      ua: sess.ua,
       cpn: randomCpn(),
-      len: Number(data?.videoDetails?.lengthSeconds) || durationSec || 0,
+      len: sess.len || durationSec || 0,
+      startedAtMs: Date.now(),
       sentPlayback: false,
       lastEt: 0,
-      exp: Date.now() + 20 * 60 * 1000,
+      exp: Date.now() + 25 * 60 * 1000,
     };
-    if (trackingCache.size > 120) trackingCache.delete(trackingCache.keys().next().value);
+    if (trackingCache.size > 150) trackingCache.delete(trackingCache.keys().next().value);
     trackingCache.set(videoId, track);
   }
 
-  const hdrs = {
-    Cookie: auth.headers.Cookie,
-    Origin: "https://www.youtube.com",
+  // Send FULL YouTube auth headers (Cookie + SAPISIDHASH Authorization + Origin/Referer + X-Goog-AuthUser)
+  const statsHeaders = {
+    ...auth.headers,
     Referer: `https://www.youtube.com/watch?v=${videoId}`,
-    "User-Agent": SAFARI_UA,
+    "User-Agent": track.ua,
+    "Accept-Language": "en-US,en;q=0.9",
   };
 
-  // Fire initial playback ping once per video so YouTube creates the watch history entry immediately
-  if (!track.sentPlayback && track.pbUrl) {
+  let playbackStatus = 0;
+  let watchtimeStatus = 0;
+
+  // 1. Send initial /api/stats/playback ping once per video (creates the Watch History entry immediately!)
+  if ((!track.sentPlayback || state === "start") && track.pbUrl) {
     track.sentPlayback = true;
     try {
       const pu = new URL(track.pbUrl);
+      pu.searchParams.set("ns", "yt");
+      pu.searchParams.set("el", "detailpage");
+      pu.searchParams.set("docid", videoId);
       pu.searchParams.set("ver", "2");
       pu.searchParams.set("cpn", track.cpn);
-      pu.searchParams.set("c", "WEB");
-      pu.searchParams.set("cver", DEFAULT_WEB_VERSION);
+      pu.searchParams.set("c", track.clientName);
+      pu.searchParams.set("cver", track.cver);
       pu.searchParams.set("hl", "en_US");
       pu.searchParams.set("cr", "US");
-      await fetchWithTimeout(pu.toString(), { method: "GET", headers: hdrs }, 3500);
+      pu.searchParams.set("cmt", Math.max(0, Number(currentTimeSec) || 0).toFixed(3));
+      pu.searchParams.set("rt", "0.500");
+      pu.searchParams.set("muted", "0");
+      pu.searchParams.set("volume", "100");
+      const pRes = await fetchWithTimeout(pu.toString(), { method: "GET", headers: statsHeaders }, 3500);
+      playbackStatus = pRes.status;
     } catch {}
   }
 
+  // 2. Send /api/stats/watchtime ping with strictly non-zero watched interval (et > st) so YouTube saves exact resume %!
   if (track.wtUrl) {
-    const et = Math.max(0, Number(currentTimeSec) || 0);
-    const st = track.lastEt > 0 && et > track.lastEt ? track.lastEt : Math.max(0, et - 5);
-    const len = Math.max(et, Number(durationSec) || track.len || 0);
+    const rawCur = Math.max(0, Number(currentTimeSec) || 0);
+    const len = Math.max(rawCur, Number(durationSec) || track.len || 0);
+    const et = state === "ended" && len > 0 ? len : Math.max(1, rawCur);
+    let st = 0;
+    if (track.lastEt > 0 && et > track.lastEt + 0.4) {
+      st = track.lastEt;
+    } else {
+      st = Math.max(0, et - Math.min(5, Math.max(1, et)));
+    }
+    if (et <= st) st = Math.max(0, et - 1);
     track.lastEt = et;
+
+    const rt = Math.max(1.2, (Date.now() - track.startedAtMs) / 1000);
+    const rtn = rt + 10;
+
     try {
       const wu = new URL(track.wtUrl);
+      wu.searchParams.set("ns", "yt");
+      wu.searchParams.set("el", "detailpage");
+      wu.searchParams.set("docid", videoId);
       wu.searchParams.set("ver", "2");
       wu.searchParams.set("cpn", track.cpn);
-      wu.searchParams.set("c", "WEB");
-      wu.searchParams.set("cver", DEFAULT_WEB_VERSION);
+      wu.searchParams.set("c", track.clientName);
+      wu.searchParams.set("cver", track.cver);
+      wu.searchParams.set("hl", "en_US");
+      wu.searchParams.set("cr", "US");
       wu.searchParams.set("cmt", et.toFixed(3));
       wu.searchParams.set("st", st.toFixed(3));
       wu.searchParams.set("et", et.toFixed(3));
       if (len > 0) wu.searchParams.set("len", len.toFixed(3));
-      wu.searchParams.set("state", state === "paused" ? "paused" : "playing");
-      wu.searchParams.set("final", state === "ended" ? "1" : "0");
-      wu.searchParams.set("rt", Math.max(1, Math.round(et)).toString());
-      const res = await fetchWithTimeout(wu.toString(), { method: "GET", headers: hdrs }, 3500);
-      return { ok: res.ok, status: res.status };
+      wu.searchParams.set("rt", rt.toFixed(3));
+      wu.searchParams.set("rtn", rtn.toFixed(3));
+      wu.searchParams.set("muted", "0");
+      wu.searchParams.set("volume", "100");
+      wu.searchParams.set("lact", "1200");
+      wu.searchParams.set("state", state === "paused" || state === "ended" ? "paused" : "playing");
+      if (state === "ended") wu.searchParams.set("final", "1");
+
+      const wRes = await fetchWithTimeout(wu.toString(), { method: "GET", headers: statsHeaders }, 3500);
+      watchtimeStatus = wRes.status;
+      return {
+        ok: wRes.status >= 200 && wRes.status < 300,
+        clientUsed: track.clientUsed,
+        playbackStatus,
+        watchtimeStatus,
+        st: Number(st.toFixed(1)),
+        et: Number(et.toFixed(1)),
+        len: Math.round(len),
+      };
     } catch (e) {
-      return { ok: false, reason: String(e?.message || e) };
+      return { ok: false, clientUsed: track.clientUsed, playbackStatus, reason: String(e?.message || e) };
     }
   }
-  return { ok: true };
+
+  return { ok: playbackStatus >= 200 && playbackStatus < 300, clientUsed: track.clientUsed, playbackStatus };
 }
 
 // Fetch live STS (signatureTimestamp), clientVersion, and visitorData directly from YouTube (cached 15 min)
@@ -1885,8 +2016,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "4.5",
-            engine: "youtube-pro-native-captions-v4.5",
+            version: "4.6",
+            engine: "youtube-pro-realtime-sync-v4.6",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -1947,6 +2078,28 @@ export default {
       // ===================================================================
       // 0.8. UNIVERSAL CROSS-BORDER AUTH & CLOUD SYNC ROUTES (/api/auth/*, /api/cloud/*)
       // ===================================================================
+
+      // 0.6. Real-Time YouTube History Sync Diagnostic (/api/debug-history/:videoId?t=30)
+      const dbgHistMatch = path.match(/^\/api\/debug-history\/([a-zA-Z0-9_-]{11})$/);
+      if (dbgHistMatch) {
+        const vid = dbgHistMatch[1];
+        const testSec = Math.max(5, Number(url.searchParams.get("t")) || 35);
+        const cleanCookie = sanitizeCookieString(env?.YT_COOKIE);
+        const hasSapisid = /(?:^|;\s*)(?:__Secure-3P|__Secure-1P)?SAPISID=/.test(cleanCookie);
+        const result = await reportWatchProgressToYouTube(vid, testSec, 0, "start", env);
+        return jsonResponse(
+          {
+            videoId: vid,
+            hasAuthCookie: Boolean(cleanCookie),
+            hasSapisid,
+            ...result,
+          },
+          request,
+          200,
+          0
+        );
+      }
+
       if (path === "/api/auth/register" && request.method === "POST") {
         if (!env?.SB_KV) {
           return jsonResponse({ error: "KV_NOT_BOUND", message: "فضای ابری Cloudflare KV (SB_KV) هنوز متصل نشده است." }, request, 503, 0);
