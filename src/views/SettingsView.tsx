@@ -362,7 +362,7 @@ export const SettingsView: React.FC = () => {
                 <span>{getDayParityLabel(todayKey())}</span>
                 <span>·</span>
                 <span className="font-tnum text-ink-2" dir="ltr">{clockSt.timezone}</span>
-                {clockSt.locationLabel && clockSt.locationLabel !== "GPS" && (
+                {clockSt.locationLabel && clockSt.locationLabel !== "GPS" && clockSt.locationLabel !== "GPS دقیق" && (
                   <>
                     <span>·</span>
                     <span className="text-ink-3 truncate max-w-[180px]" dir="ltr">{clockSt.locationLabel}</span>
@@ -438,7 +438,7 @@ export const SettingsView: React.FC = () => {
             <div className="h-10 w-full rounded-xl bg-app border border-line px-3.5 flex items-center justify-between gap-2 text-xs text-ink-2">
               <span className="truncate">{formatOffsetBadge(clockSt.offsetMs)}</span>
               <span className="font-tnum text-[11px] text-ink-3 shrink-0" dir="ltr">
-                {clockSt.timezone}
+                {clockSt.detectedIp ? `${clockSt.detectedIp} · ` : ""}{clockSt.timezone}
               </span>
             </div>
           </div>
@@ -446,7 +446,7 @@ export const SettingsView: React.FC = () => {
       </section>
 
       {/* 2. Profile & Automatic Planning Preferences */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
         <section className="rounded-3xl surface-card p-5 flex flex-col gap-4">
           <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
             <User className="w-4 h-4 text-accent" />
@@ -575,7 +575,7 @@ export const SettingsView: React.FC = () => {
       </div>
 
       {/* 3. Pomodoro & Templates */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
         <section className="rounded-3xl surface-card p-5 flex flex-col gap-4">
           <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
             <Timer className="w-4 h-4 text-warn" />
@@ -631,7 +631,7 @@ export const SettingsView: React.FC = () => {
                 id="alarmSoundField"
                 value={cfg.alarmSound}
                 onChange={(e) => updateSettings({ alarmSound: e.target.value as AlarmSoundType })}
-                className="sb-field flex-1"
+                className="sb-field flex-1 min-w-0 w-auto"
               >
                 <option value="synth-bell">زنگ کلاسیک ملایم</option>
                 <option value="synth-digital">هشدار دیجیتال شفاف</option>
@@ -741,7 +741,7 @@ export const SettingsView: React.FC = () => {
             value={passphraseInput}
             onChange={(e) => setPassphraseInput(e.target.value)}
             placeholder="رمزعبور رمزنگاری شخصی (اختیاری برای قفل داده‌های ابری و بکاپ)..."
-            className="sb-field flex-1"
+            className="sb-field flex-1 min-w-0 w-auto"
           />
           <button
             type="button"

@@ -219,7 +219,7 @@ export const TaskInspectorDrawer: React.FC = () => {
                 value={subInput}
                 onChange={(e) => setSubInput(e.target.value)}
                 placeholder="افزودن زیرکار جدید..."
-                className="sb-field-sm flex-1"
+                className="sb-field-sm flex-1 min-w-0 w-auto"
               />
               <button
                 type="submit"
@@ -259,7 +259,7 @@ export const TaskInspectorDrawer: React.FC = () => {
                 value={tagInput}
                 onChange={(e) => setTagInput(e.target.value)}
                 placeholder="نام برچسب (مثلاً: توسعه، فوری)..."
-                className="sb-field-sm flex-1"
+                className="sb-field-sm flex-1 min-w-0 w-auto"
               />
               <button
                 type="submit"

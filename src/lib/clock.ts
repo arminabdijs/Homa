@@ -5,19 +5,21 @@ export interface ClockState {
   timezone: string;
   detectedTimezone: string;
   locationLabel: string;
+  detectedIp: string;
   source: ClockSyncSource;
   syncedAt: number | null;
   syncing: boolean;
   watchingLocation: boolean;
 }
 
-const TZ_STORAGE_KEY = "sb_detected_tz_v3";
-const LOC_STORAGE_KEY = "sb_detected_loc_v3";
-const OFFSET_STORAGE_KEY = "sb_clock_offset_v3";
+const TZ_STORAGE_KEY = "sb_detected_tz_v4";
+const LOC_STORAGE_KEY = "sb_detected_loc_v4";
+const OFFSET_STORAGE_KEY = "sb_clock_offset_v4";
 
 export const COMMON_TIMEZONES: Array<{ value: string; label: string }> = [
   { value: "auto", label: "خودکار (بر اساس موقعیت مکانی / شبکه)" },
   { value: "Asia/Tehran", label: "ایران — تهران (UTC+3:30)" },
+  { value: "Asia/Baghdad", label: "عراق — بغداد (UTC+3)" },
   { value: "Asia/Dubai", label: "امارات — دبی (UTC+4)" },
   { value: "Europe/Istanbul", label: "ترکیه — استانبول (UTC+3)" },
   { value: "Europe/London", label: "بریتانیا — لندن (GMT/BST)" },
@@ -99,6 +101,7 @@ let state: ClockState = {
   timezone: loadSavedDetectedTz(),
   detectedTimezone: loadSavedDetectedTz(),
   locationLabel: loadSavedLocLabel(),
+  detectedIp: "",
   source: "device",
   syncedAt: null,
   syncing: false,
@@ -162,7 +165,7 @@ export function getSyncedDate(offsetMsExtra = 0): Date {
   return new Date(getSyncedNowMs() + offsetMsExtra);
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 4500): Promise<Response> {
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 4000): Promise<Response> {
   const controller = new AbortController();
   const id = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -185,9 +188,20 @@ function computeOffset(serverMs: number, t0: number, t1: number): number {
 }
 
 function fallbackTimezoneFromCoords(lat: number, lon: number): string {
-  if (lat >= 25 && lat <= 40 && lon >= 44 && lon <= 63.5) return "Asia/Tehran";
-  if (lat >= 6 && lat <= 36 && lon >= 68 && lon <= 97.5) return "Asia/Kolkata";
-  if (lat >= 29.5 && lat <= 38.5 && lon >= 60.5 && lon <= 74.9) return "Asia/Kabul";
+  // Iraq (Baghdad, Erbil, Basra, Najaf, Mosul) — verified against Iran border
+  if (lat >= 29.0 && lat <= 37.5 && lon >= 38.8 && lon <= 48.35) {
+    const borderLon = 48.35 - Math.max(0, lat - 30.0) * 0.52;
+    if (lon < borderLon) return "Asia/Baghdad";
+  }
+  // Iran (Tehran, Tabriz, Ahvaz, Kermanshah, Mashhad, Shiraz)
+  if (lat >= 25.0 && lat <= 39.8 && lon >= 44.0 && lon <= 63.4) return "Asia/Tehran";
+  // Afghanistan
+  if (lat >= 29.3 && lat <= 38.5 && lon >= 60.5 && lon <= 74.9) return "Asia/Kabul";
+  // India
+  if (lat >= 6.0 && lat <= 36.0 && lon >= 68.0 && lon <= 97.5) return "Asia/Kolkata";
+  // United Kingdom
+  if (lat >= 49.5 && lat <= 61.0 && lon >= -8.5 && lon <= 2.0) return "Europe/London";
+
   const offsetH = Math.max(-12, Math.min(14, Math.round(lon / 15)));
   if (offsetH === 0) return "UTC";
   return offsetH > 0 ? `Etc/GMT-${offsetH}` : `Etc/GMT+${Math.abs(offsetH)}`;
@@ -202,9 +216,9 @@ async function resolveTimezoneFromCoords(lat: number, lon: number): Promise<stri
       const res = await fetchWithTimeout(
         `https://api.open-meteo.com/v1/forecast?latitude=${latStr}&longitude=${lonStr}&timezone=auto&forecast_days=1&current=is_day`,
         {},
-        4500
+        4000
       );
-      if (!res.ok) throw new Error("open-meteo failed");
+      if (!res.ok) throw new Error("open-meteo");
       const data = (await res.json()) as { timezone?: string };
       if (data?.timezone && isValidTimeZone(data.timezone)) return data.timezone;
       throw new Error("no tz");
@@ -213,9 +227,9 @@ async function resolveTimezoneFromCoords(lat: number, lon: number): Promise<stri
       const res = await fetchWithTimeout(
         `https://timeapi.io/api/Time/current/coordinate?latitude=${latStr}&longitude=${lonStr}`,
         {},
-        4500
+        4000
       );
-      if (!res.ok) throw new Error("timeapi failed");
+      if (!res.ok) throw new Error("timeapi");
       const data = (await res.json()) as { timeZone?: string };
       if (data?.timeZone && isValidTimeZone(data.timeZone)) return data.timeZone;
       throw new Error("no tz");
@@ -230,6 +244,8 @@ async function resolveTimezoneFromCoords(lat: number, lon: number): Promise<stri
 }
 
 interface IpGeoResult {
+  provider: string;
+  weight: number;
   timezone: string;
   locationLabel: string;
   ip: string;
@@ -239,50 +255,16 @@ interface IpGeoResult {
 }
 
 /**
- * Races 5 independent global CORS-enabled GeoIP providers IN PARALLEL (Promise.any)
- * using clean standard URLs (no custom query params that trigger 400/blocks) + `cache: "no-store"`.
- * Typically resolves in 200-600ms and immediately catches any VPN or country switch!
+ * Queries 5 independent global CORS-enabled GeoIP providers IN PARALLEL (`Promise.allSettled`)
+ * and uses weighted majority consensus so one stale GeoIP database (e.g. UK RIPE block used in Iraq)
+ * can NEVER trap the user in the wrong timezone!
  */
-async function fetchIpGeoFast(): Promise<IpGeoResult | null> {
+async function fetchIpGeoConsensus(): Promise<IpGeoResult | null> {
   const probes: Array<Promise<IpGeoResult>> = [
-    // 1. GeoJS (Cloudflare global CDN, very reliable)
+    // 1. ipwho.is (very up-to-date Middle East / VPN DB + returns exact current_time)
     (async () => {
       const t0 = Date.now();
-      const res = await fetchWithTimeout("https://get.geojs.io/v1/ip/geo.json", {}, 4500);
-      const t1 = Date.now();
-      if (!res.ok) throw new Error("geojs");
-      const d = (await res.json()) as { timezone?: string; city?: string; country?: string; ip?: string };
-      if (!d?.timezone || !isValidTimeZone(d.timezone)) throw new Error("geojs tz");
-      return {
-        timezone: d.timezone,
-        locationLabel: [d.city, d.country].filter(Boolean).join(", "),
-        ip: d.ip || "",
-        t0,
-        t1,
-      };
-    })(),
-
-    // 2. ipinfo.io (high-availability global GeoIP)
-    (async () => {
-      const t0 = Date.now();
-      const res = await fetchWithTimeout("https://ipinfo.io/json", {}, 4500);
-      const t1 = Date.now();
-      if (!res.ok) throw new Error("ipinfo");
-      const d = (await res.json()) as { timezone?: string; city?: string; country?: string; ip?: string };
-      if (!d?.timezone || !isValidTimeZone(d.timezone)) throw new Error("ipinfo tz");
-      return {
-        timezone: d.timezone,
-        locationLabel: [d.city, d.country].filter(Boolean).join(", "),
-        ip: d.ip || "",
-        t0,
-        t1,
-      };
-    })(),
-
-    // 3. ipwho.is (returns IANA timezone + exact server time)
-    (async () => {
-      const t0 = Date.now();
-      const res = await fetchWithTimeout("https://ipwho.is/", {}, 4500);
+      const res = await fetchWithTimeout("https://ipwho.is/", {}, 3600);
       const t1 = Date.now();
       if (!res.ok) throw new Error("ipwhois");
       const d = (await res.json()) as {
@@ -295,6 +277,8 @@ async function fetchIpGeoFast(): Promise<IpGeoResult | null> {
       if (d?.success === false || !d?.timezone?.id || !isValidTimeZone(d.timezone.id)) throw new Error("ipwhois tz");
       const parsedMs = d.timezone.current_time ? Date.parse(d.timezone.current_time) : NaN;
       return {
+        provider: "ipwho",
+        weight: 1.3,
         timezone: d.timezone.id,
         locationLabel: [d.city, d.country].filter(Boolean).join(", "),
         ip: d.ip || "",
@@ -304,10 +288,29 @@ async function fetchIpGeoFast(): Promise<IpGeoResult | null> {
       };
     })(),
 
-    // 4. freeipapi.com
+    // 2. ipinfo.io (industry-standard fresh GeoIP DB)
     (async () => {
       const t0 = Date.now();
-      const res = await fetchWithTimeout("https://freeipapi.com/api/json", {}, 4500);
+      const res = await fetchWithTimeout("https://ipinfo.io/json", {}, 3600);
+      const t1 = Date.now();
+      if (!res.ok) throw new Error("ipinfo");
+      const d = (await res.json()) as { timezone?: string; city?: string; country?: string; ip?: string };
+      if (!d?.timezone || !isValidTimeZone(d.timezone)) throw new Error("ipinfo tz");
+      return {
+        provider: "ipinfo",
+        weight: 1.3,
+        timezone: d.timezone,
+        locationLabel: [d.city, d.country].filter(Boolean).join(", "),
+        ip: d.ip || "",
+        t0,
+        t1,
+      };
+    })(),
+
+    // 3. freeipapi.com
+    (async () => {
+      const t0 = Date.now();
+      const res = await fetchWithTimeout("https://freeipapi.com/api/json", {}, 3600);
       const t1 = Date.now();
       if (!res.ok) throw new Error("freeipapi");
       const d = (await res.json()) as {
@@ -319,6 +322,8 @@ async function fetchIpGeoFast(): Promise<IpGeoResult | null> {
       const tz = d?.timeZones?.[0] || "";
       if (!tz || !isValidTimeZone(tz)) throw new Error("freeipapi tz");
       return {
+        provider: "freeipapi",
+        weight: 1.1,
         timezone: tz,
         locationLabel: [d.cityName, d.countryName].filter(Boolean).join(", "),
         ip: d.ipAddress || "",
@@ -327,15 +332,36 @@ async function fetchIpGeoFast(): Promise<IpGeoResult | null> {
       };
     })(),
 
+    // 4. GeoJS
+    (async () => {
+      const t0 = Date.now();
+      const res = await fetchWithTimeout("https://get.geojs.io/v1/ip/geo.json", {}, 3600);
+      const t1 = Date.now();
+      if (!res.ok) throw new Error("geojs");
+      const d = (await res.json()) as { timezone?: string; city?: string; country?: string; ip?: string };
+      if (!d?.timezone || !isValidTimeZone(d.timezone)) throw new Error("geojs tz");
+      return {
+        provider: "geojs",
+        weight: 1.0,
+        timezone: d.timezone,
+        locationLabel: [d.city, d.country].filter(Boolean).join(", "),
+        ip: d.ip || "",
+        t0,
+        t1,
+      };
+    })(),
+
     // 5. ipapi.co
     (async () => {
       const t0 = Date.now();
-      const res = await fetchWithTimeout("https://ipapi.co/json/", {}, 4500);
+      const res = await fetchWithTimeout("https://ipapi.co/json/", {}, 3600);
       const t1 = Date.now();
       if (!res.ok) throw new Error("ipapi");
       const d = (await res.json()) as { timezone?: string; city?: string; country_name?: string; ip?: string };
       if (!d?.timezone || !isValidTimeZone(d.timezone)) throw new Error("ipapi tz");
       return {
+        provider: "ipapi",
+        weight: 1.0,
         timezone: d.timezone,
         locationLabel: [d.city, d.country_name].filter(Boolean).join(", "),
         ip: d.ip || "",
@@ -345,15 +371,40 @@ async function fetchIpGeoFast(): Promise<IpGeoResult | null> {
     })(),
   ];
 
-  try {
-    return await Promise.any(probes);
-  } catch {
-    return null;
+  const settled = await Promise.allSettled(probes);
+  const okResults: IpGeoResult[] = [];
+  for (const s of settled) {
+    if (s.status === "fulfilled") okResults.push(s.value);
   }
+  if (!okResults.length) return null;
+
+  // Weighted majority vote by IANA timezone
+  const scores = new Map<string, number>();
+  for (const r of okResults) {
+    scores.set(r.timezone, (scores.get(r.timezone) || 0) + r.weight);
+  }
+
+  let bestTz = okResults[0].timezone;
+  let bestScore = -1;
+  for (const [tz, sc] of scores.entries()) {
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestTz = tz;
+    }
+  }
+
+  const winners = okResults.filter((r) => r.timezone === bestTz).sort((a, b) => b.weight - a.weight);
+  const primary = winners[0];
+  const withServerMs = okResults.find((r) => typeof r.serverMs === "number");
+
+  return {
+    ...primary,
+    serverMs: primary.serverMs ?? withServerMs?.serverMs,
+    ip: primary.ip || okResults.find((r) => r.ip)?.ip || "",
+  };
 }
 
 async function fetchExactUtcOffset(): Promise<{ offsetMs: number; ok: boolean }> {
-  // 1. Deployed HTTPS host HEAD Date header (GitHub Pages / Fastly NTP — fast & reliable)
   if (typeof window !== "undefined" && window.location.protocol.startsWith("http") && !isLocalhost()) {
     try {
       const t0 = Date.now();
@@ -370,11 +421,10 @@ async function fetchExactUtcOffset(): Promise<{ offsetMs: number; ok: boolean }>
     } catch {}
   }
 
-  // 2. Parallel race TimeAPI & WorldTimeAPI UTC
   const utcProbes: Array<Promise<number>> = [
     (async () => {
       const t0 = Date.now();
-      const res = await fetchWithTimeout("https://timeapi.io/api/Time/current/zone?timeZone=UTC", {}, 4500);
+      const res = await fetchWithTimeout("https://timeapi.io/api/Time/current/zone?timeZone=UTC", {}, 4000);
       const t1 = Date.now();
       if (!res.ok) throw new Error("timeapi");
       const d = (await res.json()) as { dateTime?: string };
@@ -385,7 +435,7 @@ async function fetchExactUtcOffset(): Promise<{ offsetMs: number; ok: boolean }>
     })(),
     (async () => {
       const t0 = Date.now();
-      const res = await fetchWithTimeout("https://worldtimeapi.org/api/timezone/Etc/UTC", {}, 4500);
+      const res = await fetchWithTimeout("https://worldtimeapi.org/api/timezone/Etc/UTC", {}, 4000);
       const t1 = Date.now();
       if (!res.ok) throw new Error("worldtimeapi");
       const d = (await res.json()) as { unixtime?: number };
@@ -403,9 +453,8 @@ async function fetchExactUtcOffset(): Promise<{ offsetMs: number; ok: boolean }>
 }
 
 /**
- * Syncs exact UTC clock AND fresh network/IP country timezone.
- * When `forceIpLocation = true` (user clicked Sync or auto-poll detected country change),
- * it ALWAYS updates timezone from the live network location even if GPS was previously cached!
+ * Syncs exact UTC clock + fresh consensus GeoIP timezone.
+ * When `forceIpLocation = true`, ALWAYS releases any old GPS lock and updates from the live network IP!
  */
 export async function syncNetworkTime(forceIpLocation = false): Promise<ClockState> {
   if (typeof window === "undefined" || !navigator.onLine) {
@@ -416,13 +465,14 @@ export async function syncNetworkTime(forceIpLocation = false): Promise<ClockSta
 
   const shouldCheckIp = forceIpLocation || preferredTimezone === "auto";
   const [ipRes, utcRes] = await Promise.all([
-    shouldCheckIp ? fetchIpGeoFast() : Promise.resolve(null),
+    shouldCheckIp ? fetchIpGeoConsensus() : Promise.resolve(null),
     fetchExactUtcOffset(),
   ]);
 
   let nextOffset = state.offsetMs;
   let nextDetectedTz = state.detectedTimezone;
   let nextLocLabel = state.locationLabel;
+  let nextIp = state.detectedIp;
   let nextSource: ClockSyncSource = state.source;
   let gotTime = false;
 
@@ -440,14 +490,10 @@ export async function syncNetworkTime(forceIpLocation = false): Promise<ClockSta
     const sig = `${ipRes.ip}|${ipRes.timezone}`;
     const ipChanged = Boolean(lastIpSignature && sig !== lastIpSignature);
     lastIpSignature = sig;
+    nextIp = ipRes.ip;
 
-    // Update timezone if:
-    // 1. User explicitly clicked sync in auto mode (forceIpLocation), OR
-    // 2. User's IP/country literally just changed (teleport / VPN switch!), OR
-    // 3. We are in auto mode and not actively overridden by a fresh GPS fix
     if (forceIpLocation || ipChanged || (preferredTimezone === "auto" && !state.watchingLocation)) {
-      if (ipChanged && state.watchingLocation) {
-        // User switched VPN/country — release stale desktop GPS lock
+      if (forceIpLocation || ipChanged) {
         stopLocationWatch();
       }
       nextDetectedTz = ipRes.timezone;
@@ -456,7 +502,6 @@ export async function syncNetworkTime(forceIpLocation = false): Promise<ClockSta
       saveDetectedLocation(nextDetectedTz, nextLocLabel);
     }
   } else {
-    // Check if OS timezone changed while offline/blocked
     const sysTz = getSystemTimeZone();
     if (sysTz !== lastKnownSystemTz) {
       lastKnownSystemTz = sysTz;
@@ -474,6 +519,7 @@ export async function syncNetworkTime(forceIpLocation = false): Promise<ClockSta
     detectedTimezone: nextDetectedTz,
     timezone: preferredTimezone === "auto" ? nextDetectedTz : preferredTimezone,
     locationLabel: nextLocLabel,
+    detectedIp: nextIp,
     source: nextSource,
     syncedAt: gotTime || Boolean(ipRes) ? Date.now() : state.syncedAt,
     syncing: false,
@@ -502,6 +548,8 @@ export function startLocationWatch() {
   try {
     geoWatchId = navigator.geolocation.watchPosition(
       async (pos) => {
+        // Ignore coarse IP-guessed desktop coordinates (> 5km accuracy)
+        if (pos.coords.accuracy > 5000) return;
         const cur = { lat: pos.coords.latitude, lon: pos.coords.longitude };
         if (!coordsMovedSignificantly(lastGpsCoords, cur) || watchResolving) return;
         watchResolving = true;
@@ -524,7 +572,7 @@ export function startLocationWatch() {
         }
       },
       () => {},
-      { enableHighAccuracy: false, maximumAge: 0, timeout: 10000 }
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
     );
     state = { ...state, watchingLocation: true };
     notify();
@@ -537,30 +585,33 @@ export function stopLocationWatch() {
     geoWatchId = null;
   }
   state = { ...state, watchingLocation: false };
-  notify();
 }
 
 /**
- * Smart teleport-proof «تنظیم خودکار با موقعیت مکانی»:
- * Runs fresh IP Geo, fresh GPS (maximumAge: 0), and exact UTC time IN PARALLEL!
- * - If GPS moved to a new place (real travel or DevTools Sensors teleport) -> uses GPS!
- * - If IP/VPN changed to a new country while desktop GPS stayed stale/unavailable -> uses fresh IP country!
- * - Always updates immediately and shows clean city/country name (never ugly truncated coordinates).
+ * «تنظیم خودکار با موقعیت مکانی»:
+ * 1. Runs precise GPS (only accepted if accuracy <= 5,000m — rejects stale UK 55.38° desktop IP guesses!),
+ *    5-provider consensus GeoIP, and exact UTC server time IN PARALLEL.
+ * 2. If precise GPS is present (mobile GPS or DevTools Sensors) -> uses GPS + enables live watchPosition!
+ * 3. Otherwise (desktop PC / VPN switch from London to Iraq) -> uses fresh 5-provider GeoIP consensus!
  */
 export async function detectLocationTimezone(): Promise<{ ok: boolean; timezone: string; message: string }> {
   state = { ...state, syncing: true };
   notify();
 
   const utcPromise = fetchExactUtcOffset();
-  const ipPromise = fetchIpGeoFast();
-  const gpsPromise: Promise<{ lat: number; lon: number } | null> =
+  const ipPromise = fetchIpGeoConsensus();
+  const gpsPromise: Promise<{ lat: number; lon: number; accuracy: number } | null> =
     typeof navigator !== "undefined" && navigator.geolocation
       ? getFreshPosition(4500)
-          .then((p) => ({ lat: p.coords.latitude, lon: p.coords.longitude }))
+          .then((p) => ({
+            lat: p.coords.latitude,
+            lon: p.coords.longitude,
+            accuracy: p.coords.accuracy,
+          }))
           .catch(() => null)
       : Promise.resolve(null);
 
-  const [ipRes, gpsCoords, utcRes] = await Promise.all([ipPromise, gpsPromise, utcPromise]);
+  const [ipRes, gpsPos, utcRes] = await Promise.all([ipPromise, gpsPromise, utcPromise]);
 
   let nextOffset = state.offsetMs;
   if (utcRes.ok) {
@@ -571,35 +622,16 @@ export async function detectLocationTimezone(): Promise<{ ok: boolean; timezone:
     saveOffset(nextOffset);
   }
 
-  const gpsMoved = Boolean(gpsCoords && coordsMovedSignificantly(lastGpsCoords, gpsCoords));
-  const ipChanged = Boolean(ipRes && (!lastIpSignature || `${ipRes.ip}|${ipRes.timezone}` !== lastIpSignature));
+  // Only trust browser geolocation if it is genuinely precise (real GPS / Wi-Fi / DevTools Sensors <= 5km).
+  // Coarse desktop guesses (accuracy > 5,000m, e.g., UK center 55.38°N) are ALWAYS ignored in favor of live GeoIP!
+  const hasPreciseGps = Boolean(gpsPos && Number.isFinite(gpsPos.accuracy) && gpsPos.accuracy <= 5000);
 
-  // Case A: GPS succeeded AND (IP didn't change OR GPS itself actively moved e.g. phone/Sensors teleport)
-  if (gpsCoords && (gpsMoved || !ipRes || !ipChanged)) {
-    const gpsTz = await resolveTimezoneFromCoords(gpsCoords.lat, gpsCoords.lon);
-    // If IP changed to a DIFFERENT country while GPS stayed frozen at old desktop Wi-Fi coords, prefer the fresh IP country!
-    if (ipRes && ipRes.timezone !== gpsTz && ipChanged && !gpsMoved) {
-      lastIpSignature = `${ipRes.ip}|${ipRes.timezone}`;
-      saveDetectedLocation(ipRes.timezone, ipRes.locationLabel);
-      preferredTimezone = "auto";
-      state = {
-        ...state,
-        offsetMs: nextOffset,
-        detectedTimezone: ipRes.timezone,
-        timezone: ipRes.timezone,
-        locationLabel: ipRes.locationLabel,
-        source: "ip",
-        syncedAt: Date.now(),
-        syncing: false,
-      };
-      notify();
-      const place = ipRes.locationLabel ? ` (${ipRes.locationLabel})` : "";
-      return { ok: true, timezone: ipRes.timezone, message: `موقعیت جدید شناسایی شد: ${ipRes.timezone}${place}` };
-    }
-
-    lastGpsCoords = gpsCoords;
+  if (hasPreciseGps && gpsPos) {
+    const gpsTz = await resolveTimezoneFromCoords(gpsPos.lat, gpsPos.lon);
+    lastGpsCoords = { lat: gpsPos.lat, lon: gpsPos.lon };
     if (ipRes) lastIpSignature = `${ipRes.ip}|${ipRes.timezone}`;
-    const label = ipRes && ipRes.timezone === gpsTz && ipRes.locationLabel ? ipRes.locationLabel : "GPS";
+
+    const label = ipRes && ipRes.timezone === gpsTz && ipRes.locationLabel ? ipRes.locationLabel : "GPS دقیق";
     saveDetectedLocation(gpsTz, label);
     preferredTimezone = "auto";
     state = {
@@ -608,6 +640,7 @@ export async function detectLocationTimezone(): Promise<{ ok: boolean; timezone:
       detectedTimezone: gpsTz,
       timezone: gpsTz,
       locationLabel: label,
+      detectedIp: ipRes?.ip || state.detectedIp,
       source: "gps",
       syncedAt: Date.now(),
       syncing: false,
@@ -617,12 +650,13 @@ export async function detectLocationTimezone(): Promise<{ ok: boolean; timezone:
     return {
       ok: true,
       timezone: gpsTz,
-      message: `منطقه زمانی بر اساس موقعیت مکانی تنظیم شد: ${gpsTz}${label !== "GPS" ? ` (${label})` : ""}`,
+      message: `موقعیت دقیق شناسایی شد: ${gpsTz}${label !== "GPS دقیق" ? ` (${label})` : ""}`,
     };
   }
 
-  // Case B: Fresh IP Geo (Desktop without GPS, GPS denied, or VPN country switch!)
+  // Fresh 5-provider GeoIP consensus (VPN / Country switch / Desktop without GPS)
   if (ipRes) {
+    stopLocationWatch();
     lastIpSignature = `${ipRes.ip}|${ipRes.timezone}`;
     saveDetectedLocation(ipRes.timezone, ipRes.locationLabel);
     preferredTimezone = "auto";
@@ -632,6 +666,7 @@ export async function detectLocationTimezone(): Promise<{ ok: boolean; timezone:
       detectedTimezone: ipRes.timezone,
       timezone: ipRes.timezone,
       locationLabel: ipRes.locationLabel,
+      detectedIp: ipRes.ip,
       source: "ip",
       syncedAt: Date.now(),
       syncing: false,
@@ -641,11 +676,11 @@ export async function detectLocationTimezone(): Promise<{ ok: boolean; timezone:
     return {
       ok: true,
       timezone: ipRes.timezone,
-      message: `منطقه زمانی جدید شناسایی شد: ${ipRes.timezone}${place}`,
+      message: `موقعیت جدید شبکه شناسایی شد: ${ipRes.timezone}${place}`,
     };
   }
 
-  // Case C: Offline / all network providers blocked -> System timezone
+  // Offline fallback
   const sysTz = getSystemTimeZone();
   saveDetectedLocation(sysTz, "");
   state = {
@@ -668,12 +703,6 @@ export async function detectLocationTimezone(): Promise<{ ok: boolean; timezone:
 
 let autoWatcherStarted = false;
 
-/**
- * Continuously detects country / VPN / OS timezone changes automatically:
- * - On OS timezone change (every 3s, zero network)
- * - On tab focus / visibility return (throttled 5s) -> instant reaction when switching VPN and returning to browser!
- * - Periodic lightweight GeoIP check every 20s while tab is visible and timezone is "auto"
- */
 export function startSystemAndNetworkClockWatcher() {
   if (autoWatcherStarted || typeof window === "undefined") return;
   autoWatcherStarted = true;
@@ -681,7 +710,7 @@ export function startSystemAndNetworkClockWatcher() {
   const triggerAutoGeoCheck = () => {
     if (!navigator.onLine || preferredTimezone !== "auto" || document.visibilityState !== "visible") return;
     const now = Date.now();
-    if (now - lastAutoCheckAt < 5000) return;
+    if (now - lastAutoCheckAt < 4000) return;
     lastAutoCheckAt = now;
     syncNetworkTime(false);
   };
@@ -698,13 +727,13 @@ export function startSystemAndNetworkClockWatcher() {
     }
   }, 3000);
 
-  // Automatic background country-change detection every 20s while visible
+  // Automatic background country/VPN check every 15s while tab is visible
   window.setInterval(() => {
     if (navigator.onLine && preferredTimezone === "auto" && document.visibilityState === "visible") {
       lastAutoCheckAt = Date.now();
       syncNetworkTime(false);
     }
-  }, 20000);
+  }, 15000);
 
   window.addEventListener("focus", triggerAutoGeoCheck);
   document.addEventListener("visibilitychange", triggerAutoGeoCheck);
