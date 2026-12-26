@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v3.6 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v3.7 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -698,30 +698,96 @@ async function buildStreamProbes(vid, originBase, env) {
   return { probes, hasSapisid: Boolean(authWeb?.hasSapisid), rtCfg };
 }
 
+
+const SAFARI_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15";
+
+function unwrapProxiedUrl(u) {
+  if (!u || typeof u !== "string") return "";
+  try {
+    const parsed = new URL(u);
+    if (parsed.pathname === "/api/media" || parsed.pathname === "/api/hls") {
+      return parsed.searchParams.get("url") || "";
+    }
+    return u;
+  } catch {
+    return "";
+  }
+}
+
+async function probeStreamUrl(rawUrl, isHls = false) {
+  if (!rawUrl) return { ok: false, status: 0 };
+  try {
+    const u = new URL(rawUrl);
+    const isGoogle = u.hostname.endsWith("googlevideo.com") || u.hostname.endsWith("youtube.com");
+    const hdrs = {
+      "User-Agent": isGoogle ? SAFARI_UA : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    };
+    if (isGoogle) {
+      hdrs["Origin"] = "https://www.youtube.com";
+      hdrs["Referer"] = "https://www.youtube.com/";
+    }
+    if (!isHls) hdrs["Range"] = "bytes=0-1023";
+    const res = await fetchWithTimeout(rawUrl, { method: "GET", headers: hdrs, redirect: "follow" }, 3500);
+    // Cancel body immediately so we don't buffer bytes
+    try { res.body?.cancel(); } catch {}
+    return { ok: res.status === 200 || res.status === 206, status: res.status };
+  } catch {
+    return { ok: false, status: 0 };
+  }
+}
+
+async function verifyAndRefineStream(stream) {
+  const rawVideo = unwrapProxiedUrl(stream.videoUrl);
+  const rawAudio = unwrapProxiedUrl(stream.audioUrl);
+  const rawHls = unwrapProxiedUrl(stream.hlsUrl);
+
+  const [vProbe, hProbe] = await Promise.all([
+    rawVideo ? probeStreamUrl(rawVideo, false) : Promise.resolve({ ok: false, status: 0 }),
+    rawHls ? probeStreamUrl(rawHls, true) : Promise.resolve({ ok: false, status: 0 }),
+  ]);
+
+  let aProbe = { ok: false, status: 0 };
+  if (rawAudio) {
+    if (rawAudio === rawVideo) aProbe = vProbe;
+    else aProbe = await probeStreamUrl(rawAudio, false);
+  }
+
+  const refined = {
+    ...stream,
+    videoUrl: vProbe.ok ? stream.videoUrl : undefined,
+    audioUrl: aProbe.ok ? stream.audioUrl : undefined,
+    hlsUrl: hProbe.ok ? stream.hlsUrl : undefined,
+    qualities: vProbe.ok ? stream.qualities : [],
+    fallbackVideoUrls: vProbe.ok ? stream.fallbackVideoUrls : [],
+    _verify: { videoStatus: vProbe.status, audioStatus: aProbe.status, hlsStatus: hProbe.status },
+  };
+
+  if (!refined.videoUrl && !refined.audioUrl && !refined.hlsUrl) {
+    throw new Error(
+      `Extracted URLs blocked on playback (video=${vProbe.status}, audio=${aProbe.status}, hls=${hProbe.status})`
+    );
+  }
+  return refined;
+}
+
 async function resolveBestStream(vid, originBase, env) {
   const { probes } = await buildStreamProbes(vid, originBase, env);
 
-  // FAST-PATH: If dedicated external stream bridge (HF Space / Cobalt) is configured,
-  // try it FIRST and return IMMEDIATELY on success (zero wasted InnerTube calls or timeouts!)
-  const bridgeProbe = probes.find((p) => p.name === "cobalt-bridge");
-  if (bridgeProbe) {
-    try {
-      return await bridgeProbe.run();
-    } catch {}
-  }
+  // Race all probes in parallel and verify actual stream playability (HTTP 200/206)!
+  // Returns the FIRST genuinely playable stream (typically auth-web-safari HLS in ~300ms OR cobalt-bridge MP4!)
+  const verifiedRuns = probes.map(async (p) => {
+    const raw = await p.run();
+    return await verifyAndRefineStream(raw);
+  });
 
-  const remaining = probes.filter((p) => p.name !== "cobalt-bridge");
-  const settled = await Promise.allSettled(remaining.map((p) => p.run()));
-  const successes = settled.filter((s) => s.status === "fulfilled").map((s) => s.value);
-  if (!successes.length) {
-    const firstErr = settled.find((s) => s.status === "rejected")?.reason;
-    throw new Error(String(firstErr?.message || firstErr || "All stream probes failed"));
+  try {
+    return await Promise.any(verifiedRuns);
+  } catch (aggErr) {
+    const errs = Array.isArray(aggErr?.errors) ? aggErr.errors : [aggErr];
+    const msg = errs.map((e) => String(e?.message || e)).join(" | ");
+    throw new Error(msg || "All stream probes failed");
   }
-  return (
-    successes.find((s) => Boolean(s.videoUrl)) ||
-    successes.find((s) => Boolean(s.audioUrl)) ||
-    successes[0]
-  );
 }
 
 // =========================================================================
@@ -974,8 +1040,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "3.6",
-            engine: "bridge-fastpath-cloudauth-v3.6",
+            version: "3.7",
+            engine: "hls-verified-bridge-cloudauth-v3.7",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -998,15 +1064,17 @@ export default {
             const t0 = Date.now();
             try {
               const r = await p.run();
+              const verified = await verifyAndRefineStream(r);
               return {
                 name: p.name,
                 ok: true,
                 ms: Date.now() - t0,
-                hasVideo: Boolean(r.videoUrl),
-                hasAudio: Boolean(r.audioUrl),
-                hasHls: Boolean(r.hlsUrl),
-                qualities: (r.qualities || []).map((q) => q.label),
+                hasVideo: Boolean(verified.videoUrl),
+                hasAudio: Boolean(verified.audioUrl),
+                hasHls: Boolean(verified.hlsUrl),
+                qualities: (verified.qualities || []).map((q) => q.label),
                 diag: r._diag,
+                verify: verified._verify,
               };
             } catch (e) {
               return { name: p.name, ok: false, ms: Date.now() - t0, error: String(e?.message || e) };
@@ -1489,29 +1557,54 @@ export default {
         });
       }
 
-      // 11. HLS Manifest Rewriter (/api/hls?url=...)
+      // 11. Full HLS Master + Variant Manifest Rewriter (/api/hls?url=...)
+      // Rewrites BOTH segment/variant lines AND URI="..." tags (#EXT-X-MEDIA audio tracks, #EXT-X-MAP, etc.)
       if (path === "/api/hls") {
         const target = url.searchParams.get("url") || "";
         if (!isAllowedHost(target, cobaltHost)) return jsonResponse({ error: "HLS host not allowed" }, request, 403, 0);
-        const upstream = await fetchWithTimeout(target, { headers: { "User-Agent": "Mozilla/5.0" } }, 5000);
+        const targetHost = new URL(target).hostname;
+        const isGoogle = targetHost.endsWith("googlevideo.com") || targetHost.endsWith("youtube.com");
+        const hlsHeaders = {
+          "User-Agent": isGoogle ? SAFARI_UA : "Mozilla/5.0",
+          ...(isGoogle ? { Origin: "https://www.youtube.com", Referer: "https://www.youtube.com/" } : {}),
+        };
+        const upstream = await fetchWithTimeout(target, { headers: hlsHeaders, redirect: "follow" }, 6000);
         if (!upstream.ok) return new Response("Upstream error", { status: upstream.status, headers: corsHeaders(request) });
         const text = await upstream.text();
+
+        const rewriteRef = (rawRef, forcePlaylist = false) => {
+          let absUrl = rawRef;
+          try { absUrl = new URL(rawRef, target).toString(); } catch { return rawRef; }
+          if (!isAllowedHost(absUrl, cobaltHost)) return rawRef;
+          const isPlaylist =
+            forcePlaylist ||
+            absUrl.includes(".m3u8") ||
+            absUrl.includes("/playlist/") ||
+            absUrl.includes("manifest.googlevideo.com");
+          return `${originBase}/api/${isPlaylist ? "hls" : "media"}?url=${encodeURIComponent(absUrl)}`;
+        };
+
         const rewritten = text
-          .split("\n")
+          .split(/\r?\n/)
           .map((line) => {
             const trimmed = line.trim();
-            if (!trimmed || trimmed.startsWith("#")) return line;
-            if (/^https?:\/\//i.test(trimmed) && isAllowedHost(trimmed, cobaltHost)) {
-              const isPlaylist = trimmed.includes(".m3u8") || trimmed.includes("/playlist/");
-              return `${originBase}/api/${isPlaylist ? "hls" : "media"}?url=${encodeURIComponent(trimmed)}`;
+            if (!trimmed) return line;
+            if (trimmed.startsWith("#")) {
+              // Rewrite URI="..." attributes inside #EXT-X-MEDIA (audio tracks!), #EXT-X-MAP, #EXT-X-KEY
+              if (trimmed.includes('URI="')) {
+                const isMediaTag = trimmed.startsWith("#EXT-X-MEDIA") || trimmed.startsWith("#EXT-X-I-FRAME-STREAM-INF");
+                return line.replace(/URI="([^"]+)"/g, (_, ref) => `URI="${rewriteRef(ref, isMediaTag)}"`);
+              }
+              return line;
             }
-            return line;
+            return rewriteRef(trimmed, false);
           })
           .join("\n");
+
         return new Response(rewritten, {
           status: 200,
           headers: {
-            "Content-Type": "application/vnd.apple.mpegurl",
+            "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
             "Cache-Control": "no-store",
             ...corsHeaders(request),
           },
@@ -1525,7 +1618,13 @@ export default {
         const upstreamHeaders = new Headers();
         const range = request.headers.get("Range");
         if (range) upstreamHeaders.set("Range", range);
-        upstreamHeaders.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+        const targetHost = new URL(target).hostname;
+        const isGoogle = targetHost.endsWith("googlevideo.com") || targetHost.endsWith("youtube.com");
+        upstreamHeaders.set("User-Agent", isGoogle ? SAFARI_UA : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+        if (isGoogle) {
+          upstreamHeaders.set("Origin", "https://www.youtube.com");
+          upstreamHeaders.set("Referer", "https://www.youtube.com/");
+        }
 
         const upstream = await fetch(target, { headers: upstreamHeaders, redirect: "follow" });
         const respHeaders = new Headers(corsHeaders(request));

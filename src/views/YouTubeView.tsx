@@ -812,7 +812,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-ok" />
-                <span>موتور پخش و ریلی آزاد (Cloudflare Worker v3.5)</span>
+                <span>موتور پخش و ریلی آزاد (Cloudflare Worker v3.7)</span>
               </span>
               <span className="text-[11px] text-ok font-bold">
                 {effectiveProxy ? "ریلی فعال است" : "ریلی عمومی"}

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import Hls from "hls.js";
 import {
   ExternalLink,
   Headphones,
@@ -64,12 +65,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [localUrl, setLocalUrl] = useState<string | null>(null);
   const [ytStream, setYtStream] = useState<ResolvedYouTubeStream | null>(null);
   const [selectedQualityUrl, setSelectedQualityUrl] = useState<string>("");
+  const [preferHls, setPreferHls] = useState<boolean>(false);
+  const [hlsLevels, setHlsLevels] = useState<Array<{ index: number; label: string }>>([]);
+  const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1);
   const [fallbackIdx, setFallbackIdx] = useState<number>(0);
   const [muted, setMuted] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
@@ -83,6 +88,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     let cancelled = false;
     setErrorMsg("");
     setSelectedQualityUrl("");
+    setPreferHls(false);
+    setHlsLevels([]);
+    setSelectedHlsLevel(-1);
     setFallbackIdx(0);
 
     if (item.kind === "local-audio" || item.kind === "local-video") {
@@ -111,7 +119,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setLocalUrl(null);
       if (preResolvedStream && preResolvedStream.videoId === item.videoId && reloadTick === 0) {
         setYtStream(preResolvedStream);
-        if (preResolvedStream.videoUrl) setSelectedQualityUrl(preResolvedStream.videoUrl);
+        // Prefer HLS when available and no higher-res direct MP4 exists (YouTube Safari HLS gives up to 1080p!)
+        if (preResolvedStream.hlsUrl && !preResolvedStream.videoUrl) {
+          setPreferHls(true);
+        } else if (preResolvedStream.videoUrl) {
+          setSelectedQualityUrl(preResolvedStream.videoUrl);
+        }
         setLoading(false);
         return;
       }
@@ -120,7 +133,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         .then((resolved) => {
           if (cancelled) return;
           setYtStream(resolved);
-          if (resolved.videoUrl) setSelectedQualityUrl(resolved.videoUrl);
+          if (resolved.hlsUrl && (!resolved.videoUrl || resolved.engine === "auth-web-safari")) {
+            // auth-web-safari HLS offers adaptive HD (360p-1080p) + zero 403 issues!
+            setPreferHls(true);
+          } else if (resolved.videoUrl) {
+            setSelectedQualityUrl(resolved.videoUrl);
+          }
           onResolvedStream?.(resolved);
         })
         .catch(() => {
@@ -133,6 +151,131 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   }, [item.id, item.kind, item.videoId, item.playlistId, item.localBlobKey, item.url, ytMode, settings.ytProxyUrl, reloadTick, preResolvedStream]);
 
+  const isLocalOrDirectAudio = item.kind === "local-audio" || item.kind === "audio-url";
+  const isLocalOrDirectVideo = item.kind === "local-video" || item.kind === "video-url";
+  const isYouTube = item.kind === "youtube";
+
+  const ytHasHls = Boolean(isYouTube && ytStream?.hlsUrl);
+  const ytHasDirectVideo = Boolean(isYouTube && ytStream && (selectedQualityUrl || ytStream.videoUrl));
+  const ytHasDirectAudio = Boolean(isYouTube && ytStream && (ytStream.audioUrl || ytStream.videoUrl));
+
+  // If only HLS is available (even in audioOnly mode), render the HLS video element (hidden visually in audioOnly mode)
+  const useHlsPlayback = Boolean(
+    isYouTube &&
+      ytHasHls &&
+      (preferHls || !ytHasDirectVideo || (mp.audioOnly && !ytHasDirectAudio))
+  );
+  const useNativeYtAudio = Boolean(isYouTube && mp.audioOnly && ytHasDirectAudio && !useHlsPlayback);
+  const useNativeYtVideo = Boolean(isYouTube && ((!mp.audioOnly && (ytHasDirectVideo || ytHasHls)) || useHlsPlayback));
+  const useYtIframe =
+    isYouTube &&
+    !loading &&
+    !useNativeYtAudio &&
+    !useNativeYtVideo &&
+    Boolean(ytStream?.embedUrl) &&
+    (ytMode === "direct" || !effectiveProxy);
+  const showRelayUnavailable =
+    isYouTube && !loading && !useNativeYtAudio && !useNativeYtVideo && !useYtIframe && !errorMsg;
+
+  const isNativeElement = isLocalOrDirectAudio || isLocalOrDirectVideo || useNativeYtAudio || useNativeYtVideo;
+  const nativeSrc = isLocalOrDirectAudio || isLocalOrDirectVideo
+    ? localUrl || ""
+    : useNativeYtAudio
+    ? ytStream?.audioUrl || ytStream?.videoUrl || ""
+    : useHlsPlayback
+    ? ""
+    : selectedQualityUrl || ytStream?.videoUrl || "";
+
+  // Attach hls.js whenever HLS playback is active!
+  useEffect(() => {
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+    setHlsLevels([]);
+    setSelectedHlsLevel(-1);
+
+    const hlsUrl = ytStream?.hlsUrl;
+    const videoEl = videoRef.current;
+    if (!useHlsPlayback || !hlsUrl || !videoEl) return;
+
+    let cancelled = false;
+
+    if (Hls.isSupported()) {
+      const hls = new Hls({
+        enableWorker: false, // Zero CSP blob-worker friction across all browsers
+        lowLatencyMode: false,
+        backBufferLength: 60,
+        maxBufferLength: 30,
+      });
+      hlsRef.current = hls;
+
+      hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
+        if (cancelled) return;
+        const seen = new Set<string>();
+        const lvls: Array<{ index: number; label: string }> = [];
+        (data.levels || []).forEach((lv, idx) => {
+          const lbl = lv.height ? `${lv.height}p` : `سطح ${idx + 1}`;
+          if (!seen.has(lbl)) {
+            seen.add(lbl);
+            lvls.push({ index: idx, label: lbl });
+          }
+        });
+        lvls.sort((a, b) => parseInt(b.label, 10) - parseInt(a.label, 10));
+        setHlsLevels(lvls);
+        if (mp.playing) {
+          videoEl.play().catch(() => {});
+        }
+      });
+
+      hls.on(Hls.Events.ERROR, (_evt, data) => {
+        if (cancelled || !data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          // If HLS manifest/segment fails, fall back to direct MP4 if we have one!
+          if (ytStream?.videoUrl && preferHls) {
+            hls.destroy();
+            hlsRef.current = null;
+            setPreferHls(false);
+            setSelectedQualityUrl(ytStream.videoUrl);
+            return;
+          }
+          setErrorMsg("جریان HLS این ویدیو از سرور ریلی در دسترس نبود. روی «تلاش مجدد» بزنید.");
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+        } else {
+          hls.destroy();
+          hlsRef.current = null;
+          if (ytStream?.videoUrl) {
+            setPreferHls(false);
+            setSelectedQualityUrl(ytStream.videoUrl);
+          } else {
+            setErrorMsg("خطا در پخش جریان ویدیو. روی «تلاش مجدد» بزنید.");
+          }
+        }
+      });
+
+      hls.loadSource(hlsUrl);
+      hls.attachMedia(videoEl);
+    } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
+      // Native Safari HLS
+      videoEl.src = hlsUrl;
+      if (mp.playing) videoEl.play().catch(() => {});
+    } else if (ytStream?.videoUrl) {
+      setPreferHls(false);
+      setSelectedQualityUrl(ytStream.videoUrl);
+    } else {
+      setErrorMsg("مرورگر شما از پخش HLS پشتیبانی نمی‌کند.");
+    }
+
+    return () => {
+      cancelled = true;
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+    };
+  }, [useHlsPlayback, ytStream?.hlsUrl, ytStream?.videoUrl]);
+
   const activeMediaEl = (): HTMLMediaElement | null => videoRef.current || audioRef.current;
 
   useEffect(() => {
@@ -140,7 +283,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (!el) return;
     el.volume = muted ? 0 : mp.volume;
     el.playbackRate = mp.playbackRate;
-  }, [mp.volume, mp.playbackRate, muted, localUrl, ytStream, mp.audioOnly, selectedQualityUrl]);
+  }, [mp.volume, mp.playbackRate, muted, localUrl, ytStream, mp.audioOnly, selectedQualityUrl, useHlsPlayback]);
 
   const toggleNativePlay = () => {
     const el = activeMediaEl();
@@ -169,29 +312,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     } catch {}
   };
 
-  const isLocalOrDirectAudio = item.kind === "local-audio" || item.kind === "audio-url";
-  const isLocalOrDirectVideo = item.kind === "local-video" || item.kind === "video-url";
-  const isYouTube = item.kind === "youtube";
-
-  const ytHasNativeVideo = Boolean(isYouTube && ytStream && (selectedQualityUrl || ytStream.videoUrl));
-  const ytHasNativeAudio = Boolean(isYouTube && ytStream && (ytStream.audioUrl || ytStream.videoUrl));
-  const useNativeYtAudio = isYouTube && mp.audioOnly && ytHasNativeAudio;
-  const useNativeYtVideo = isYouTube && !mp.audioOnly && ytHasNativeVideo;
-  const useYtIframe = isYouTube && !loading && !useNativeYtAudio && !useNativeYtVideo && Boolean(ytStream?.embedUrl) && (ytMode === "direct" || !effectiveProxy);
-  const showRelayUnavailable = isYouTube && !loading && !useNativeYtAudio && !useNativeYtVideo && !useYtIframe && !errorMsg;
-
-  const isNativeElement = isLocalOrDirectAudio || isLocalOrDirectVideo || useNativeYtAudio || useNativeYtVideo;
-  const nativeSrc = isLocalOrDirectAudio || isLocalOrDirectVideo
-    ? localUrl || ""
-    : useNativeYtAudio
-    ? ytStream?.audioUrl || ytStream?.videoUrl || ""
-    : selectedQualityUrl || ytStream?.videoUrl || "";
-
   const isRelayStream = Boolean(isYouTube && ytStream && ytStream.source !== "direct-embed");
 
   return (
     <div className="rounded-2xl overflow-hidden border border-line bg-surface shadow-lg flex flex-col">
-      {/* Cinema Stage — NEVER a blank black void: shows crisp blurred poster immediately while loading */}
+      {/* Cinema Stage */}
       <div className={clsx("relative bg-[#0a0b0e] flex items-center justify-center overflow-hidden", compact ? "min-h-[156px]" : "aspect-video")}>
         {loading && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center">
@@ -219,7 +344,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setReloadTick((t) => t + 1)}
+                onClick={() => {
+                  setErrorMsg("");
+                  setReloadTick((t) => t + 1);
+                }}
                 className="h-8 px-3.5 rounded-xl bg-accent text-accent-fg font-bold inline-flex items-center gap-1.5"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
@@ -231,43 +359,87 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   onClick={() => updateSettings({ ytMode: "direct" })}
                   className="h-8 px-3.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold"
                 >
-                  پخش مستقیم
+                  پخش مستقیم (با VPN)
                 </button>
               )}
             </div>
           </div>
         ) : useNativeYtVideo || (isLocalOrDirectVideo && !mp.audioOnly) ? (
-          <video
-            ref={videoRef}
-            key={nativeSrc}
-            src={nativeSrc}
-            poster={posterThumb}
-            autoPlay={mp.playing}
-            playsInline
-            controls={!compact}
-            onPlay={() => setMediaPlaying(true)}
-            onPause={() => setMediaPlaying(false)}
-            onTimeUpdate={(e) => {
-              const el = e.currentTarget;
-              setMediaProgress(el.currentTime, el.duration || item.durationSec || 0);
-            }}
-            onEnded={() => (onEndedOverride ? onEndedOverride() : playNextMedia())}
-            onError={() => {
-              const fbList = ytStream?.fallbackVideoUrls || [];
-              if (isYouTube && fallbackIdx < fbList.length) {
-                const nextUrl = fbList[fallbackIdx];
-                setFallbackIdx((i) => i + 1);
-                setSelectedQualityUrl(nextUrl);
-                return;
-              }
-              if (isYouTube && ytStream?.audioUrl && !mp.audioOnly) {
-                setMediaAudioOnly(true);
-              } else {
+          <div className="relative w-full h-full flex items-center justify-center">
+            {/* Audio-only cover overlay when playing HLS in Audio-Only mode */}
+            {useHlsPlayback && mp.audioOnly && (
+              <div className="absolute inset-0 z-10 p-5 flex flex-col items-center justify-center gap-3 overflow-hidden text-center bg-[#0a0b0e]">
+                {posterThumb && (
+                  <img
+                    src={posterThumb}
+                    alt=""
+                    className="absolute inset-0 w-full h-full object-cover opacity-20 blur-xl scale-110 pointer-events-none"
+                  />
+                )}
+                <div className="relative z-10 flex flex-col items-center gap-3">
+                  {posterThumb ? (
+                    <img
+                      src={posterThumb}
+                      alt={item.title}
+                      className={clsx("rounded-2xl object-cover border border-white/15 shadow-2xl", compact ? "w-20 h-14" : "w-56 aspect-video")}
+                    />
+                  ) : (
+                    <div className={clsx("rounded-2xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center", compact ? "w-14 h-14" : "w-20 h-20")}>
+                      <Headphones className={compact ? "w-6 h-6" : "w-9 h-9"} />
+                    </div>
+                  )}
+                  <div className="min-w-0 max-w-md px-2">
+                    <div className="text-sm font-bold text-white truncate">{item.title}</div>
+                    {item.channel && <div className="text-xs text-white/65 mt-0.5 truncate">{item.channel}</div>}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <video
+              ref={videoRef}
+              key={useHlsPlayback ? `hls:${ytStream?.hlsUrl}` : nativeSrc}
+              src={useHlsPlayback ? undefined : nativeSrc}
+              poster={posterThumb}
+              autoPlay={mp.playing}
+              playsInline
+              controls={!compact && !(useHlsPlayback && mp.audioOnly)}
+              onPlay={() => setMediaPlaying(true)}
+              onPause={() => setMediaPlaying(false)}
+              onTimeUpdate={(e) => {
+                const el = e.currentTarget;
+                setMediaProgress(el.currentTime, el.duration || item.durationSec || 0);
+              }}
+              onEnded={() => (onEndedOverride ? onEndedOverride() : playNextMedia())}
+              onError={() => {
+                if (useHlsPlayback) return; // Handled cleanly by hls.js error listener
+                // 1. Try HLS stream if available!
+                if (isYouTube && ytStream?.hlsUrl && !preferHls) {
+                  setPreferHls(true);
+                  return;
+                }
+                // 2. Try remaining fallback MP4 URLs
+                const fbList = ytStream?.fallbackVideoUrls || [];
+                if (isYouTube && fallbackIdx < fbList.length) {
+                  const nextUrl = fbList[fallbackIdx];
+                  setFallbackIdx((i) => i + 1);
+                  setSelectedQualityUrl(nextUrl);
+                  return;
+                }
+                // 3. Only switch to Audio-Only if audioUrl is a DIFFERENT valid stream!
+                if (isYouTube && ytStream?.audioUrl && ytStream.audioUrl !== nativeSrc && !mp.audioOnly) {
+                  setMediaAudioOnly(true);
+                  return;
+                }
                 setErrorMsg("دریافت استریم این ویدیو از سرور ریلی با خطا مواجه شد. روی «تلاش مجدد» بزنید یا حالت «پخش مستقیم» را امتحان کنید.");
-              }
-            }}
-            className={clsx("w-full h-full object-contain bg-black", compact && "max-h-[210px]")}
-          />
+              }}
+              className={clsx(
+                "w-full h-full object-contain bg-black",
+                compact && "max-h-[210px]",
+                useHlsPlayback && mp.audioOnly && "opacity-0 pointer-events-none"
+              )}
+            />
+          </div>
         ) : useNativeYtAudio || isLocalOrDirectAudio || (isLocalOrDirectVideo && mp.audioOnly) ? (
           <div className="relative w-full h-full p-5 flex flex-col items-center justify-center gap-3 overflow-hidden text-center">
             {posterThumb && (
@@ -306,7 +478,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 setMediaProgress(el.currentTime, el.duration || item.durationSec || 0);
               }}
               onEnded={() => (onEndedOverride ? onEndedOverride() : playNextMedia())}
-              onError={() => setErrorMsg("فایل صوتی قابل پخش نیست.")}
+              onError={() => {
+                if (isYouTube && ytStream?.hlsUrl) {
+                  setPreferHls(true);
+                } else {
+                  setErrorMsg("فایل صوتی قابل پخش نیست.");
+                }
+              }}
             />
           </div>
         ) : useYtIframe ? (
@@ -320,21 +498,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               referrerPolicy="strict-origin-when-cross-origin"
               className={clsx("w-full h-full border-0", compact ? "min-h-[190px]" : "aspect-video")}
             />
-            {effectiveProxy && ytMode !== "direct" && (
-              <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-black/75 backdrop-blur-md border border-white/10 text-[11px] text-white/85">
-                <span className="truncate">
-                  استریم ریلی دریافت نشد (حالت Embed مستقیم) — اگر بدون VPN تصویر سیاه است، کد Worker نسخه ۳ را دیپلوی کنید.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setReloadTick((t) => t + 1)}
-                  className="px-2.5 py-1 rounded-lg bg-accent text-accent-fg font-bold shrink-0 inline-flex items-center gap-1"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>تلاش مجدد</span>
-                </button>
-              </div>
-            )}
           </div>
         ) : showRelayUnavailable ? (
           <div className="relative z-10 w-full h-full p-6 flex flex-col items-center justify-center text-center gap-3">
@@ -346,7 +509,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               جریان پخش مستقیم از ریلی برای این ویدیو هنوز آماده نشد.
             </div>
             <p className="text-[11px] text-white/70 max-w-md leading-5">
-              اگر کد Worker نسخه 3.1 را روی کلودفلر دیپلوی کرده‌اید، روی «تلاش مجدد» بزنید؛ در صورت داشتن VPN می‌توانید روی «پخش مستقیم» کلیک کنید.
+              روی «تلاش مجدد ریلی» بزنید؛ در صورت داشتن VPN می‌توانید روی «پخش مستقیم» کلیک کنید.
             </p>
             <div className="flex items-center justify-center flex-wrap gap-2 mt-1">
               <button
@@ -490,7 +653,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             {isRelayStream && (
               <span className="h-7 px-2.5 rounded-full bg-ok-soft text-ok text-[11px] font-bold inline-flex items-center gap-1">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>ریلی سریع</span>
+                <span>{useHlsPlayback ? "ریلی HD (HLS)" : "ریلی سریع"}</span>
               </span>
             )}
 
@@ -523,7 +686,27 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               </select>
             )}
 
-            {useNativeYtVideo && ytStream && ytStream.qualities.length > 1 && (
+            {/* Adaptive HLS Quality Selector (360p - 1080p) */}
+            {useHlsPlayback && !mp.audioOnly && hlsLevels.length > 1 && (
+              <select
+                aria-label="کیفیت ویدیو HLS"
+                value={selectedHlsLevel}
+                onChange={(e) => {
+                  const lvl = Number(e.target.value);
+                  setSelectedHlsLevel(lvl);
+                  if (hlsRef.current) hlsRef.current.currentLevel = lvl;
+                }}
+                className="h-7 rounded-full bg-surface-2 border border-line pr-3 pl-8 text-[11px] font-tnum text-ink-1"
+              >
+                <option value={-1}>خودکار</option>
+                {hlsLevels.map((lv) => (
+                  <option key={lv.index} value={lv.index}>{lv.label}</option>
+                ))}
+              </select>
+            )}
+
+            {/* Direct MP4 Quality Selector */}
+            {!useHlsPlayback && useNativeYtVideo && ytStream && ytStream.qualities.length > 1 && (
               <select
                 aria-label="کیفیت ویدیو"
                 value={selectedQualityUrl}
