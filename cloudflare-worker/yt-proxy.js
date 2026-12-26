@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v3.5 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v3.6 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -475,23 +475,28 @@ async function buildStreamProbes(vid, originBase, env) {
               youtubeVideoCodec: "h264",
             }),
           },
-          7000
+          14000
         );
-        if (!res.ok) throw new Error(`Cobalt HTTP ${res.status}`);
-        const d = await res.json();
-        if (!d?.url) throw new Error(d?.error?.code || "Cobalt no url");
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(d?.error?.message || d?.error?.code || `Bridge HTTP ${res.status}`);
+        if (!d?.url && !d?.audioUrl) throw new Error(d?.error?.code || "Bridge returned no stream url");
+        const qualities = Array.isArray(d.qualities) && d.qualities.length
+          ? d.qualities.filter((q) => q?.url).map((q) => ({ label: q.label || "720p", url: wrapMedia(q.url), hasAudio: true }))
+          : d.url
+          ? [{ label: "720p", url: wrapMedia(d.url), hasAudio: true }]
+          : [];
         return {
           source: "worker",
           engine: "cobalt-bridge",
           videoId: vid,
-          title: "",
-          channel: "",
-          durationSec: 0,
+          title: d.title || "",
+          channel: d.channel || "",
+          durationSec: Number(d.duration) || 0,
           thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
-          videoUrl: wrapMedia(d.url),
-          audioUrl: wrapMedia(d.url),
-          qualities: [{ label: "720p", url: wrapMedia(d.url), hasAudio: true }],
-          fallbackVideoUrls: [],
+          videoUrl: d.url ? wrapMedia(d.url) : undefined,
+          audioUrl: d.audioUrl ? wrapMedia(d.audioUrl) : d.url ? wrapMedia(d.url) : undefined,
+          qualities,
+          fallbackVideoUrls: qualities.slice(1).map((q) => q.url),
         };
       },
     });
@@ -695,18 +700,28 @@ async function buildStreamProbes(vid, originBase, env) {
 
 async function resolveBestStream(vid, originBase, env) {
   const { probes } = await buildStreamProbes(vid, originBase, env);
-  const settled = await Promise.allSettled(probes.map((p) => p.run()));
+
+  // FAST-PATH: If dedicated external stream bridge (HF Space / Cobalt) is configured,
+  // try it FIRST and return IMMEDIATELY on success (zero wasted InnerTube calls or timeouts!)
+  const bridgeProbe = probes.find((p) => p.name === "cobalt-bridge");
+  if (bridgeProbe) {
+    try {
+      return await bridgeProbe.run();
+    } catch {}
+  }
+
+  const remaining = probes.filter((p) => p.name !== "cobalt-bridge");
+  const settled = await Promise.allSettled(remaining.map((p) => p.run()));
   const successes = settled.filter((s) => s.status === "fulfilled").map((s) => s.value);
   if (!successes.length) {
     const firstErr = settled.find((s) => s.status === "rejected")?.reason;
     throw new Error(String(firstErr?.message || firstErr || "All stream probes failed"));
   }
-  // Prefer direct MP4 videoUrl first, then direct audioUrl, then HLS
-  const best =
+  return (
     successes.find((s) => Boolean(s.videoUrl)) ||
     successes.find((s) => Boolean(s.audioUrl)) ||
-    successes[0];
-  return best;
+    successes[0]
+  );
 }
 
 // =========================================================================
@@ -959,8 +974,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "3.5",
-            engine: "innertube-live-sts-cloudauth-v3.5",
+            version: "3.6",
+            engine: "bridge-fastpath-cloudauth-v3.6",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
