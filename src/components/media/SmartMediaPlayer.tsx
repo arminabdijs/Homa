@@ -665,13 +665,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   useEffect(() => {
     const pipWin = pipWindowRef.current;
     if (!pipWin || pipWin.closed || !item.videoId) return;
+    pipWin.document.title = item.title || "PiP";
     const pipIframe = pipWin.document.getElementById("sb-pip-iframe") as HTMLIFrameElement | null;
-    const pipTitle = pipWin.document.getElementById("sb-pip-title");
-    if (pipTitle) pipTitle.textContent = item.title || "YouTube Pro";
     if (pipIframe && useOfficialYtPlayer) {
       pipIframe.src = buildSameOriginPipUrl(item.videoId, item.playlistId, 0);
-      // Pause main tab iframe so audio never doubles
-      window.setTimeout(() => sendYtCommand("pauseVideo"), 600);
     }
   }, [item.videoId, item.title, useOfficialYtPlayer]);
 
@@ -793,7 +790,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // TRUE ALWAYS-ON-TOP OS-LEVEL PICTURE-IN-PICTURE (Floats over ALL Desktop Apps!)
   // =========================================================================
   const handleAlwaysOnTopPiP = async () => {
-    // If Document PiP window is already open, close it
+    // 1. Toggle off if Document PiP is already open
     if (pipWindowRef.current && !pipWindowRef.current.closed) {
       pipWindowRef.current.close();
       pipWindowRef.current = null;
@@ -801,81 +798,105 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
 
-    // 1. Native <video> PiP option if Document PiP isn't available and we have an HTML5 video
-    if (!window.documentPictureInPicture?.requestWindow && videoRef.current) {
+    // 2. Native OS Video PiP first whenever an HTML5 <video> element is active (100% native, zero reload, zero chrome!)
+    if (videoRef.current && document.pictureInPictureEnabled) {
       try {
         if (document.pictureInPictureElement) {
           await document.exitPictureInPicture();
           setPipActive(false);
-        } else if (document.pictureInPictureEnabled) {
+        } else {
           await videoRef.current.requestPictureInPicture();
           setPipActive(true);
+          videoRef.current.addEventListener(
+            "leavepictureinpicture",
+            () => setPipActive(false),
+            { once: true }
+          );
         }
         return;
       } catch {}
     }
 
-    // 2. Document Picture-in-Picture API (Chrome / Brave / Edge — true OS-level Always-On-Top floating window!)
-    if (window.documentPictureInPicture?.requestWindow) {
+    // 3. Lightweight Zero-Chrome Document PiP for Official YouTube Embed (384x216 edge-to-edge, hover-only controls)
+    //    Main page iframe immediately unmounts while pipActive === true -> ZERO double audio, ZERO double ads!
+    const startSec = Math.floor(getCurrentSec());
+    const startDur = getDurationSec();
+
+    if (window.documentPictureInPicture?.requestWindow && item.videoId) {
       try {
         const pipWin = await window.documentPictureInPicture.requestWindow({
-          width: 460,
-          height: 296,
+          width: 384,
+          height: 216,
         });
         pipWindowRef.current = pipWin;
+        resumeStartRef.current = startSec;
         setPipActive(true);
 
         const doc = pipWin.document;
-        doc.title = item.title || "YouTube Pro — PiP";
+        doc.title = item.title || "PiP";
         doc.documentElement.dir = "rtl";
         doc.body.style.cssText =
-          "margin:0;padding:0;background:#0a0b0e;color:#f3f4f6;font-family:system-ui,sans-serif;display:flex;flex-direction:column;height:100vh;overflow:hidden;";
+          "margin:0;padding:0;width:100vw;height:100vh;background:#000;overflow:hidden;position:relative;font-family:system-ui,sans-serif;";
 
-        // Sleek compact top control bar inside the always-on-top floating window
-        const bar = doc.createElement("div");
-        bar.style.cssText =
-          "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:#14161a;border-bottom:1px solid #282c34;font-size:11px;flex-shrink:0;";
+        // Hover-only ultra-minimal floating controls (invisible unless mouse hovers top area!)
+        const styleEl = doc.createElement("style");
+        styleEl.textContent = `
+          .sb-pip-hud {
+            position: fixed;
+            top: 8px;
+            right: 8px;
+            z-index: 20;
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            opacity: 0;
+            transition: opacity 0.18s ease;
+            pointer-events: none;
+          }
+          body:hover .sb-pip-hud {
+            opacity: 1;
+            pointer-events: auto;
+          }
+          .sb-pip-btn {
+            height: 26px;
+            padding: 0 9px;
+            border-radius: 999px;
+            border: 1px solid rgba(255,255,255,0.18);
+            background: rgba(12,14,18,0.78);
+            backdrop-filter: blur(8px);
+            color: #f3f4f6;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+          }
+          .sb-pip-btn:hover {
+            background: rgba(138,180,248,0.92);
+            color: #0b1b36;
+            border-color: transparent;
+          }
+        `;
+        doc.head.appendChild(styleEl);
 
-        const titleEl = doc.createElement("div");
-        titleEl.id = "sb-pip-title";
-        titleEl.textContent = item.title || "YouTube Pro";
-        titleEl.style.cssText =
-          "flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:700;";
-
-        const btnGroup = doc.createElement("div");
-        btnGroup.style.cssText = "display:flex;align-items:center;gap:4px;flex-shrink:0;";
-
+        const hud = doc.createElement("div");
+        hud.className = "sb-pip-hud";
         const mkBtn = (label: string, title: string, onClick: () => void) => {
           const b = doc.createElement("button");
+          b.className = "sb-pip-btn";
           b.textContent = label;
           b.title = title;
-          b.style.cssText =
-            "background:#22262e;color:#f3f4f6;border:1px solid #393f4b;border-radius:8px;padding:3px 8px;font-size:11px;font-weight:700;cursor:pointer;";
           b.onclick = onClick;
           return b;
         };
-
-        btnGroup.appendChild(mkBtn("⏮", "ویدیوی قبلی", () => (onPrevRef.current ? onPrevRef.current() : playPrevMedia())));
-        btnGroup.appendChild(mkBtn("⏭", "ویدیوی بعدی", () => (onNextRef.current ? onNextRef.current() : playNextMedia())));
-        btnGroup.appendChild(
-          mkBtn("بازگشت", "بازگشت به پنجره اصلی", () => {
-            window.focus();
-            pipWin.close();
-          })
-        );
-
-        bar.appendChild(titleEl);
-        bar.appendChild(btnGroup);
-        doc.body.appendChild(bar);
-
-        const stage = doc.createElement("div");
-        stage.style.cssText = "flex:1;position:relative;background:#000;overflow:hidden;";
-        doc.body.appendChild(stage);
-
-        const startSec = Math.floor(getCurrentSec());
+        hud.appendChild(mkBtn("بازگردانی", "بازگشت ویدیو به صفحه اصلی", () => { window.focus(); pipWin.close(); }));
+        hud.appendChild(mkBtn("⏮", "ویدیوی قبلی", () => (onPrevRef.current ? onPrevRef.current() : playPrevMedia())));
+        hud.appendChild(mkBtn("⏭", "ویدیوی بعدی", () => (onNextRef.current ? onNextRef.current() : playNextMedia())));
+        doc.body.appendChild(hud);
 
         let lastPipSec = startSec;
-        let lastPipDur = getDurationSec();
+        let lastPipDur = startDur;
 
         const onPipMsg = (ev: MessageEvent) => {
           const d = ev.data as { type?: string; videoId?: string; currentTime?: number; duration?: number } | null;
@@ -889,7 +910,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               lastPipSec = d.currentTime;
               curTimeRef.current = d.currentTime;
               setMediaProgress(d.currentTime, lastPipDur || item.durationSec || 0);
-              if (d.currentTime > 1.5 && Math.floor(d.currentTime) % 3 === 0) {
+              if (d.currentTime > 1.5 && Math.floor(d.currentTime) % 4 === 0) {
                 recordVideoWatchProgress(d.videoId, d.currentTime, lastPipDur || item.durationSec || 0);
                 reportYouTubeWatchProgress(d.videoId, d.currentTime, lastPipDur || item.durationSec || 0, "playing", settings.ytProxyUrl);
               }
@@ -904,53 +925,34 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         };
         pipWin.addEventListener("message", onPipMsg);
 
-        if (useOfficialYtPlayer && item.videoId) {
-          // Pause main tab so audio never doubles!
-          sendYtCommand("pauseVideo");
-          setMediaPlaying(false);
-
-          // Route through same-origin pip-player.html so browser sends REAL HTTPS Referer (ZERO Error 153!)
-          const iframe = doc.createElement("iframe");
-          iframe.id = "sb-pip-iframe";
-          iframe.src = buildSameOriginPipUrl(item.videoId, item.playlistId, startSec);
-          iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
-          iframe.allowFullscreen = true;
-          iframe.referrerPolicy = "strict-origin-when-cross-origin";
-          iframe.style.cssText = "width:100%;height:100%;border:0;display:block;";
-          stage.appendChild(iframe);
-        } else if (videoRef.current) {
-          const origVideo = videoRef.current;
-          const origParent = origVideo.parentElement;
-          stage.appendChild(origVideo);
-          origVideo.play().catch(() => {});
-
-          pipWin.addEventListener("pagehide", () => {
-            if (origParent && origVideo.parentElement !== origParent) {
-              origParent.appendChild(origVideo);
-            }
-          });
-        }
+        const iframe = doc.createElement("iframe");
+        iframe.id = "sb-pip-iframe";
+        iframe.src = buildSameOriginPipUrl(item.videoId, item.playlistId, startSec);
+        iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
+        iframe.allowFullscreen = true;
+        iframe.referrerPolicy = "strict-origin-when-cross-origin";
+        iframe.style.cssText = "width:100%;height:100%;border:0;display:block;";
+        doc.body.appendChild(iframe);
 
         pipWin.addEventListener("pagehide", () => {
           pipWin.removeEventListener("message", onPipMsg);
           pipWindowRef.current = null;
+          resumeStartRef.current = Math.floor(lastPipSec);
           setPipActive(false);
-          if (useOfficialYtPlayer && lastPipSec > 1) {
-            sendYtCommand("seekTo", [Math.floor(lastPipSec), true]);
-          }
         });
         return;
       } catch {
-        // Fall through to popup fallback
+        setPipActive(false);
       }
     }
 
-    // 3. Universal Fallback: compact popup window for browsers without Document PiP
+    // 4. Fallback compact popup for browsers without Document PiP
     if (item.videoId) {
+      setPipActive(false);
       sendYtCommand("pauseVideo");
-      const url = buildSameOriginPipUrl(item.videoId, item.playlistId, Math.floor(getCurrentSec()));
-      window.open(url, "sb_yt_floating_pip", "popup=yes,width=480,height=300,resizable=yes");
-      addToast("پنجره شناور پخش باز شد (در کروم/بریو حالت Always-On-Top مستقیم فعال است).");
+      const url = buildSameOriginPipUrl(item.videoId, item.playlistId, startSec);
+      window.open(url, "sb_yt_floating_pip", "popup=yes,width=384,height=216,resizable=yes");
+      addToast("پنجره شناور سبک باز شد.");
     }
   };
 
@@ -1031,7 +1033,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
-  const isRelayStream = Boolean(isYouTube && ytMode !== "direct" && ytStream && ytStream.source !== "direct-embed");
   const speedList = useOfficialYtPlayer ? YT_SPEEDS : PRO_SPEEDS;
 
   const fsTitleBidi = getBidiTextClasses(item.title);
@@ -1424,6 +1425,26 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               }}
             />
           </div>
+        ) : useOfficialYtPlayer && pipActive ? (
+          <div className="relative z-10 w-full h-full flex flex-col items-center justify-center gap-3.5 p-6 text-center bg-[#0a0b0e]">
+            {posterThumb && (
+              <img src={posterThumb} alt="" className="absolute inset-0 w-full h-full object-cover opacity-20 blur-md scale-105 pointer-events-none" />
+            )}
+            <div className="relative z-10 w-12 h-12 rounded-2xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center shadow-lg">
+              <PictureInPicture2 className="w-6 h-6" />
+            </div>
+            <div className="relative z-10 text-sm font-bold text-white">در حال پخش در پنجره شناور (PiP)</div>
+            <p className="relative z-10 text-xs text-white/65 max-w-xs">
+              پلیر اصلی برای جلوگیری از مصرف اضافه و پخش هم‌زمان متوقف شد.
+            </p>
+            <button
+              type="button"
+              onClick={handleAlwaysOnTopPiP}
+              className="relative z-10 h-9 px-5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold shadow-md transition"
+            >
+              بازگردانی ویدیو به صفحه
+            </button>
+          </div>
         ) : useOfficialYtPlayer && officialEmbedSrc ? (
           <div className="relative z-10 w-full h-full">
             <iframe
@@ -1436,6 +1457,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               referrerPolicy="strict-origin-when-cross-origin"
               onLoad={() => {
                 setYtIframeLoaded(true);
+                setStallWarning(false);
                 const win = ytIframeRef.current?.contentWindow;
                 if (win) {
                   try {
@@ -1480,124 +1502,80 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         ) : null}
       </div>
 
-      {/* Pro Studio Control Bar — Docks as Translucent Auto-Hiding Bar in Fullscreen! */}
+      {/* Sleek Single-Row Studio Control Dock — Material 3 Minimalist */}
       <div
         className={clsx(
-          "px-3 sm:px-3.5 py-2.5 flex flex-col gap-2 transition-opacity duration-200",
+          "flex flex-col transition-opacity duration-200",
           isFullscreen
             ? clsx(
-                "absolute bottom-0 inset-x-0 z-40 bg-black/80 backdrop-blur-md border-t border-white/15 text-white",
+                "absolute bottom-0 inset-x-0 z-40 bg-black/82 backdrop-blur-xl border-t border-white/12 text-white",
                 fsHudVisible ? "opacity-100" : "opacity-0 pointer-events-none"
               )
-            : "bg-surface border-t border-line"
+            : "bg-surface/95 border-t border-line"
         )}
       >
+        {/* Flush Precision Seek Bar */}
         {hasControllablePlayer && (
-          <div className="flex items-center gap-2.5" dir="ltr">
-            <span className="text-[11px] font-tnum text-ink-3 w-11 text-right shrink-0">
+          <div className="px-3.5 pt-2.5 pb-1 flex items-center gap-2.5" dir="ltr">
+            <span className="text-[11px] font-en tabular-nums text-ink-3 w-10 text-right shrink-0">
               {formatDuration(mp.currentTime) || "0:00"}
             </span>
             <input
               type="range"
+              aria-label="موقعیت پخش"
               min={0}
               max={Math.max(1, Math.floor(mp.duration || item.durationSec || 100))}
               value={Math.min(Math.floor(mp.currentTime), Math.floor(mp.duration || item.durationSec || 100))}
               onChange={(e) => handleSeek(Number(e.target.value))}
               className="sb-range flex-1"
             />
-            <span className="text-[11px] font-tnum text-ink-3 w-11 shrink-0">
+            <span className="text-[11px] font-en tabular-nums text-ink-3 w-10 shrink-0">
               {formatDuration(mp.duration || item.durationSec) || "--:--"}
             </span>
           </div>
         )}
 
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          {/* Transport + Pro Study Controls */}
-          <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap">
+        {/* Unified Single-Row Control Bar */}
+        <div className="px-3 sm:px-3.5 py-2 flex items-center justify-between gap-2 flex-wrap">
+          {/* Right Cluster (RTL Start): Primary Transport + Volume */}
+          <div className="flex items-center gap-1 sm:gap-1.5">
             {hasControllablePlayer && (
               <button
                 type="button"
                 title={mp.playing ? "توقف (Space)" : "پخش (Space)"}
                 onClick={togglePlay}
-                className="w-8 h-8 rounded-full bg-accent hover:bg-accent-hover text-accent-fg inline-flex items-center justify-center transition"
+                className="w-9 h-9 rounded-full bg-accent hover:bg-accent-hover text-accent-fg inline-flex items-center justify-center shadow-xs transition shrink-0"
               >
-                {mp.playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                {mp.playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-current" />}
               </button>
             )}
 
-            <button
-              type="button"
-              title="ویدیوی قبلی"
-              onClick={() => (onPrevOverride ? onPrevOverride() : playPrevMedia())}
-              className="w-8 h-8 rounded-full hover:bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
-            >
-              <SkipForward className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              title="ویدیوی بعدی"
-              onClick={() => (onNextOverride ? onNextOverride() : playNextMedia())}
-              className="w-8 h-8 rounded-full hover:bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
-            >
-              <SkipBack className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              title="تصادفی"
-              onClick={toggleMediaShuffle}
-              className={clsx(
-                "w-8 h-8 rounded-full inline-flex items-center justify-center transition",
-                mp.shuffle ? "bg-accent-soft text-accent" : "text-ink-3 hover:bg-surface-2 hover:text-ink-1"
-              )}
-            >
-              <Shuffle className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              title={mp.repeat === "one" ? "تکرار همین مورد" : mp.repeat === "all" ? "تکرار کل لیست" : "بدون تکرار"}
-              onClick={cycleMediaRepeat}
-              className={clsx(
-                "w-8 h-8 rounded-full inline-flex items-center justify-center transition",
-                mp.repeat !== "off" ? "bg-accent-soft text-accent" : "text-ink-3 hover:bg-surface-2 hover:text-ink-1"
-              )}
-            >
-              {mp.repeat === "one" ? <Repeat1 className="w-3.5 h-3.5" /> : <Repeat className="w-3.5 h-3.5" />}
-            </button>
-
-            {hasControllablePlayer && !compact && (
+            <div className="flex items-center gap-0.5 bg-surface-2/70 border border-line/80 rounded-full p-0.5">
               <button
                 type="button"
-                onClick={handleToggleLoopAB}
-                title="تکرار بازه دلخواه A تا B"
-                className={clsx(
-                  "h-7 px-2.5 rounded-full text-[11px] font-bold font-tnum border transition inline-flex items-center gap-1",
-                  loopA !== null && loopB !== null
-                    ? "bg-accent text-accent-fg border-accent"
-                    : loopA !== null
-                    ? "bg-accent-soft text-accent border-accent-border"
-                    : "bg-surface-2 text-ink-2 border-line hover:text-ink-1"
-                )}
+                title="ویدیوی قبلی (Shift+P)"
+                onClick={() => (onPrevOverride ? onPrevOverride() : playPrevMedia())}
+                className="w-7 h-7 rounded-full hover:bg-elevated text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
               >
-                <span>
-                  {loopA === null
-                    ? "A↔B"
-                    : loopB === null
-                    ? `A: ${formatDuration(loopA) || "0:00"} ← B؟`
-                    : `${formatDuration(loopA) || "0:00"} ↔ ${formatDuration(loopB)}`}
-                </span>
+                <SkipForward className="w-3.5 h-3.5" />
               </button>
-            )}
+              <button
+                type="button"
+                title="ویدیوی بعدی (Shift+N)"
+                onClick={() => (onNextOverride ? onNextOverride() : playNextMedia())}
+                className="w-7 h-7 rounded-full hover:bg-elevated text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
+              >
+                <SkipBack className="w-3.5 h-3.5" />
+              </button>
+            </div>
 
             {hasControllablePlayer && (
-              <div className="hidden sm:flex items-center gap-1.5 mr-1">
+              <div className="hidden sm:flex items-center gap-1.5 px-2 h-8 rounded-full bg-surface-2/60 border border-line/70">
                 <button
                   type="button"
                   title={muted ? "وصل صدا (M)" : "بی‌صدا (M)"}
                   onClick={() => setMuted((m) => !m)}
-                  className="w-7 h-7 rounded-full hover:bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"
+                  className="text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"
                 >
                   {muted || mp.volume === 0 ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
                 </button>
@@ -1618,48 +1596,83 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               </div>
             )}
 
+            <div className="hidden md:flex items-center gap-0.5">
+              <button
+                type="button"
+                title="تصادفی"
+                onClick={toggleMediaShuffle}
+                className={clsx(
+                  "w-8 h-8 rounded-full inline-flex items-center justify-center transition",
+                  mp.shuffle ? "bg-accent-soft text-accent" : "text-ink-3 hover:bg-surface-2 hover:text-ink-1"
+                )}
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title={mp.repeat === "one" ? "تکرار همین مورد" : mp.repeat === "all" ? "تکرار کل لیست" : "بدون تکرار"}
+                onClick={cycleMediaRepeat}
+                className={clsx(
+                  "w-8 h-8 rounded-full inline-flex items-center justify-center transition",
+                  mp.repeat !== "off" ? "bg-accent-soft text-accent" : "text-ink-3 hover:bg-surface-2 hover:text-ink-1"
+                )}
+              >
+                {mp.repeat === "one" ? <Repeat1 className="w-3.5 h-3.5" /> : <Repeat className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
+
+          {/* Left Cluster (RTL End): Study Tools + Speed + View Controls */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {hasControllablePlayer && !compact && (
+              <button
+                type="button"
+                onClick={handleToggleLoopAB}
+                title="تکرار بازه دلخواه A تا B"
+                className={clsx(
+                  "h-8 px-2.5 rounded-full text-[11px] font-bold font-en tabular-nums border transition inline-flex items-center",
+                  loopA !== null && loopB !== null
+                    ? "bg-accent text-accent-fg border-accent"
+                    : loopA !== null
+                    ? "bg-accent-soft text-accent border-accent-border"
+                    : "bg-surface-2/80 text-ink-2 border-line hover:text-ink-1"
+                )}
+              >
+                {loopA === null
+                  ? "A↔B"
+                  : loopB === null
+                  ? `A ${formatDuration(loopA) || "0:00"}`
+                  : `${formatDuration(loopA) || "0:00"}↔${formatDuration(loopB)}`}
+              </button>
+            )}
+
             {onCaptureTimestamp && hasControllablePlayer && (
               <button
                 type="button"
                 onClick={() => onCaptureTimestamp(getCurrentSec())}
-                className="h-7 px-2.5 rounded-full bg-accent-soft border border-accent-border text-accent hover:bg-accent hover:text-accent-fg text-[11px] font-bold inline-flex items-center gap-1 transition"
+                title="ثبت یادداشت در همین لحظه"
+                className="h-8 px-2.5 rounded-full bg-accent-soft border border-accent-border text-accent hover:bg-accent hover:text-accent-fg text-[11px] font-bold inline-flex items-center gap-1.5 transition"
               >
                 <BookmarkPlus className="w-3.5 h-3.5" />
-                <span>یادداشت ({formatDuration(mp.currentTime) || "0:00"})</span>
+                <span className="hidden sm:inline">یادداشت</span>
+                <span className="font-en tabular-nums text-[10.5px]" dir="ltr">
+                  {formatDuration(mp.currentTime) || "0:00"}
+                </span>
               </button>
-            )}
-          </div>
-
-          {/* Right Pro Controls: Always-On-Top PiP, Speed, Quality, Theater, Focus Cinema, Engine Switch */}
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {useOfficialYtPlayer && (
-              <span
-                title="پخش با پلیر رسمی یوتیوب — در لحظه در تاریخچه اکانت یوتیوب شما ثبت می‌شود"
-                className="h-7 px-2.5 rounded-full bg-red-500/15 text-red-400 text-[11px] font-bold inline-flex items-center gap-1"
-              >
-                <Youtube className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">ثبت آنی در یوتیوب</span>
-              </span>
-            )}
-
-            {isRelayStream && (
-              <span className="h-7 px-2.5 rounded-full bg-ok-soft text-ok text-[11px] font-bold inline-flex items-center gap-1">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>{useHlsPlayback ? "ریلی HD (بدون تبلیغ)" : "ریلی بدون تبلیغ"}</span>
-              </span>
             )}
 
             {(isLocalOrDirectVideo || (isYouTube && ytMode !== "direct")) && (
               <button
                 type="button"
                 onClick={() => setMediaAudioOnly(!mp.audioOnly)}
+                title={mp.audioOnly ? "حالت ویدیو" : "فقط صدا"}
                 className={clsx(
-                  "h-7 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition",
-                  mp.audioOnly ? "bg-accent text-accent-fg" : "bg-surface-2 text-ink-2 hover:text-ink-1"
+                  "h-8 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition",
+                  mp.audioOnly ? "bg-accent text-accent-fg" : "bg-surface-2/80 border border-line text-ink-2 hover:text-ink-1"
                 )}
               >
                 {mp.audioOnly ? <Video className="w-3.5 h-3.5" /> : <Headphones className="w-3.5 h-3.5" />}
-                <span>{mp.audioOnly ? "ویدیو" : "فقط صدا"}</span>
+                <span className="hidden sm:inline">{mp.audioOnly ? "ویدیو" : "فقط صدا"}</span>
               </button>
             )}
 
@@ -1668,7 +1681,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 aria-label="سرعت پخش"
                 value={useOfficialYtPlayer ? Math.min(2, mp.playbackRate) : mp.playbackRate}
                 onChange={(e) => setMediaPlaybackRate(Number(e.target.value))}
-                className="h-7 rounded-full bg-surface-2 border border-line pr-3 pl-8 text-[11px] font-tnum text-ink-1"
+                className="h-8 rounded-full bg-surface-2/80 border border-line pr-2.5 pl-7 text-[11px] font-en font-bold tabular-nums text-ink-1 hover:border-line-strong transition"
               >
                 {speedList.map((sp) => (
                   <option key={sp} value={sp}>{sp}x</option>
@@ -1685,9 +1698,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   setSelectedHlsLevel(lvl);
                   if (hlsRef.current) hlsRef.current.currentLevel = lvl;
                 }}
-                className="h-7 rounded-full bg-surface-2 border border-line pr-3 pl-8 text-[11px] font-tnum text-ink-1"
+                className="h-8 rounded-full bg-surface-2/80 border border-line pr-2.5 pl-7 text-[11px] font-en font-bold text-ink-1"
               >
-                <option value={-1}>خودکار</option>
+                <option value={-1}>Auto</option>
                 {hlsLevels.map((lv) => (
                   <option key={lv.index} value={lv.index}>{lv.label}</option>
                 ))}
@@ -1699,7 +1712,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 aria-label="کیفیت ویدیو"
                 value={selectedQualityUrl}
                 onChange={(e) => setSelectedQualityUrl(e.target.value)}
-                className="h-7 rounded-full bg-surface-2 border border-line pr-3 pl-8 text-[11px] font-tnum text-ink-1"
+                className="h-8 rounded-full bg-surface-2/80 border border-line pr-2.5 pl-7 text-[11px] font-en font-bold text-ink-1"
               >
                 {ytStream.qualities.map((q) => (
                   <option key={q.url} value={q.url}>{q.label}</option>
@@ -1707,92 +1720,76 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               </select>
             )}
 
-            {/* TRUE ALWAYS-ON-TOP OS-LEVEL PiP (Works in BOTH Official YouTube & Relay/Local!) */}
-            {!compact && (useOfficialYtPlayer || useNativeYtVideo || isLocalOrDirectVideo) && (
-              <button
-                type="button"
-                title="پنجره شناور روی همه برنامه‌ها (Picture-in-Picture · کلید I)"
-                onClick={handleAlwaysOnTopPiP}
-                className={clsx(
-                  "h-7 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition",
-                  pipActive
-                    ? "bg-accent text-accent-fg"
-                    : "bg-surface-2 hover:bg-elevated border border-line text-ink-1"
-                )}
-              >
-                <PictureInPicture2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{pipActive ? "بستن PiP" : "PiP شناور"}</span>
-              </button>
-            )}
+            {/* Sleek Unified View Action Pill (Focus · PiP · Theater · Fullscreen · External) */}
+            <div className="flex items-center gap-0.5 bg-surface-2/80 border border-line rounded-full p-0.5">
+              {onToggleFocusCinema && !compact && (
+                <button
+                  type="button"
+                  title={focusCinema ? "نمایش پیشنهادها و نظرات" : "حالت تمرکز (مخفی کردن حاشیه)"}
+                  onClick={onToggleFocusCinema}
+                  className={clsx(
+                    "w-7 h-7 rounded-full inline-flex items-center justify-center transition",
+                    focusCinema ? "bg-accent text-accent-fg" : "text-ink-2 hover:bg-elevated hover:text-ink-1"
+                  )}
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                </button>
+              )}
 
-            {!compact && (useOfficialYtPlayer || useNativeYtVideo || isLocalOrDirectVideo) && (
-              <button
-                type="button"
-                title={isFullscreen ? "خروج از تمام‌صفحه (F)" : "تمام‌صفحه حرفه‌ای با دکمه قبلی/بعدی (F)"}
-                onClick={toggleContainerFullscreen}
-                className={clsx(
-                  "h-7 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition",
-                  isFullscreen
-                    ? "bg-accent text-accent-fg"
-                    : "bg-surface-2 hover:bg-elevated border border-line text-ink-1"
-                )}
-              >
-                {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
-                <span className="hidden sm:inline">{isFullscreen ? "خروج" : "تمام‌صفحه"}</span>
-              </button>
-            )}
+              {!compact && (useOfficialYtPlayer || useNativeYtVideo || isLocalOrDirectVideo) && (
+                <button
+                  type="button"
+                  title={pipActive ? "بازگردانی از PiP (I)" : "پنجره شناور سبک PiP (کلید I)"}
+                  onClick={handleAlwaysOnTopPiP}
+                  className={clsx(
+                    "w-7 h-7 rounded-full inline-flex items-center justify-center transition",
+                    pipActive ? "bg-accent text-accent-fg" : "text-ink-2 hover:bg-elevated hover:text-ink-1"
+                  )}
+                >
+                  <PictureInPicture2 className="w-3.5 h-3.5" />
+                </button>
+              )}
 
-            {onToggleTheater && !compact && !isFullscreen && (
-              <button
-                type="button"
-                title={theaterMode ? "خروج از حالت تئاتر (T)" : "حالت تئاتر تمام‌عرض (T)"}
-                onClick={onToggleTheater}
-                className={clsx(
-                  "hidden md:inline-flex w-7 h-7 rounded-full items-center justify-center transition",
-                  theaterMode ? "bg-accent text-accent-fg" : "bg-surface-2 text-ink-2 hover:text-ink-1"
-                )}
-              >
-                {theaterMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              </button>
-            )}
+              {onToggleTheater && !compact && !isFullscreen && (
+                <button
+                  type="button"
+                  title={theaterMode ? "خروج از حالت تئاتر (T)" : "حالت تئاتر تمام‌عرض (T)"}
+                  onClick={onToggleTheater}
+                  className={clsx(
+                    "hidden md:inline-flex w-7 h-7 rounded-full items-center justify-center transition",
+                    theaterMode ? "bg-accent text-accent-fg" : "text-ink-2 hover:bg-elevated hover:text-ink-1"
+                  )}
+                >
+                  {theaterMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                </button>
+              )}
 
-            {onToggleFocusCinema && !compact && (
-              <button
-                type="button"
-                title={focusCinema ? "نمایش پیشنهادها و نظرات" : "حالت تمرکز (مخفی کردن پیشنهادها و حاشیه)"}
-                onClick={onToggleFocusCinema}
-                className={clsx(
-                  "h-7 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition",
-                  focusCinema ? "bg-accent text-accent-fg" : "bg-surface-2 text-ink-2 hover:text-ink-1"
-                )}
-              >
-                <EyeOff className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">تمرکز</span>
-              </button>
-            )}
+              {!compact && (useOfficialYtPlayer || useNativeYtVideo || isLocalOrDirectVideo) && (
+                <button
+                  type="button"
+                  title={isFullscreen ? "خروج از تمام‌صفحه (F)" : "تمام‌صفحه با دکمه قبلی/بعدی (F)"}
+                  onClick={toggleContainerFullscreen}
+                  className={clsx(
+                    "w-7 h-7 rounded-full inline-flex items-center justify-center transition",
+                    isFullscreen ? "bg-accent text-accent-fg" : "text-ink-2 hover:bg-elevated hover:text-ink-1"
+                  )}
+                >
+                  {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
+                </button>
+              )}
 
-            {isYouTube && (
-              <button
-                type="button"
-                title="تغییر بین پلیر رسمی یوتیوب (4K + تاریخچه) و ریلی بدون تبلیغ"
-                onClick={() => updateSettings({ ytMode: ytMode === "direct" ? "auto" : "direct" })}
-                className="h-7 px-2.5 rounded-full bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1 transition"
-              >
-                {ytMode === "direct" ? "ریلی (بدون تبلیغ)" : "پلیر رسمی YT"}
-              </button>
-            )}
-
-            {isYouTube && item.videoId && (
-              <a
-                href={`https://www.youtube.com/watch?v=${item.videoId}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="باز کردن در یوتیوب"
-                className="w-7 h-7 rounded-full bg-surface-2 text-ink-3 hover:text-ink-1 inline-flex items-center justify-center"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            )}
+              {isYouTube && item.videoId && (
+                <a
+                  href={`https://www.youtube.com/watch?v=${item.videoId}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="باز کردن در یوتیوب"
+                  className="w-7 h-7 rounded-full text-ink-3 hover:bg-elevated hover:text-ink-1 inline-flex items-center justify-center transition"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
           </div>
         </div>
       </div>

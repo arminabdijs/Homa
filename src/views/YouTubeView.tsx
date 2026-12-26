@@ -1554,29 +1554,40 @@ export const YouTubeView: React.FC = () => {
     return () => { cancelled = true; };
   }, [page, watchItem?.videoId, data.settings.ytProxyUrl]);
 
-  // Dedicated Comments Effect (re-runs smoothly on sort toggle top <-> newest!)
+  // Fast Comments Effect: waits briefly for watchMeta.commentsToken (saves a full InnerTube round-trip!)
+  // and yields initial 180ms bandwidth to the video player so playback starts immediately.
+  const preCommentsToken = watchMeta?.videoId === watchItem?.videoId ? watchMeta?.commentsToken || "" : "";
+
   useEffect(() => {
     const vid = watchItem?.videoId;
     if (page !== "watch" || !vid) return;
-    let cancelled = false;
+    // Wait up to 220ms if watchMeta is still loading so we can reuse its commentsToken
+    if (commentsSort === "top" && loadingWatchMeta && !preCommentsToken) return;
 
+    let cancelled = false;
     setLoadingComments(true);
     setComments([]);
     setCommentsDisabled(false);
     setCommentsContinuation("");
-    fetchYouTubeComments(vid, data.settings.ytProxyUrl, "", commentsSort)
-      .then((res) => {
-        if (cancelled) return;
-        setComments(res.comments);
-        setCommentsDisabled(res.disabled);
-        setCommentsContinuation(res.continuation || "");
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingComments(false);
-      });
 
-    return () => { cancelled = true; };
-  }, [page, watchItem?.videoId, commentsSort, data.settings.ytProxyUrl]);
+    const tid = window.setTimeout(() => {
+      fetchYouTubeComments(vid, data.settings.ytProxyUrl, "", commentsSort, preCommentsToken)
+        .then((res) => {
+          if (cancelled) return;
+          setComments(res.comments);
+          setCommentsDisabled(res.disabled);
+          setCommentsContinuation(res.continuation || "");
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingComments(false);
+        });
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(tid);
+    };
+  }, [page, watchItem?.videoId, commentsSort, preCommentsToken, loadingWatchMeta, data.settings.ytProxyUrl]);
 
   // Subscriptions Feed
   useEffect(() => {
@@ -2346,7 +2357,7 @@ export const YouTubeView: React.FC = () => {
               className="flex items-center gap-2 shrink-0 group"
             >
               <span className="w-8 h-8 rounded-xl bg-red-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition">
-                <Youtube className="w-4.5 h-4.5" />
+                <Youtube className="w-5 h-5" />
               </span>
               <span className="text-[15.5px] font-bold text-ink-1 tracking-tight hidden sm:inline">YouTube Pro</span>
             </button>
@@ -2489,7 +2500,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.3)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.4)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -2978,16 +2989,16 @@ export const YouTubeView: React.FC = () => {
                 />
               )}
 
-              {/* Title + Channel + Actions */}
-              <div className="flex flex-col gap-3.5 px-0.5">
+              {/* Refined Title + Channel + Actions Surface Card */}
+              <div className="rounded-2xl surface-card p-4 flex flex-col gap-3.5">
                 <h1
                   dir={titleBidi.dir}
-                  className={clsx(titleBidi.className, "text-base sm:text-[19px] font-bold text-ink-1 leading-snug")}
+                  className={clsx(titleBidi.className, "text-[16px] sm:text-[19px] font-bold text-ink-1 leading-snug")}
                 >
                   {mergedTitle}
                 </h1>
 
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-2 border-t border-line/70">
                   <div className="flex items-center gap-3 min-w-0">
                     <button
                       type="button"

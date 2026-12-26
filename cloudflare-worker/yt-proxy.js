@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v4.3 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.4 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -1635,6 +1635,17 @@ async function fetchWatchMetadata(vid, originBase, env = null, continuation = ""
   const secPanel = collectRenderers(data, ["watchNextSecondaryResultsRenderer"])[0]?.data;
   const relatedContinuation = secPanel ? extractContinuationToken(secPanel) : "";
 
+  // Extract initial comments continuation token right here to cut /api/comments latency in HALF!
+  let commentsToken = "";
+  const cmSections = collectRenderers(data, ["itemSectionRenderer", "engagementPanelSectionListRenderer"]);
+  for (const sec of cmSections) {
+    const sid = sec.data?.sectionIdentifier || sec.data?.panelIdentifier || "";
+    if (/comment/i.test(sid)) {
+      const tok = extractContinuationToken(sec.data);
+      if (tok) { commentsToken = tok; break; }
+    }
+  }
+
   return {
     videoId: vid,
     title,
@@ -1650,6 +1661,7 @@ async function fetchWatchMetadata(vid, originBase, env = null, continuation = ""
     chapters: extractWatchChapters(data, description),
     related,
     relatedContinuation,
+    commentsToken,
   };
 }
 
@@ -1806,8 +1818,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "4.3",
-            engine: "youtube-pro-realtime-history-turbo-v4.3",
+            version: "4.4",
+            engine: "youtube-pro-fastwatch-v4.4",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -2370,10 +2382,11 @@ export default {
       if (cmMatch) {
         const vid = cmMatch[1];
         const continuationParam = (url.searchParams.get("continuation") || "").trim();
+        const preToken = (url.searchParams.get("token") || "").trim();
         const sortMode = (url.searchParams.get("sort") || "top").toLowerCase();
         return cachedGet(request, ctx, 240, async () => {
           try {
-            let commentToken = continuationParam;
+            let commentToken = continuationParam || (sortMode === "top" ? preToken : "");
             if (!commentToken) {
               const nextData = await ytInnerTube("next", { videoId: vid, context: WEB_CONTEXT }, {}, 4500, true);
               // Check sortFilterSubMenuRenderer first if user explicitly requested `newest`

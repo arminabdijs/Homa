@@ -39,7 +39,7 @@ export const GlobalMediaBar: React.FC = () => {
     } else if (item.kind === "audio-url" || item.kind === "video-url") {
       setBgSrc(item.url || "");
     } else if (item.kind === "youtube" && item.videoId) {
-      resolveYouTubePlayable(item.videoId, item.playlistId, settings.ytMode || "auto", settings.ytProxyUrl).then(
+      resolveYouTubePlayable(item.videoId, item.playlistId, settings.ytMode || "direct", settings.ytProxyUrl).then(
         (res) => {
           if (!cancelled && (res.audioUrl || res.videoUrl)) {
             setBgSrc(res.audioUrl || res.videoUrl || "");
@@ -65,7 +65,7 @@ export const GlobalMediaBar: React.FC = () => {
   if (!visible || !item) return null;
 
   return (
-    <div className="fixed bottom-18 lg:bottom-4 right-4 left-4 lg:left-auto lg:right-[276px] lg:w-[420px] z-40 rounded-2xl elevated-card px-3.5 py-2.5 flex items-center justify-between gap-3 animate-pop">
+    <div className="fixed bottom-20 lg:bottom-4 right-4 left-4 lg:left-auto lg:right-[276px] lg:w-[420px] z-40 rounded-2xl elevated-card px-3.5 py-2.5 flex items-center justify-between gap-3 animate-pop">
       {bgSrc && (
         <audio
           ref={audioRef}

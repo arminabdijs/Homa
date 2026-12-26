@@ -100,6 +100,7 @@ export interface YouTubeWatchMetadata {
   chapters?: YouTubeChapter[];
   related: YouTubeVideoCard[];
   relatedContinuation?: string;
+  commentsToken?: string;
 }
 
 export interface ResolvedYouTubeStream {
@@ -426,6 +427,7 @@ export async function fetchTrendingVideos(
         return out;
       }
     } catch {}
+    return { items: [], continuation: "", via: "none" };
   }
 
   const probes: Array<Promise<YouTubeVideoCard[]>> = [
@@ -623,6 +625,7 @@ export async function searchYouTubeFull(
         return out;
       }
     } catch {}
+    return { items: [], channels: [], playlists: [], continuation: "", via: "none" };
   }
 
   const probes = PUBLIC_PIPED_INSTANCES.map(async (base) => {
@@ -742,6 +745,7 @@ export async function fetchWatchDetails(
           videoId,
           related: Array.isArray(d.related) ? d.related : [],
           relatedContinuation: d.relatedContinuation || "",
+          commentsToken: d.commentsToken || "",
         };
         cacheSet(ck, normalized, 5 * 60 * 1000);
         return normalized;
@@ -953,10 +957,12 @@ export async function fetchYouTubeComments(
   videoId: string,
   userProxyUrl?: string,
   continuation?: string,
-  sort: YouTubeCommentSort = "top"
+  sort: YouTubeCommentSort = "top",
+  preToken?: string
 ): Promise<{ comments: YouTubeComment[]; disabled: boolean; continuation?: string }> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const cont = (continuation || "").trim();
+  const tok = (preToken || "").trim();
   const ck = `comments:${videoId}:${sort}:${cont.slice(-16)}:${proxy}`;
   const cached = cacheGet<{ comments: YouTubeComment[]; disabled: boolean; continuation?: string }>(ck);
   if (cached) return cached;
@@ -965,9 +971,10 @@ export async function fetchYouTubeComments(
     try {
       const params = new URLSearchParams({ sort });
       if (cont) params.set("continuation", cont);
+      else if (tok && sort === "top") params.set("token", tok);
       const d = await fetchJsonTimeout<{ comments?: YouTubeComment[]; disabled?: boolean; continuation?: string }>(
         `${proxy}/api/comments/${encodeURIComponent(videoId)}?${params.toString()}`,
-        6500
+        6000
       );
       if (Array.isArray(d?.comments)) {
         const out = { comments: d.comments, disabled: Boolean(d.disabled), continuation: d.continuation || "" };
@@ -1021,6 +1028,7 @@ export async function fetchYouTubeChannel(
         return d;
       }
     } catch {}
+    return null;
   }
 
   try {
