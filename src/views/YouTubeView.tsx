@@ -1,11 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   ArrowRight,
   Bell,
   BellRing,
   BookmarkCheck,
   BookOpen,
   Check,
+  CheckCheck,
   CheckCircle2,
   Clock,
   Copy,
@@ -30,7 +32,6 @@ import {
   Radio,
   RefreshCw,
   Search,
-  ShieldCheck,
   Shuffle,
   SlidersHorizontal,
   Sparkles,
@@ -46,9 +47,10 @@ import {
   Zap,
 } from "lucide-react";
 import clsx from "clsx";
-import type { MediaItem, YouTubeEngineMode } from "../types/planner";
+import type { MediaItem, VideoTimestampNote, VideoWatchProgress, YouTubeEngineMode } from "../types/planner";
 import {
   fetchSearchSuggestions,
+  fetchSubscriptionUpdates,
   fetchTrendingVideos,
   fetchWatchDetails,
   fetchYouTubeChannel,
@@ -60,7 +62,7 @@ import {
   formatRelativeTimeFa,
   formatVideosCountFa,
   getEffectiveProxyUrl,
-  getThumbnailUrl,
+  getFastThumbnailUrl,
   parseGoogleTakeoutWatchHistory,
   parseYouTubeInput,
   prefetchWatchDetails,
@@ -74,6 +76,7 @@ import {
   type YouTubeChannelSort,
   type YouTubeChapter,
   type YouTubeComment,
+  type YouTubeCommentSort,
   type YouTubePlaylistCard,
   type YouTubeSearchDuration,
   type YouTubeSearchFilter,
@@ -87,9 +90,12 @@ import {
   buildUniversalForYouFeed,
   buildUniversalPersonalizedChips,
   CURATED_INTEREST_TOPICS,
+  fetchMoreForYouVideos,
+  fetchMoreRandomVideos,
   hasUserPersonalSignals,
   type PersonalizedTopicChip,
 } from "../lib/youtubeAccount";
+import { getBidiTextClasses } from "../lib/textDir";
 import { toFaDigits } from "../lib/jalali";
 import { usePlannerStore } from "../store/usePlannerStore";
 import { SmartMediaPlayer } from "../components/media/SmartMediaPlayer";
@@ -107,9 +113,694 @@ type YtPage =
 
 type ChannelSubTab = "videos" | "playlists" | "shorts" | "live" | "about";
 
+type ActiveFeedMode =
+  | { kind: "for-you" }
+  | { kind: "random" }
+  | { kind: "trending" }
+  | { kind: "query"; query: string }
+  | { kind: "channel"; channelId: string }
+  | { kind: "subs-latest" }
+  | { kind: "liked" };
+
+interface NavSnapshot {
+  id: number;
+  page: YtPage;
+  scrollTop: number;
+  watchItem?: MediaItem | null;
+  ytQueue?: { title: string; items: MediaItem[] } | null;
+  channelId?: string | null;
+  channelData?: YouTubeChannelPage | null;
+  channelTab?: ChannelSubTab;
+  channelSort?: YouTubeChannelSort;
+  channelQuery?: string;
+  channelSearchResults?: YouTubeVideoCard[] | null;
+  query?: string;
+  searchFilter?: YouTubeSearchFilter;
+  searchSort?: YouTubeSearchSort;
+  searchDuration?: YouTubeSearchDuration;
+  searchUpload?: YouTubeSearchUpload;
+  searchChannels?: YouTubeChannelCard[];
+  searchPlaylists?: YouTubePlaylistCard[];
+  searchContinuation?: string;
+  activeChipId?: string;
+  activeFeedMode?: ActiveFeedMode;
+  feedVideos?: YouTubeVideoCard[];
+  feedContinuation?: string;
+  feedPageIdx?: number;
+  feedHasMore?: boolean;
+}
+
+function getMainScrollTop(): number {
+  const mainEl = document.getElementById("sb-main-scroll");
+  return mainEl ? mainEl.scrollTop : window.scrollY || 0;
+}
+
+function setMainScrollTop(top: number, smooth = false) {
+  const target = Math.max(0, Math.floor(top));
+  const mainEl = document.getElementById("sb-main-scroll");
+  if (mainEl) {
+    mainEl.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
+  } else {
+    window.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
+  }
+}
+
+function scrollMainToTop() {
+  setMainScrollTop(0, true);
+}
+
+/* =========================================================================
+   RICH BILINGUAL TEXT RENDERER (Clickable Timestamps + URLs + Clean BiDi)
+   ========================================================================= */
+function renderRichText(raw: string, onJump: (sec: number) => void): React.ReactNode {
+  const clean = raw.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, " ").trim();
+  const parts = clean.split(/(https?:\/\/[^\s]+|\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b)/g);
+  return parts.map((part, i) => {
+    if (/^https?:\/\//i.test(part)) {
+      return (
+        <a
+          key={i}
+          href={part}
+          target="_blank"
+          rel="noopener noreferrer"
+          dir="ltr"
+          className="text-accent hover:underline break-all font-en"
+        >
+          {part}
+        </a>
+      );
+    }
+    if (/^(?:\d{1,2}:)?\d{1,2}:\d{2}$/.test(part)) {
+      const segs = part.split(":").map(Number);
+      const sec = segs.length === 3 ? segs[0] * 3600 + segs[1] * 60 + segs[2] : segs[0] * 60 + segs[1];
+      return (
+        <button
+          key={i}
+          type="button"
+          dir="ltr"
+          onClick={() => onJump(sec)}
+          className="text-accent font-en font-semibold hover:underline mx-0.5 tabular-nums"
+        >
+          {part}
+        </button>
+      );
+    }
+    return <React.Fragment key={i}>{part}</React.Fragment>;
+  });
+}
+
+/* =========================================================================
+   ISOLATED LEAF COMPONENTS (60fps Scroll & Zero Video-Tick Grid Re-Renders)
+   ========================================================================= */
+
+const InfiniteScrollSentinel: React.FC<{
+  hasMore: boolean;
+  loading: boolean;
+  label?: string;
+  onLoadMore: () => void;
+}> = ({ hasMore, loading, label = "بارگذاری ویدیوهای بیشتر", onLoadMore }) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const cbRef = useRef(onLoadMore);
+  cbRef.current = onLoadMore;
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !hasMore) return;
+    const scrollRoot = document.getElementById("sb-main-scroll");
+
+    // 1. Primary: IntersectionObserver scoped directly to #sb-main-scroll (triggers 900px BEFORE reaching bottom!)
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== "undefined") {
+      io = new IntersectionObserver(
+        (entries) => {
+          if (entries[0]?.isIntersecting && !loadingRef.current) {
+            cbRef.current();
+          }
+        },
+        { root: scrollRoot || null, rootMargin: "900px 0px" }
+      );
+      io.observe(el);
+    }
+
+    // 2. Safety-net scroll listener on #sb-main-scroll (guarantees load even on rapid scrollbar drags!)
+    let throttleId: number | null = null;
+    const onScroll = () => {
+      if (throttleId !== null || loadingRef.current) return;
+      throttleId = window.setTimeout(() => {
+        throttleId = null;
+        if (!scrollRoot || loadingRef.current) return;
+        const distToBottom = scrollRoot.scrollHeight - scrollRoot.scrollTop - scrollRoot.clientHeight;
+        if (distToBottom < 950) {
+          cbRef.current();
+        }
+      }, 150);
+    };
+    scrollRoot?.addEventListener("scroll", onScroll, { passive: true });
+    // Immediate check for tall screens / post-filter grids where sentinel is already in view
+    const initCheck = window.setTimeout(() => {
+      if (!scrollRoot || loadingRef.current) return;
+      const dist = scrollRoot.scrollHeight - scrollRoot.scrollTop - scrollRoot.clientHeight;
+      if (dist < 650) cbRef.current();
+    }, 350);
+
+    return () => {
+      window.clearTimeout(initCheck);
+      io?.disconnect();
+      scrollRoot?.removeEventListener("scroll", onScroll);
+      if (throttleId !== null) window.clearTimeout(throttleId);
+    };
+  }, [hasMore]);
+
+  if (!hasMore) return null;
+  return (
+    <div ref={ref} className="flex flex-col items-center justify-center py-6 gap-2">
+      {loading ? (
+        <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-surface-2 border border-line text-xs text-ink-2 font-bold">
+          <Loader2 className="w-4 h-4 animate-spin text-accent" />
+          <span>در حال بارگذاری موارد بیشتر...</span>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={onLoadMore}
+          className="inline-flex items-center gap-2 h-9 px-5 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
+        >
+          <span>{label}</span>
+        </button>
+      )}
+    </div>
+  );
+};
+
+const CommentItemCard = memo<{
+  c: YouTubeComment;
+  onJump: (sec: number) => void;
+}>(({ c, onJump }) => {
+  const [expanded, setExpanded] = useState(false);
+  const bidi = getBidiTextClasses(c.text);
+  const isLong = c.text.length > 320 || c.text.split("\n").length > 5;
+  const authorIsLatin = /^[A-Za-z0-9@._\-\s]+$/.test(c.author);
+
+  return (
+    <article className="flex items-start gap-3 p-3 rounded-2xl bg-app/60 border border-line/60 hover:border-line transition">
+      <div className="w-9 h-9 rounded-full bg-surface-2 border border-line overflow-hidden flex items-center justify-center text-xs font-bold text-ink-2 shrink-0 mt-0.5">
+        {c.avatar ? (
+          <img src={c.avatar} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
+        ) : (
+          (c.author.replace(/^@/, "") || "U").charAt(0).toUpperCase()
+        )}
+      </div>
+
+      <div className="min-w-0 flex-1 flex flex-col gap-1.5">
+        {/* Author Header Row */}
+        <div className="flex items-center flex-wrap gap-2 text-xs">
+          <span
+            dir={authorIsLatin ? "ltr" : "auto"}
+            className={clsx(
+              "font-bold text-ink-1 inline-flex items-center gap-1",
+              authorIsLatin ? "font-en text-[12.5px]" : "font-fa",
+              c.verified && "px-2 py-0.5 rounded-full bg-surface-2 border border-line"
+            )}
+          >
+            <span>{c.author}</span>
+            {c.verified && <CheckCircle2 className="w-3.5 h-3.5 text-accent shrink-0" />}
+          </span>
+
+          {c.pinned && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-soft border border-accent-border text-[10.5px] font-bold text-accent">
+              <Pin className="w-2.5 h-2.5" />
+              <span>سنجاق‌شده</span>
+            </span>
+          )}
+
+          {c.time && (
+            <span className="text-[11px] text-ink-3 font-fa">
+              {formatRelativeTimeFa(c.time)}
+            </span>
+          )}
+        </div>
+
+        {/* Crisp Bilingual Comment Body: Vazirmatn (RTL) for Persian, Roboto Flex (LTR) for English! */}
+        <p
+          dir={bidi.dir}
+          className={clsx(
+            bidi.className,
+            "text-ink-1/90 whitespace-pre-wrap break-words",
+            bidi.dir === "ltr" ? "text-[13.5px] leading-[1.65]" : "text-[13.5px] leading-[1.85]",
+            !expanded && isLong && "line-clamp-4"
+          )}
+        >
+          {renderRichText(c.text, onJump)}
+        </p>
+
+        {isLong && (
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className={clsx(
+              "text-xs font-bold text-accent hover:underline w-fit",
+              bidi.dir === "ltr" ? "self-end font-en" : "self-start font-fa"
+            )}
+          >
+            {expanded
+              ? bidi.dir === "ltr" ? "Show less" : "نمایش کمتر"
+              : bidi.dir === "ltr" ? "Read more" : "بیشتر بخوانید"}
+          </button>
+        )}
+
+        {/* Footer Metrics */}
+        <div className="flex items-center gap-3.5 mt-0.5 text-[11.5px] text-ink-3 font-tnum">
+          <span className="inline-flex items-center gap-1.5 text-ink-2">
+            <ThumbsUp className="w-3.5 h-3.5" />
+            <span>{c.likes > 0 ? formatCompactCount(c.likes) : "۰"}</span>
+          </span>
+          {c.hearted && (
+            <span className="inline-flex items-center gap-1 text-danger font-bold text-[11px]">
+              <Heart className="w-3.5 h-3.5 fill-current" />
+              <span>قلب سازنده</span>
+            </span>
+          )}
+          {c.replyCount ? (
+            <span className="inline-flex items-center gap-1 text-accent font-bold">
+              <MessageSquare className="w-3 h-3" />
+              <span>{toFaDigits(c.replyCount)} پاسخ</span>
+            </span>
+          ) : null}
+        </div>
+      </div>
+    </article>
+  );
+});
+
+const LiveChapterBar: React.FC<{
+  chapters: YouTubeChapter[];
+  onJump: (sec: number) => void;
+}> = ({ chapters, onJump }) => {
+  const currentTime = usePlannerStore((s) => s.mediaPlayer.currentTime);
+  if (!chapters.length) return null;
+
+  let activeIdx = 0;
+  for (let i = 0; i < chapters.length; i++) {
+    if (currentTime >= chapters[i].timeSec) activeIdx = i;
+  }
+
+  return (
+    <section className="rounded-2xl surface-card p-4 flex flex-col gap-2.5">
+      <div className="flex items-center justify-between">
+        <h3 className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
+          <BookOpen className="w-4 h-4 text-accent" />
+          <span>فصل‌بندی ویدیو ({toFaDigits(chapters.length)} بخش)</span>
+        </h3>
+        <span className="text-[11px] text-ink-3">برای پرش مستقیم کلیک کنید</span>
+      </div>
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+        {chapters.map((ch, idx) => {
+          const active = idx === activeIdx;
+          const chBidi = getBidiTextClasses(ch.title);
+          return (
+            <button
+              key={`${ch.timeSec}_${idx}`}
+              type="button"
+              onClick={() => onJump(ch.timeSec)}
+              className={clsx(
+                "flex items-center gap-2 px-3 py-2 rounded-xl border text-right shrink-0 transition max-w-[240px]",
+                active
+                  ? "bg-accent-soft border-accent-border text-accent"
+                  : "bg-app border-line text-ink-1 hover:border-line-strong"
+              )}
+            >
+              <span className="px-1.5 py-0.5 rounded bg-surface-2 text-[10.5px] font-en font-bold shrink-0 tabular-nums" dir="ltr">
+                {ch.timeText || formatDuration(ch.timeSec) || "0:00"}
+              </span>
+              <span dir={chBidi.dir} className={clsx("text-xs font-bold truncate", chBidi.dir === "ltr" ? "font-en" : "font-fa")}>
+                {ch.title}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+};
+
+const VideoNotesStudio: React.FC<{
+  videoId: string;
+  videoTitle: string;
+  notes: VideoTimestampNote[];
+  capturedSec: number | null;
+  onCaptureCurrent: (sec: number | null) => void;
+  onAddNote: (videoId: string, timeSec: number, text: string) => void;
+  onDeleteNote: (videoId: string, noteId: string) => void;
+  onExportVault: (videoTitle: string, videoId: string) => void;
+  onJump: (sec: number) => void;
+}> = ({
+  videoId,
+  videoTitle,
+  notes,
+  capturedSec,
+  onCaptureCurrent,
+  onAddNote,
+  onDeleteNote,
+  onExportVault,
+  onJump,
+}) => {
+  const currentTime = usePlannerStore((s) => s.mediaPlayer.currentTime);
+  const [noteText, setNoteText] = useState("");
+  const effectiveSec = capturedSec !== null ? capturedSec : Math.floor(currentTime || 0);
+
+  return (
+    <section className="rounded-2xl surface-card p-4 flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <h3 className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
+          <StickyNote className="w-4 h-4 text-accent" />
+          <span>یادداشت زمانی روی این ویدیو ({toFaDigits(notes.length)})</span>
+        </h3>
+        {notes.length > 0 && (
+          <button
+            type="button"
+            onClick={() => onExportVault(videoTitle, videoId)}
+            className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-accent-soft border border-accent-border text-accent hover:bg-accent hover:text-accent-fg text-[11px] font-bold transition"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            <span>ذخیره در یادداشت‌های ذهن دوم</span>
+          </button>
+        )}
+      </div>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!noteText.trim()) return;
+          onAddNote(videoId, effectiveSec, noteText);
+          setNoteText("");
+          onCaptureCurrent(null);
+        }}
+        className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+      >
+        <button
+          type="button"
+          onClick={() => onCaptureCurrent(Math.floor(currentTime || 0))}
+          title="ثبت ثانیه فعلی ویدیو"
+          className="h-9 px-3 rounded-xl bg-surface-2 border border-line text-xs font-en font-bold text-accent shrink-0 tabular-nums"
+          dir="ltr"
+        >
+          {formatDuration(effectiveSec) || "0:00"}
+        </button>
+        <input
+          value={noteText}
+          onChange={(e) => setNoteText(e.target.value)}
+          placeholder="نکته مهم این لحظه از ویدیو را بنویسید (کلیک روی زمان = پرش مستقیم)..."
+          className="sb-field-sm flex-1 min-w-0 w-auto"
+        />
+        <button
+          type="submit"
+          className="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold shrink-0"
+        >
+          ثبت نکته
+        </button>
+      </form>
+
+      {notes.length > 0 && (
+        <div className="flex flex-col gap-1.5 max-h-56 overflow-y-auto">
+          {notes.map((n) => {
+            const nb = getBidiTextClasses(n.text);
+            return (
+              <div
+                key={n.id}
+                className="flex items-start justify-between gap-2.5 p-2.5 rounded-xl bg-app border border-line text-xs"
+              >
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => onJump(n.timeSec)}
+                    className="px-2 py-0.5 rounded-lg bg-accent-soft text-accent font-en font-bold hover:bg-accent hover:text-accent-fg shrink-0 transition tabular-nums"
+                    dir="ltr"
+                  >
+                    {formatDuration(n.timeSec) || "0:00"}
+                  </button>
+                  <p dir={nb.dir} className={clsx(nb.className, "text-ink-1 leading-5 break-words flex-1")}>
+                    {n.text}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onDeleteNote(videoId, n.id)}
+                  className="w-6 h-6 rounded-lg text-ink-3 hover:text-danger hover:bg-danger-soft inline-flex items-center justify-center shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+};
+
+interface VideoCardProps {
+  v: YouTubeVideoCard;
+  compactShort?: boolean;
+  thumbSrc: string;
+  watchPct: number;
+  isWatched: boolean;
+  fromYtImport: boolean;
+  isNewSubUpload: boolean;
+  liked: boolean;
+  savedWL: boolean;
+  onWatch: (v: YouTubeVideoCard) => void;
+  onOpenChannel: (cid?: string) => void;
+  onHoverPrefetch: (vid: string) => void;
+  onToggleWatched: (v: YouTubeVideoCard) => void;
+  onToggleLike: (v: YouTubeVideoCard) => void;
+  onToggleWatchLater: (v: YouTubeVideoCard) => void;
+  onAddQueue: (v: YouTubeVideoCard) => void;
+}
+
+const YouTubeVideoCardItem = memo<VideoCardProps>(
+  ({
+    v,
+    compactShort = false,
+    thumbSrc,
+    watchPct,
+    isWatched,
+    fromYtImport,
+    isNewSubUpload,
+    liked,
+    savedWL,
+    onWatch,
+    onOpenChannel,
+    onHoverPrefetch,
+    onToggleWatched,
+    onToggleLike,
+    onToggleWatchLater,
+    onAddQueue,
+  }) => {
+    const titleBidi = getBidiTextClasses(v.title);
+    return (
+      <article
+        onMouseEnter={() => onHoverPrefetch(v.videoId)}
+        className="group yt-card-opt flex flex-col gap-2.5 min-w-0"
+      >
+        <div
+          className={clsx(
+            "relative rounded-2xl overflow-hidden bg-surface-2 border shadow-xs transition",
+            isNewSubUpload ? "border-red-500/60 ring-1 ring-red-500/30" : "border-line/70",
+            compactShort ? "aspect-[9/16]" : "aspect-video"
+          )}
+        >
+          <button
+            type="button"
+            onClick={() => onWatch(v)}
+            className="w-full h-full block text-right"
+          >
+            <img
+              src={thumbSrc}
+              alt={v.title}
+              loading="lazy"
+              decoding="async"
+              className={clsx(
+                "w-full h-full object-cover group-hover:scale-[1.03] transition duration-300",
+                isWatched && watchPct >= 90 && "opacity-75 group-hover:opacity-100"
+              )}
+            />
+          </button>
+
+          {/* Top-Right Status Badge: NEW Upload OR Watched */}
+          {isNewSubUpload && !isWatched ? (
+            <span className="pointer-events-none absolute top-2 right-2 px-2 py-0.5 rounded-md bg-red-600 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-md">
+              <Sparkles className="w-3 h-3" />
+              <span>جدید</span>
+            </span>
+          ) : isWatched ? (
+            <span className="pointer-events-none absolute top-2 right-2 px-2 py-0.5 rounded-md bg-black/85 backdrop-blur-xs border border-white/15 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-md">
+              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+              <span>
+                {fromYtImport
+                  ? "دیده شده در YT"
+                  : watchPct >= 90
+                  ? "دیده شده"
+                  : watchPct > 5
+                  ? `${toFaDigits(watchPct)}٪ دیده شده`
+                  : "دیده شده"}
+              </span>
+            </span>
+          ) : null}
+
+          {/* Duration / LIVE pill */}
+          {v.isLive || v.durationSec === -1 ? (
+            <span className="pointer-events-none absolute bottom-2.5 left-2 px-2 py-0.5 rounded-md bg-red-600 text-white text-[10px] font-bold tracking-wide">
+              LIVE
+            </span>
+          ) : v.durationSec > 0 && !compactShort ? (
+            <span
+              className="pointer-events-none absolute bottom-2.5 left-2 px-1.5 py-0.5 rounded-md bg-black/80 backdrop-blur-xs text-white text-[11px] font-en font-bold tabular-nums"
+              dir="ltr"
+            >
+              {formatDuration(v.durationSec)}
+            </span>
+          ) : null}
+
+          {/* Quick Hover / Touch Actions: Watched Toggle, Queue, Like, Watch Later */}
+          <div className="absolute top-2 left-2 flex items-center gap-1">
+            <button
+              type="button"
+              title={isWatched ? "برداشتن نشان دیده شده" : "علامت‌گذاری به عنوان دیده شده"}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleWatched(v);
+              }}
+              className={clsx(
+                "w-7 h-7 sm:w-8 sm:h-8 rounded-xl backdrop-blur-md flex items-center justify-center transition",
+                isWatched
+                  ? "bg-emerald-600/90 text-white opacity-100"
+                  : "bg-black/70 text-white hover:bg-black opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+              )}
+            >
+              <Eye className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </button>
+
+            <button
+              type="button"
+              title="افزودن به صف پخش بعدی"
+              onClick={(e) => {
+                e.stopPropagation();
+                onAddQueue(v);
+              }}
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl backdrop-blur-md bg-black/70 text-white hover:bg-black flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition"
+            >
+              <ListPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </button>
+
+            <button
+              type="button"
+              title={liked ? "حذف لایک" : "پسندیدم"}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleLike(v);
+              }}
+              className={clsx(
+                "w-7 h-7 sm:w-8 sm:h-8 rounded-xl backdrop-blur-md flex items-center justify-center transition",
+                liked
+                  ? "bg-danger text-white opacity-100"
+                  : "bg-black/70 text-white hover:bg-black opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+              )}
+            >
+              <Heart className={clsx("w-3.5 h-3.5 sm:w-4 sm:h-4", liked && "fill-current")} />
+            </button>
+
+            <button
+              type="button"
+              title={savedWL ? "حذف از تماشای بعدی" : "تماشای بعدی"}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleWatchLater(v);
+              }}
+              className={clsx(
+                "w-7 h-7 sm:w-8 sm:h-8 rounded-xl backdrop-blur-md flex items-center justify-center transition",
+                savedWL
+                  ? "bg-accent text-accent-fg opacity-100"
+                  : "bg-black/70 text-white hover:bg-black opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+              )}
+            >
+              {savedWL ? <BookmarkCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
+            </button>
+          </div>
+
+          {/* Crisp YouTube-Style Red Watch Progress Bar */}
+          {isWatched && (
+            <div className="pointer-events-none absolute bottom-0 inset-x-0 h-1.5 bg-black/45">
+              <div
+                className="h-full bg-red-600 transition-all"
+                style={{ width: `${Math.max(watchPct, 12)}%` }}
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-start gap-2.5 px-0.5">
+          {!compactShort && (
+            <button
+              type="button"
+              disabled={!v.channelId}
+              onClick={() => onOpenChannel(v.channelId)}
+              title={v.channel}
+              className="w-9 h-9 rounded-full bg-surface-2 border border-line overflow-hidden flex items-center justify-center shrink-0 mt-0.5 text-xs font-bold text-ink-2 hover:ring-2 hover:ring-accent/40 transition"
+            >
+              {v.channelAvatar ? (
+                <img src={v.channelAvatar} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
+              ) : (
+                (v.channel || "Y").charAt(0).toUpperCase()
+              )}
+            </button>
+          )}
+
+          <div className="min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => onWatch(v)}
+              dir={titleBidi.dir}
+              className={clsx(
+                "w-full text-[13.5px] font-bold hover:text-accent line-clamp-2 leading-5 transition",
+                titleBidi.className,
+                isWatched && watchPct >= 90 ? "text-ink-2" : "text-ink-1"
+              )}
+            >
+              {v.title}
+            </button>
+
+            {!compactShort && (
+              <button
+                type="button"
+                disabled={!v.channelId}
+                onClick={() => onOpenChannel(v.channelId)}
+                className="mt-1 flex items-center gap-1 text-xs text-ink-2 hover:text-ink-1 truncate max-w-full"
+              >
+                <span className="truncate">{v.channel || "YouTube"}</span>
+                {v.channelVerified && <CheckCircle2 className="w-3.5 h-3.5 text-ink-3 shrink-0" />}
+              </button>
+            )}
+
+            <div className="flex items-center gap-1.5 text-[11px] text-ink-3 mt-0.5 font-tnum truncate">
+              {v.views ? <span>{formatCompactCount(v.views)} بازدید</span> : null}
+              {v.views && v.uploadedText ? <span>·</span> : null}
+              {v.uploadedText ? <span className="truncate">{formatRelativeTimeFa(v.uploadedText)}</span> : null}
+            </div>
+          </div>
+        </div>
+      </article>
+    );
+  }
+);
+
+/* =========================================================================
+   MAIN YOUTUBE PRO VIEW (v25)
+   ========================================================================= */
 export const YouTubeView: React.FC = () => {
   const data = usePlannerStore((s) => s.data);
-  const mp = usePlannerStore((s) => s.mediaPlayer);
+  const activeMediaItem = usePlannerStore((s) => s.mediaPlayer.activeItem);
   const universalUser = usePlannerStore((s) => s.universalUser);
   const googleProfile = usePlannerStore((s) => s.googleProfile);
   const setAuthModalOpen = usePlannerStore((s) => s.setAuthModalOpen);
@@ -118,8 +809,12 @@ export const YouTubeView: React.FC = () => {
   const toggleYouTubeSubscription = usePlannerStore((s) => s.toggleYouTubeSubscription);
   const toggleWatchLater = usePlannerStore((s) => s.toggleWatchLater);
   const toggleYouTubeLike = usePlannerStore((s) => s.toggleYouTubeLike);
+  const toggleVideoWatched = usePlannerStore((s) => s.toggleVideoWatched);
   const toggleYouTubeInterest = usePlannerStore((s) => s.toggleYouTubeInterest);
   const toggleSavedYouTubePlaylist = usePlannerStore((s) => s.toggleSavedYouTubePlaylist);
+  const applySubscriptionUpdates = usePlannerStore((s) => s.applySubscriptionUpdates);
+  const markSubscriptionSeen = usePlannerStore((s) => s.markSubscriptionSeen);
+  const markAllSubscriptionsSeen = usePlannerStore((s) => s.markAllSubscriptionsSeen);
   const importTakeoutHistory = usePlannerStore((s) => s.importTakeoutHistory);
   const addVideoTimestampNote = usePlannerStore((s) => s.addVideoTimestampNote);
   const deleteVideoTimestampNote = usePlannerStore((s) => s.deleteVideoTimestampNote);
@@ -128,9 +823,25 @@ export const YouTubeView: React.FC = () => {
   const playMediaItem = usePlannerStore((s) => s.playMediaItem);
   const addToast = usePlannerStore((s) => s.addToast);
 
+  // Full Back/Forward Browser-Grade Navigation Stack
+  const [navStack, setNavStack] = useState<NavSnapshot[]>(() => [{ id: 1, page: "home", scrollTop: 0 }]);
+  const [navIdx, setNavIdx] = useState<number>(0);
+  const navStackRef = useRef(navStack);
+  navStackRef.current = navStack;
+  const navIdxRef = useRef(navIdx);
+  navIdxRef.current = navIdx;
+  const navIdCounterRef = useRef(2);
+
   const [page, setPage] = useState<YtPage>("home");
   const [region, setRegion] = useState<string>(() => localStorage.getItem("sb_yt_region") || "US");
   const [activeChipId, setActiveChipId] = useState<string>("auto");
+  const [activeFeedMode, setActiveFeedMode] = useState<ActiveFeedMode>({ kind: "for-you" });
+  const [feedContinuation, setFeedContinuation] = useState<string>("");
+  const [feedPageIdx, setFeedPageIdx] = useState<number>(1);
+  const [feedHasMore, setFeedHasMore] = useState<boolean>(true);
+  const [loadingMoreFeed, setLoadingMoreFeed] = useState<boolean>(false);
+  const [homeSubsConts, setHomeSubsConts] = useState<Array<{ channelId: string; token: string }>>([]);
+
   const [randomTopics, setRandomTopics] = useState<string[]>([]);
   const [showTastePicker, setShowTastePicker] = useState(false);
   const [customInterestInput, setCustomInterestInput] = useState("");
@@ -159,14 +870,15 @@ export const YouTubeView: React.FC = () => {
   const [searchContinuation, setSearchContinuation] = useState("");
   const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
 
-  // Watch Page State (Cinema, Focus, Chapters, Timestamp Notes, Custom Queue)
+  // Watch Page State
   const [watchItem, setWatchItem] = useState<MediaItem | null>(() =>
-    mp.activeItem?.kind === "youtube" ? mp.activeItem : null
+    activeMediaItem?.kind === "youtube" ? activeMediaItem : null
   );
   const [watchMeta, setWatchMeta] = useState<YouTubeWatchMetadata | null>(null);
   const [watchStreamMeta, setWatchStreamMeta] = useState<ResolvedYouTubeStream | null>(null);
   const [loadingWatchMeta, setLoadingWatchMeta] = useState(false);
   const [comments, setComments] = useState<YouTubeComment[]>([]);
+  const [commentsSort, setCommentsSort] = useState<YouTubeCommentSort>("top");
   const [commentsDisabled, setCommentsDisabled] = useState(false);
   const [loadingComments, setLoadingComments] = useState(false);
   const [commentsContinuation, setCommentsContinuation] = useState("");
@@ -176,12 +888,11 @@ export const YouTubeView: React.FC = () => {
   const [theaterMode, setTheaterMode] = useState(false);
   const [focusCinema, setFocusCinema] = useState(false);
   const [seekRequest, setSeekRequest] = useState<{ sec: number; nonce: number } | null>(null);
-  const [noteText, setNoteText] = useState("");
   const [noteCapturedSec, setNoteCapturedSec] = useState<number | null>(null);
   const [ytQueue, setYtQueue] = useState<{ title: string; items: MediaItem[] } | null>(null);
   const [showSendToFocus, setShowSendToFocus] = useState(false);
 
-  // Full Multi-Tab Channel Page State
+  // Channel Page State
   const [channelData, setChannelData] = useState<YouTubeChannelPage | null>(null);
   const [channelTab, setChannelTab] = useState<ChannelSubTab>("videos");
   const [channelSort, setChannelSort] = useState<YouTubeChannelSort>("latest");
@@ -191,9 +902,11 @@ export const YouTubeView: React.FC = () => {
   const [loadingChannelTab, setLoadingChannelTab] = useState(false);
   const [loadingMoreChannel, setLoadingMoreChannel] = useState(false);
 
-  // Subscriptions Feed
+  // Subscriptions Feed + Infinite Scroll Continuations
   const [subsFeed, setSubsFeed] = useState<YouTubeVideoCard[]>([]);
+  const [subsContMap, setSubsContMap] = useState<Array<{ channelId: string; token: string }>>([]);
   const [loadingSubs, setLoadingSubs] = useState(false);
+  const [loadingMoreSubs, setLoadingMoreSubs] = useState(false);
   const [subsRefreshTick, setSubsRefreshTick] = useState(0);
 
   // Relay Settings
@@ -204,6 +917,40 @@ export const YouTubeView: React.FC = () => {
   const ytMode: YouTubeEngineMode = data.settings.ytMode || "direct";
   const activeAccountName = universalUser?.displayName || googleProfile?.name || data.settings.displayName || "";
   const watchProgressMap = data.youtubeWatchProgress || {};
+
+  // Fast O(1) Lookup Sets
+  const historyIdSet = useMemo(
+    () => new Set((data.youtubeHistory || []).map((h) => h.videoId || h.id)),
+    [data.youtubeHistory]
+  );
+  const likedIdSet = useMemo(
+    () => new Set((data.youtubeLikedVideos || []).map((x) => x.videoId || x.id)),
+    [data.youtubeLikedVideos]
+  );
+  const watchLaterIdSet = useMemo(
+    () => new Set((data.youtubeWatchLater || []).map((x) => x.videoId || x.id)),
+    [data.youtubeWatchLater]
+  );
+  const subById = useMemo(
+    () => new Map((data.youtubeSubscriptions || []).map((s) => [s.channelId, s])),
+    [data.youtubeSubscriptions]
+  );
+  const newUploadVideoIdSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const sub of data.youtubeSubscriptions || []) {
+      if (sub.hasNewContent && sub.latestVideoId) s.add(sub.latestVideoId);
+    }
+    return s;
+  }, [data.youtubeSubscriptions]);
+  const unreadSubsCount = useMemo(
+    () => (data.youtubeSubscriptions || []).filter((s) => s.hasNewContent).length,
+    [data.youtubeSubscriptions]
+  );
+  const watchedTotalCount = useMemo(() => {
+    const u = new Set<string>(Object.keys(watchProgressMap));
+    historyIdSet.forEach((id) => u.add(id));
+    return u.size;
+  }, [watchProgressMap, historyIdSet]);
 
   const tasteInput = useMemo(
     () => ({
@@ -222,22 +969,162 @@ export const YouTubeView: React.FC = () => {
     [hasPersonalProfile, tasteInput]
   );
 
-  const isVideoWatched = (vid?: string) => {
-    if (!vid) return false;
-    const prog = watchProgressMap[vid];
-    return Boolean(prog && (prog.completed || prog.progressSec > 10 || prog.fromYouTubeImport));
-  };
+  const isVideoWatched = useCallback(
+    (vid?: string) => {
+      if (!vid) return false;
+      if (historyIdSet.has(vid)) return true;
+      const prog = watchProgressMap[vid];
+      return Boolean(prog && (prog.completed || prog.progressSec > 0 || prog.fromYouTubeImport));
+    },
+    [watchProgressMap, historyIdSet]
+  );
 
-  const getWatchPercent = (vid?: string): number => {
-    if (!vid) return 0;
-    const prog = watchProgressMap[vid];
-    if (!prog) return 0;
-    if (prog.completed || prog.fromYouTubeImport) return 100;
-    if (prog.durationSec > 0 && prog.progressSec > 0) {
-      return Math.min(100, Math.max(4, Math.round((prog.progressSec / prog.durationSec) * 100)));
+  const getWatchPercent = useCallback(
+    (vid?: string): number => {
+      if (!vid) return 0;
+      const prog: VideoWatchProgress | undefined = watchProgressMap[vid];
+      if (prog) {
+        if (prog.completed || prog.fromYouTubeImport) return 100;
+        if (prog.durationSec > 0 && prog.progressSec > 0) {
+          return Math.min(100, Math.max(8, Math.round((prog.progressSec / prog.durationSec) * 100)));
+        }
+        if (prog.progressSec > 0) return 100;
+      }
+      return historyIdSet.has(vid) ? 100 : 0;
+    },
+    [watchProgressMap, historyIdSet]
+  );
+
+  // =========================================================================
+  // FULL BACK / FORWARD NAVIGATION ENGINE (Topbar Buttons + Browser History + Alt+Arrows)
+  // =========================================================================
+  const liveStateRef = useRef<Omit<NavSnapshot, "id" | "scrollTop">>({ page: "home" });
+
+  const captureCurrentIntoStack = useCallback(() => {
+    const curStack = [...navStackRef.current];
+    const idx = navIdxRef.current;
+    if (curStack[idx]) {
+      curStack[idx] = {
+        ...curStack[idx],
+        ...liveStateRef.current,
+        scrollTop: getMainScrollTop(),
+      };
+      navStackRef.current = curStack;
+      setNavStack(curStack);
     }
-    return prog.progressSec > 10 ? 25 : 0;
-  };
+    return curStack;
+  }, []);
+
+  const pushNavEntry = useCallback((entry: Omit<NavSnapshot, "id" | "scrollTop">) => {
+    const curStack = captureCurrentIntoStack();
+    const curIdx = navIdxRef.current;
+    const cur = curStack[curIdx];
+    if (
+      cur &&
+      cur.page === entry.page &&
+      (cur.watchItem?.videoId || "") === (entry.watchItem?.videoId || "") &&
+      (cur.channelId || "") === (entry.channelId || "") &&
+      (cur.query || "") === (entry.query || "")
+    ) {
+      return;
+    }
+    const nextSnap: NavSnapshot = { ...entry, scrollTop: 0, id: navIdCounterRef.current++ };
+    const trimmed = [...curStack.slice(0, curIdx + 1), nextSnap].slice(-40);
+    const nextIdx = trimmed.length - 1;
+    navStackRef.current = trimmed;
+    navIdxRef.current = nextIdx;
+    setNavStack(trimmed);
+    setNavIdx(nextIdx);
+    try {
+      window.history.pushState({ sbYtNavIdx: nextIdx, sbYtNavId: nextSnap.id }, "", "#youtube");
+    } catch {}
+  }, [captureCurrentIntoStack]);
+
+  const navigateTab = useCallback(
+    (nextPage: YtPage) => {
+      setPage(nextPage);
+      pushNavEntry({ page: nextPage });
+      scrollMainToTop();
+    },
+    [pushNavEntry]
+  );
+
+  // Ref for restoring channel/search cleanly during back/forward
+  const restoreNavRef = useRef<(snap: NavSnapshot) => void>(() => {});
+
+  const canGoBack = navIdx > 0;
+  const canGoForward = navIdx < navStack.length - 1;
+
+  const goBack = useCallback(() => {
+    const idx = navIdxRef.current;
+    if (idx <= 0) return;
+    captureCurrentIntoStack();
+    const targetIdx = idx - 1;
+    navIdxRef.current = targetIdx;
+    setNavIdx(targetIdx);
+    const snap = navStackRef.current[targetIdx];
+    if (snap) restoreNavRef.current(snap);
+  }, [captureCurrentIntoStack]);
+
+  const goForward = useCallback(() => {
+    const idx = navIdxRef.current;
+    if (idx >= navStackRef.current.length - 1) return;
+    captureCurrentIntoStack();
+    const targetIdx = idx + 1;
+    navIdxRef.current = targetIdx;
+    setNavIdx(targetIdx);
+    const snap = navStackRef.current[targetIdx];
+    if (snap) restoreNavRef.current(snap);
+  }, [captureCurrentIntoStack]);
+
+  // Listen to browser Back/Forward buttons (Mouse side buttons / Alt+Left / Browser Back!)
+  useEffect(() => {
+    const onPopState = (ev: PopStateEvent) => {
+      const st = ev.state as { sbYtNavIdx?: number } | null;
+      if (st && typeof st.sbYtNavIdx === "number" && navStackRef.current[st.sbYtNavIdx]) {
+        navIdxRef.current = st.sbYtNavIdx;
+        setNavIdx(st.sbYtNavIdx);
+        restoreNavRef.current(navStackRef.current[st.sbYtNavIdx]);
+      }
+    };
+    const onAltNav = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.code === "ArrowRight") {
+        // In RTL, Alt+Right = Back
+        if (navIdxRef.current > 0) { e.preventDefault(); goBack(); }
+      } else if (e.code === "ArrowLeft") {
+        // In RTL, Alt+Left = Forward
+        if (navIdxRef.current < navStackRef.current.length - 1) { e.preventDefault(); goForward(); }
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("keydown", onAltNav);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("keydown", onAltNav);
+    };
+  }, [goBack, goForward]);
+
+  // Background Subscription Freshness Checker
+  const subIdsSignature = useMemo(
+    () => (data.youtubeSubscriptions || []).map((s) => s.channelId).sort().join(","),
+    [data.youtubeSubscriptions]
+  );
+
+  useEffect(() => {
+    if (!subIdsSignature) return;
+    const ids = subIdsSignature.split(",").filter(Boolean);
+    const checkNow = () => {
+      fetchSubscriptionUpdates(ids, data.settings.ytProxyUrl)
+        .then((updates) => {
+          if (updates.length) applySubscriptionUpdates(updates);
+        })
+        .catch(() => {});
+    };
+    checkNow();
+    const timer = window.setInterval(checkNow, 10 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [subIdsSignature, data.settings.ytProxyUrl]);
 
   // Close autocomplete dropdown on outside click
   useEffect(() => {
@@ -260,12 +1147,16 @@ export const YouTubeView: React.FC = () => {
     const id = window.setTimeout(async () => {
       const list = await fetchSearchSuggestions(trimmed, data.settings.ytProxyUrl);
       setSuggestions(list);
-    }, 200);
+    }, 180);
     return () => window.clearTimeout(id);
   }, [query, data.settings.ytProxyUrl]);
 
   const loadRandomFeed = async (reg = region) => {
     setActiveChipId("random-discover");
+    setActiveFeedMode({ kind: "random" });
+    setFeedPageIdx(1);
+    setFeedContinuation("");
+    setFeedHasMore(true);
     setFeedError("");
     setLoadingFeed(true);
     setSearchChannels([]);
@@ -282,6 +1173,10 @@ export const YouTubeView: React.FC = () => {
 
   const loadForYouFeed = async (reg = region) => {
     setActiveChipId("for-you");
+    setActiveFeedMode({ kind: "for-you" });
+    setFeedPageIdx(1);
+    setFeedContinuation("");
+    setFeedHasMore(true);
     setFeedError("");
     setLoadingFeed(true);
     setSearchChannels([]);
@@ -297,6 +1192,8 @@ export const YouTubeView: React.FC = () => {
 
   const loadStandardCategory = async (catId: string, reg = region) => {
     setActiveChipId(catId);
+    setFeedPageIdx(1);
+    setFeedContinuation("");
     setFeedError("");
     setLoadingFeed(true);
     setSearchChannels([]);
@@ -304,12 +1201,18 @@ export const YouTubeView: React.FC = () => {
     try {
       const cat = YOUTUBE_CATEGORIES.find((c) => c.id === catId);
       if (!cat || !cat.query) {
+        setActiveFeedMode({ kind: "trending" });
         const res = await fetchTrendingVideos(reg, data.settings.ytProxyUrl);
         setFeedVideos(res.items);
+        setFeedContinuation(res.continuation || "");
+        setFeedHasMore(true);
         if (!res.items.length) setFeedError("ارتباط با سرور یوتیوب برقرار نشد.");
       } else {
+        setActiveFeedMode({ kind: "query", query: cat.query });
         const res = await searchYouTubeFull(cat.query, "videos", data.settings.ytProxyUrl);
         setFeedVideos(res.items);
+        setFeedContinuation(res.continuation || "");
+        setFeedHasMore(Boolean(res.continuation) || res.items.length >= 12);
         if (!res.items.length) setFeedError("نتیجه‌ای دریافت نشد.");
       }
     } finally {
@@ -319,6 +1222,8 @@ export const YouTubeView: React.FC = () => {
 
   const handleSelectPersonalizedChip = async (chip: PersonalizedTopicChip) => {
     setActiveChipId(chip.id);
+    setFeedPageIdx(1);
+    setFeedContinuation("");
     setFeedError("");
     setSearchChannels([]);
     setSearchPlaylists([]);
@@ -328,13 +1233,15 @@ export const YouTubeView: React.FC = () => {
       return;
     }
     if (chip.kind === "liked") {
+      setActiveFeedMode({ kind: "liked" });
+      setFeedHasMore(false);
       setFeedVideos(
         data.youtubeLikedVideos.map((it) => ({
           videoId: it.videoId || it.id,
           title: it.title,
           channel: it.channel || "YouTube",
           durationSec: it.durationSec || 0,
-          thumbnail: it.thumbnail || getThumbnailUrl(it.videoId || "", data.settings.ytProxyUrl),
+          thumbnail: it.thumbnail || getFastThumbnailUrl(it.videoId || "", ytMode, data.settings.ytProxyUrl),
         }))
       );
       return;
@@ -348,32 +1255,148 @@ export const YouTubeView: React.FC = () => {
     setLoadingFeed(true);
     try {
       if (chip.kind === "subs-latest") {
+        setActiveFeedMode({ kind: "subs-latest" });
         const settled = await Promise.allSettled(
-          data.youtubeSubscriptions.slice(0, 8).map((s) =>
-            fetchYouTubeChannel(s.channelId, data.settings.ytProxyUrl, { tab: "videos" })
+          data.youtubeSubscriptions.slice(0, 10).map((s) =>
+            fetchYouTubeChannel(s.channelId, data.settings.ytProxyUrl, { tab: "videos" }).then((ch) => ({ channelId: s.channelId, ch }))
           )
         );
-        const vids: YouTubeVideoCard[] = [];
-        const seen = new Set<string>();
+        const buckets: YouTubeVideoCard[][] = [];
+        const conts: Array<{ channelId: string; token: string }> = [];
         for (const r of settled) {
-          if (r.status === "fulfilled" && r.value?.videos) {
-            for (const v of r.value.videos.slice(0, 4)) {
-              if (!seen.has(v.videoId)) { seen.add(v.videoId); vids.push(v); }
+          if (r.status === "fulfilled" && r.value.ch?.videos?.length) {
+            buckets.push(r.value.ch.videos.slice(0, 8));
+            if (r.value.ch.videosContinuation) {
+              conts.push({ channelId: r.value.channelId, token: r.value.ch.videosContinuation });
             }
           }
         }
+        const vids: YouTubeVideoCard[] = [];
+        const seen = new Set<string>();
+        const maxLen = Math.max(0, ...buckets.map((b) => b.length));
+        for (let i = 0; i < maxLen; i++) {
+          for (const b of buckets) {
+            const v = b[i];
+            if (v && !seen.has(v.videoId)) { seen.add(v.videoId); vids.push(v); }
+          }
+        }
         setFeedVideos(vids);
+        setHomeSubsConts(conts);
+        setFeedHasMore(conts.length > 0);
       } else if (chip.kind === "channel" && chip.channelId) {
+        setActiveFeedMode({ kind: "channel", channelId: chip.channelId });
         const ch = await fetchYouTubeChannel(chip.channelId, data.settings.ytProxyUrl, { tab: "videos" });
-        setFeedVideos(ch?.videos || []);
+        const vids = ch?.videos || [];
+        setFeedVideos(vids);
+        setFeedContinuation(ch?.videosContinuation || "");
+        setFeedHasMore(Boolean(ch?.videosContinuation));
+        markSubscriptionSeen(chip.channelId, vids[0]?.videoId);
       } else if (chip.kind === "query" && chip.query) {
+        setActiveFeedMode({ kind: "query", query: chip.query });
         const res = await searchYouTubeFull(chip.query, "videos", data.settings.ytProxyUrl);
         setFeedVideos(res.items);
+        setFeedContinuation(res.continuation || "");
+        setFeedHasMore(Boolean(res.continuation) || res.items.length >= 12);
       }
     } finally {
       setLoadingFeed(false);
     }
   };
+
+  // TRUE INFINITE SCROLL LOADER FOR HOME
+  const loadMoreHomeFeed = useCallback(async () => {
+    if (loadingMoreFeed || loadingFeed || !feedHasMore) return;
+    setLoadingMoreFeed(true);
+    try {
+      const existingIds = new Set(feedVideos.map((v) => v.videoId));
+      let nextItems: YouTubeVideoCard[] = [];
+      let nextCont = "";
+      let more = false;
+
+      if (activeFeedMode.kind === "for-you") {
+        nextItems = await fetchMoreForYouVideos(tasteInput, feedPageIdx, existingIds, region, data.settings.ytProxyUrl);
+        setFeedPageIdx((p) => p + 1);
+        more = nextItems.length > 0 && feedPageIdx < 24;
+      } else if (activeFeedMode.kind === "random") {
+        nextItems = await fetchMoreRandomVideos(feedPageIdx, existingIds, data.settings.ytProxyUrl);
+        setFeedPageIdx((p) => p + 1);
+        more = nextItems.length > 0 && feedPageIdx < 24;
+      } else if (activeFeedMode.kind === "trending") {
+        if (feedContinuation) {
+          const res = await fetchTrendingVideos(region, data.settings.ytProxyUrl, feedContinuation);
+          nextItems = res.items.filter((v) => !existingIds.has(v.videoId));
+          nextCont = res.continuation || "";
+          more = Boolean(nextCont) || nextItems.length > 0;
+        } else {
+          nextItems = await fetchMoreRandomVideos(feedPageIdx, existingIds, data.settings.ytProxyUrl);
+          setFeedPageIdx((p) => p + 1);
+          more = nextItems.length > 0 && feedPageIdx < 16;
+        }
+      } else if (activeFeedMode.kind === "query") {
+        if (feedContinuation) {
+          const res = await searchYouTubeFull(activeFeedMode.query, "videos", data.settings.ytProxyUrl, {
+            continuation: feedContinuation,
+          });
+          nextItems = res.items.filter((v) => !existingIds.has(v.videoId));
+          nextCont = res.continuation || "";
+          more = Boolean(nextCont);
+        } else {
+          const res = await searchYouTubeFull(`${activeFeedMode.query} ${feedPageIdx + 2024}`, "videos", data.settings.ytProxyUrl);
+          nextItems = res.items.filter((v) => !existingIds.has(v.videoId));
+          nextCont = res.continuation || "";
+          setFeedPageIdx((p) => p + 1);
+          more = Boolean(nextCont) || (nextItems.length > 0 && feedPageIdx < 8);
+        }
+      } else if (activeFeedMode.kind === "subs-latest") {
+        if (homeSubsConts.length > 0) {
+          const batch = homeSubsConts.slice(0, 4);
+          const rest = homeSubsConts.slice(4);
+          const settled = await Promise.allSettled(
+            batch.map((entry) =>
+              fetchYouTubeChannel(entry.channelId, data.settings.ytProxyUrl, {
+                tab: "videos",
+                continuation: entry.token,
+              }).then((res) => ({ channelId: entry.channelId, res }))
+            )
+          );
+          const nextSubsList = [...rest];
+          for (const r of settled) {
+            if (r.status === "fulfilled" && r.value.res) {
+              for (const v of r.value.res.videos || []) {
+                if (!existingIds.has(v.videoId)) nextItems.push(v);
+              }
+              if (r.value.res.continuation) {
+                nextSubsList.push({ channelId: r.value.channelId, token: r.value.res.continuation });
+              }
+            }
+          }
+          setHomeSubsConts(nextSubsList);
+          more = nextSubsList.length > 0;
+        }
+      } else if (activeFeedMode.kind === "channel") {
+        if (feedContinuation) {
+          const res = await fetchYouTubeChannel(activeFeedMode.channelId, data.settings.ytProxyUrl, {
+            tab: "videos",
+            continuation: feedContinuation,
+          });
+          nextItems = (res?.videos || []).filter((v) => !existingIds.has(v.videoId));
+          nextCont = res?.continuation || "";
+          more = Boolean(nextCont);
+        }
+      }
+
+      if (nextItems.length > 0) {
+        setFeedVideos((prev) => {
+          const seen = new Set(prev.map((x) => x.videoId));
+          return [...prev, ...nextItems.filter((x) => !seen.has(x.videoId))];
+        });
+      }
+      setFeedContinuation(nextCont);
+      setFeedHasMore(more);
+    } finally {
+      setLoadingMoreFeed(false);
+    }
+  }, [loadingMoreFeed, loadingFeed, feedHasMore, feedVideos, activeFeedMode, tasteInput, feedPageIdx, region, data.settings.ytProxyUrl, feedContinuation, homeSubsConts]);
 
   // Boot Home
   useEffect(() => {
@@ -381,7 +1404,7 @@ export const YouTubeView: React.FC = () => {
     else loadRandomFeed(region);
   }, [region, data.settings.ytProxyUrl, hasPersonalProfile]);
 
-  // Watch Page parallel metadata + comments loader (instant if hovered/prefetched!)
+  // Watch Page parallel metadata + comments loader
   useEffect(() => {
     const vid = watchItem?.videoId;
     if (page !== "watch" || !vid) return;
@@ -391,19 +1414,34 @@ export const YouTubeView: React.FC = () => {
     setWatchMeta(null);
     setDescExpanded(false);
     setNoteCapturedSec(null);
+    setCommentsSort("top");
     fetchWatchDetails(vid, data.settings.ytProxyUrl)
       .then((meta) => {
-        if (!cancelled && meta) setWatchMeta(meta);
+        if (!cancelled && meta) {
+          setWatchMeta(meta);
+          if (meta.channelId && subById.get(meta.channelId)?.hasNewContent) {
+            markSubscriptionSeen(meta.channelId, vid);
+          }
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingWatchMeta(false);
       });
 
+    return () => { cancelled = true; };
+  }, [page, watchItem?.videoId, data.settings.ytProxyUrl]);
+
+  // Dedicated Comments Effect (re-runs smoothly on sort toggle top <-> newest!)
+  useEffect(() => {
+    const vid = watchItem?.videoId;
+    if (page !== "watch" || !vid) return;
+    let cancelled = false;
+
     setLoadingComments(true);
     setComments([]);
     setCommentsDisabled(false);
     setCommentsContinuation("");
-    fetchYouTubeComments(vid, data.settings.ytProxyUrl)
+    fetchYouTubeComments(vid, data.settings.ytProxyUrl, "", commentsSort)
       .then((res) => {
         if (cancelled) return;
         setComments(res.comments);
@@ -415,27 +1453,31 @@ export const YouTubeView: React.FC = () => {
       });
 
     return () => { cancelled = true; };
-  }, [page, watchItem?.videoId, data.settings.ytProxyUrl]);
+  }, [page, watchItem?.videoId, commentsSort, data.settings.ytProxyUrl]);
 
-  // Subscriptions Feed (round-robin interleaved across ALL subscribed channels!)
+  // Subscriptions Feed
   useEffect(() => {
     if (page !== "subscriptions" || !data.youtubeSubscriptions.length) return;
     let cancelled = false;
     setLoadingSubs(true);
     Promise.allSettled(
-      data.youtubeSubscriptions.slice(0, 10).map((sub) =>
+      data.youtubeSubscriptions.slice(0, 12).map((sub) =>
         fetchYouTubeChannel(sub.channelId, data.settings.ytProxyUrl, {
           tab: "videos",
           bypassCache: subsRefreshTick > 0,
-        })
+        }).then((ch) => ({ channelId: sub.channelId, ch }))
       )
     )
       .then((settled) => {
         if (cancelled) return;
         const buckets: YouTubeVideoCard[][] = [];
+        const nextConts: Array<{ channelId: string; token: string }> = [];
         for (const r of settled) {
-          if (r.status === "fulfilled" && r.value?.videos?.length) {
-            buckets.push(r.value.videos.slice(0, 8));
+          if (r.status === "fulfilled" && r.value.ch?.videos?.length) {
+            buckets.push(r.value.ch.videos.slice(0, 10));
+            if (r.value.ch.videosContinuation) {
+              nextConts.push({ channelId: r.value.channelId, token: r.value.ch.videosContinuation });
+            }
           }
         }
         const interleaved: YouTubeVideoCard[] = [];
@@ -451,67 +1493,152 @@ export const YouTubeView: React.FC = () => {
           }
         }
         setSubsFeed(interleaved);
+        setSubsContMap(nextConts);
       })
       .finally(() => {
         if (!cancelled) setLoadingSubs(false);
       });
     return () => { cancelled = true; };
-  }, [page, data.youtubeSubscriptions, data.settings.ytProxyUrl, subsRefreshTick]);
+  }, [page, subIdsSignature, data.settings.ytProxyUrl, subsRefreshTick]);
 
-  const jumpToSecond = (sec: number) => {
-    setSeekRequest({ sec: Math.max(0, Math.floor(sec)), nonce: Date.now() + Math.random() });
-  };
-
-  const openWatchVideo = (item: MediaItem, keepQueue = false) => {
-    if (!keepQueue) setYtQueue(null);
-    setWatchStreamMeta(null);
-    setWatchItem(item);
-    playMediaItem(item, null, { audioOnly: false });
-    setPage("watch");
-    setShowSendToFocus(false);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
-
-  const openWatchFromCard = (v: YouTubeVideoCard) => {
-    openWatchVideo(videoCardToMediaItem(v, data.settings.ytProxyUrl), false);
-  };
-
-  const addToUpNextQueue = (v: YouTubeVideoCard) => {
-    const item = videoCardToMediaItem(v, data.settings.ytProxyUrl);
-    setYtQueue((prev) => {
-      const baseItems = prev?.items ? [...prev.items] : watchItem ? [watchItem] : [];
-      if (baseItems.some((x) => x.videoId === item.videoId)) return prev;
-      return { title: prev?.title || "صف پخش اختصاصی شما", items: [...baseItems, item] };
-    });
-    addToast(`«${v.title.slice(0, 32)}...» به صف پخش اضافه شد.`);
-  };
-
-  // FULL Multi-Tab YouTube Channel Opener (Loads Videos + Playlists + Shorts in parallel!)
-  const openChannel = async (channelId?: string) => {
-    if (!channelId) return;
-    setPage("channel");
-    setChannelTab("videos");
-    setChannelSort("latest");
-    setChannelQuery("");
-    setChannelSearchResults(null);
-    setLoadingChannel(true);
-    setChannelData(null);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+  const loadMoreSubscriptionsFeed = useCallback(async () => {
+    if (loadingMoreSubs || !subsContMap.length) return;
+    setLoadingMoreSubs(true);
     try {
-      const ch = await fetchYouTubeChannel(channelId, data.settings.ytProxyUrl, { tab: "all", sort: "latest" });
-      if (ch) setChannelData(ch);
-      else addToast("اطلاعات این کانال دریافت نشد.", { type: "warn" });
+      const batch = subsContMap.slice(0, 5);
+      const rest = subsContMap.slice(5);
+      const settled = await Promise.allSettled(
+        batch.map((entry) =>
+          fetchYouTubeChannel(entry.channelId, data.settings.ytProxyUrl, {
+            tab: "videos",
+            continuation: entry.token,
+          }).then((res) => ({ channelId: entry.channelId, res }))
+        )
+      );
+      const newVideos: YouTubeVideoCard[] = [];
+      const updatedConts = [...rest];
+      for (const r of settled) {
+        if (r.status === "fulfilled" && r.value.res) {
+          if (r.value.res.videos?.length) newVideos.push(...r.value.res.videos);
+          if (r.value.res.continuation) {
+            updatedConts.push({ channelId: r.value.channelId, token: r.value.res.continuation });
+          }
+        }
+      }
+      if (newVideos.length) {
+        setSubsFeed((prev) => {
+          const seen = new Set(prev.map((x) => x.videoId));
+          return [...prev, ...newVideos.filter((x) => !seen.has(x.videoId))];
+        });
+      }
+      setSubsContMap(updatedConts);
     } finally {
-      setLoadingChannel(false);
+      setLoadingMoreSubs(false);
     }
-  };
+  }, [loadingMoreSubs, subsContMap, data.settings.ytProxyUrl]);
+
+  const jumpToSecond = useCallback((sec: number) => {
+    setSeekRequest({ sec: Math.max(0, Math.floor(sec)), nonce: Date.now() + Math.random() });
+  }, []);
+
+  const openWatchVideo = useCallback(
+    (item: MediaItem, keepQueue = false, pushHistory = true) => {
+      if (!keepQueue) setYtQueue(null);
+      setWatchStreamMeta(null);
+      setWatchItem(item);
+      playMediaItem(item, null, { audioOnly: false });
+      setPage("watch");
+      setShowSendToFocus(false);
+      if (pushHistory) pushNavEntry({ page: "watch", watchItem: item });
+      scrollMainToTop();
+    },
+    [playMediaItem, pushNavEntry]
+  );
+
+  const openWatchFromCard = useCallback(
+    (v: YouTubeVideoCard) => {
+      if (v.channelId && subById.get(v.channelId)?.hasNewContent) {
+        markSubscriptionSeen(v.channelId, v.videoId);
+      }
+      openWatchVideo(videoCardToMediaItem(v, data.settings.ytProxyUrl), false, true);
+    },
+    [openWatchVideo, data.settings.ytProxyUrl, subById, markSubscriptionSeen]
+  );
+
+  const addToUpNextQueue = useCallback(
+    (v: YouTubeVideoCard) => {
+      const item = videoCardToMediaItem(v, data.settings.ytProxyUrl);
+      setYtQueue((prev) => {
+        const baseItems = prev?.items ? [...prev.items] : watchItem ? [watchItem] : [];
+        if (baseItems.some((x) => x.videoId === item.videoId)) return prev;
+        return { title: prev?.title || "صف پخش اختصاصی شما", items: [...baseItems, item] };
+      });
+      addToast(`«${v.title.slice(0, 32)}...» به صف پخش اضافه شد.`);
+    },
+    [data.settings.ytProxyUrl, watchItem, addToast]
+  );
+
+  const handleCardToggleWatched = useCallback(
+    (v: YouTubeVideoCard) => {
+      toggleVideoWatched(videoCardToMediaItem(v, data.settings.ytProxyUrl));
+    },
+    [toggleVideoWatched, data.settings.ytProxyUrl]
+  );
+
+  const handleCardToggleLike = useCallback(
+    (v: YouTubeVideoCard) => {
+      toggleYouTubeLike(videoCardToMediaItem(v, data.settings.ytProxyUrl));
+    },
+    [toggleYouTubeLike, data.settings.ytProxyUrl]
+  );
+
+  const handleCardToggleWatchLater = useCallback(
+    (v: YouTubeVideoCard) => {
+      toggleWatchLater(videoCardToMediaItem(v, data.settings.ytProxyUrl));
+    },
+    [toggleWatchLater, data.settings.ytProxyUrl]
+  );
+
+  const handleHoverPrefetch = useCallback(
+    (vid: string) => {
+      prefetchWatchDetails(vid, data.settings.ytProxyUrl);
+    },
+    [data.settings.ytProxyUrl]
+  );
+
+  const openChannel = useCallback(
+    async (channelId?: string, pushHistory = true) => {
+      if (!channelId) return;
+      setPage("channel");
+      if (pushHistory) pushNavEntry({ page: "channel", channelId });
+      setChannelTab("videos");
+      setChannelSort("latest");
+      setChannelQuery("");
+      setChannelSearchResults(null);
+      setLoadingChannel(true);
+      setChannelData(null);
+      scrollMainToTop();
+      try {
+        const ch = await fetchYouTubeChannel(channelId, data.settings.ytProxyUrl, { tab: "all", sort: "latest" });
+        if (ch) {
+          setChannelData(ch);
+          markSubscriptionSeen(channelId, ch.videos?.[0]?.videoId);
+        } else {
+          markSubscriptionSeen(channelId);
+          addToast("اطلاعات این کانال دریافت نشد.", { type: "warn" });
+        }
+      } finally {
+        setLoadingChannel(false);
+      }
+    },
+    [data.settings.ytProxyUrl, markSubscriptionSeen, addToast, pushNavEntry]
+  );
 
   const switchChannelTab = async (nextTab: ChannelSubTab) => {
     setChannelTab(nextTab);
     setChannelSearchResults(null);
     if (!channelData) return;
 
-    // Fetch Live tab lazily on first click (Videos, Playlists & Shorts were already loaded in parallel!)
     if (nextTab === "live" && (!channelData.live || channelData.live.length === 0)) {
       setLoadingChannelTab(true);
       try {
@@ -575,8 +1702,7 @@ export const YouTubeView: React.FC = () => {
     }
   };
 
-
-  const loadMoreChannelItems = async () => {
+  const loadMoreChannelItems = useCallback(async () => {
     if (!channelData || loadingMoreChannel) return;
     const token =
       channelTab === "videos"
@@ -624,9 +1750,9 @@ export const YouTubeView: React.FC = () => {
     } finally {
       setLoadingMoreChannel(false);
     }
-  };
+  }, [channelData, loadingMoreChannel, channelTab, data.settings.ytProxyUrl]);
 
-  const loadMoreSearchItems = async () => {
+  const loadMoreSearchItems = useCallback(async () => {
     if (!searchContinuation || loadingMoreSearch) return;
     setLoadingMoreSearch(true);
     try {
@@ -644,13 +1770,13 @@ export const YouTubeView: React.FC = () => {
     } finally {
       setLoadingMoreSearch(false);
     }
-  };
+  }, [searchContinuation, loadingMoreSearch, query, searchFilter, data.settings.ytProxyUrl, searchSort, searchDuration, searchUpload]);
 
   const loadMoreCommentsList = async () => {
     if (!watchItem?.videoId || !commentsContinuation || loadingMoreComments) return;
     setLoadingMoreComments(true);
     try {
-      const res = await fetchYouTubeComments(watchItem.videoId, data.settings.ytProxyUrl, commentsContinuation);
+      const res = await fetchYouTubeComments(watchItem.videoId, data.settings.ytProxyUrl, commentsContinuation, commentsSort);
       setComments((prev) => {
         const seen = new Set(prev.map((c) => c.id));
         return [...prev, ...res.comments.filter((c) => !seen.has(c.id))];
@@ -667,7 +1793,7 @@ export const YouTubeView: React.FC = () => {
       const pl = await fetchYouTubePlaylistItems(playlistId, data.settings.ytProxyUrl);
       if (pl && pl.items.length > 0) {
         setYtQueue({ title: pl.title || fallbackTitle || "پلی‌لیست یوتیوب", items: pl.items });
-        openWatchVideo(pl.items[0], true);
+        openWatchVideo(pl.items[0], true, true);
       } else {
         addToast("امکان باز کردن این پلی‌لیست وجود نداشت.", { type: "warn" });
       }
@@ -729,6 +1855,7 @@ export const YouTubeView: React.FC = () => {
       sort?: YouTubeSearchSort;
       duration?: YouTubeSearchDuration;
       upload?: YouTubeSearchUpload;
+      pushHistory?: boolean;
     }
   ) => {
     const clean = rawQ.trim();
@@ -758,11 +1885,12 @@ export const YouTubeView: React.FC = () => {
             videoId: parsed.videoId,
             playlistId: parsed.playlistId,
             url: parsed.canonicalUrl,
-            thumbnail: meta.thumbnail || getThumbnailUrl(parsed.videoId, data.settings.ytProxyUrl),
+            thumbnail: meta.thumbnail || getFastThumbnailUrl(parsed.videoId, ytMode, data.settings.ytProxyUrl),
             addedAt: Date.now(),
             updatedAt: Date.now(),
           },
-          false
+          false,
+          true
         );
       } finally {
         setLoadingFeed(false);
@@ -771,6 +1899,8 @@ export const YouTubeView: React.FC = () => {
     }
 
     setPage("search");
+    if (overrides?.pushHistory !== false) pushNavEntry({ page: "search", query: clean });
+    scrollMainToTop();
     setLoadingFeed(true);
     setFeedError("");
     try {
@@ -789,6 +1919,103 @@ export const YouTubeView: React.FC = () => {
     } finally {
       setLoadingFeed(false);
     }
+  };
+
+  // Keep liveStateRef continuously up-to-date so Back/Forward snapshots capture exact state & scroll!
+  liveStateRef.current = {
+    page,
+    watchItem,
+    ytQueue,
+    channelId: channelData?.channelId || null,
+    channelData,
+    channelTab,
+    channelSort,
+    channelQuery,
+    channelSearchResults,
+    query,
+    searchFilter,
+    searchSort,
+    searchDuration,
+    searchUpload,
+    searchChannels,
+    searchPlaylists,
+    searchContinuation,
+    activeChipId,
+    activeFeedMode,
+    feedVideos,
+    feedContinuation,
+    feedPageIdx,
+    feedHasMore,
+  };
+
+  // Wire up FULL State-Preserving Back/Forward snapshot restoration (0ms instant restore + exact scrollTop!)
+  restoreNavRef.current = (snap: NavSnapshot) => {
+    const restoreScroll = () => {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => setMainScrollTop(snap.scrollTop || 0, false));
+      });
+    };
+
+    if (snap.page === "watch" && snap.watchItem) {
+      if (snap.ytQueue !== undefined) setYtQueue(snap.ytQueue);
+      openWatchVideo(snap.watchItem, Boolean(snap.ytQueue), false);
+      restoreScroll();
+      return;
+    }
+
+    if (snap.page === "channel") {
+      if (snap.channelData) {
+        setPage("channel");
+        setChannelData(snap.channelData);
+        setChannelTab(snap.channelTab || "videos");
+        setChannelSort(snap.channelSort || "latest");
+        setChannelQuery(snap.channelQuery || "");
+        setChannelSearchResults(snap.channelSearchResults ?? null);
+        setLoadingChannel(false);
+        restoreScroll();
+        return;
+      }
+      if (snap.channelId) {
+        openChannel(snap.channelId, false);
+        return;
+      }
+    }
+
+    if (snap.page === "search") {
+      setQuery(snap.query || "");
+      if (snap.searchFilter) setSearchFilter(snap.searchFilter);
+      if (snap.searchSort) setSearchSort(snap.searchSort);
+      if (snap.searchDuration) setSearchDuration(snap.searchDuration);
+      if (snap.searchUpload) setSearchUpload(snap.searchUpload);
+      if (snap.feedVideos && snap.feedVideos.length > 0) {
+        setPage("search");
+        setFeedVideos(snap.feedVideos);
+        setSearchChannels(snap.searchChannels || []);
+        setSearchPlaylists(snap.searchPlaylists || []);
+        setSearchContinuation(snap.searchContinuation || "");
+        restoreScroll();
+        return;
+      }
+      if (snap.query) {
+        runSearch(snap.query, { pushHistory: false });
+        return;
+      }
+    }
+
+    if (snap.page === "home" && snap.feedVideos && snap.feedVideos.length > 0) {
+      setPage("home");
+      if (snap.activeChipId) setActiveChipId(snap.activeChipId);
+      if (snap.activeFeedMode) setActiveFeedMode(snap.activeFeedMode);
+      setFeedVideos(snap.feedVideos);
+      setFeedContinuation(snap.feedContinuation || "");
+      if (snap.feedPageIdx) setFeedPageIdx(snap.feedPageIdx);
+      if (snap.feedHasMore !== undefined) setFeedHasMore(snap.feedHasMore);
+      restoreScroll();
+      return;
+    }
+
+    setPage(snap.page);
+    restoreScroll();
   };
 
   // Merged Watch Metadata & Chapters
@@ -810,41 +2037,71 @@ export const YouTubeView: React.FC = () => {
       ? watchStreamMeta.related
       : feedVideos.filter((v) => v.videoId !== watchItem?.videoId).slice(0, 12);
 
-  const activeChapterIdx = useMemo(() => {
-    if (!mergedChapters.length) return -1;
-    let idx = 0;
-    for (let i = 0; i < mergedChapters.length; i++) {
-      if (mp.currentTime >= mergedChapters[i].timeSec) idx = i;
-    }
-    return idx;
-  }, [mergedChapters, mp.currentTime]);
-
+  const titleBidi = getBidiTextClasses(mergedTitle);
+  const descBidi = getBidiTextClasses(mergedDesc);
   const currentVideoNotes = watchItem?.videoId ? data.youtubeVideoNotes?.[watchItem.videoId] || [] : [];
 
-  const handleVideoEnded = () => {
+  // Compute Next & Previous Video for Auto-Next, Player Buttons & Always-On-Top PiP!
+  const nextCandidate = useMemo<{ type: "queue"; item: MediaItem } | { type: "card"; card: YouTubeVideoCard } | null>(() => {
     if (ytQueue && watchItem) {
       const idx = ytQueue.items.findIndex((x) => x.videoId === watchItem.videoId);
       if (idx >= 0 && idx + 1 < ytQueue.items.length) {
-        openWatchVideo(ytQueue.items[idx + 1], true);
+        return { type: "queue", item: ytQueue.items[idx + 1] };
+      }
+    }
+    if (mergedRelated.length > 0) {
+      return { type: "card", card: mergedRelated[0] };
+    }
+    return null;
+  }, [ytQueue, watchItem, mergedRelated]);
+
+  const nextCandidateTitle = nextCandidate
+    ? nextCandidate.type === "queue"
+      ? nextCandidate.item.title
+      : nextCandidate.card.title
+    : "";
+
+  const prevCandidateTitle = useMemo(() => {
+    if (ytQueue && watchItem) {
+      const idx = ytQueue.items.findIndex((x) => x.videoId === watchItem.videoId);
+      if (idx > 0) return ytQueue.items[idx - 1].title;
+    }
+    for (let i = navIdx - 1; i >= 0; i--) {
+      const s = navStack[i];
+      if (s?.page === "watch" && s.watchItem) return s.watchItem.title;
+    }
+    return "";
+  }, [ytQueue, watchItem, navIdx, navStack]);
+
+  const handlePlayNextVideo = useCallback(() => {
+    if (!nextCandidate) return;
+    if (nextCandidate.type === "queue") {
+      openWatchVideo(nextCandidate.item, true, true);
+    } else {
+      openWatchFromCard(nextCandidate.card);
+    }
+  }, [nextCandidate, openWatchVideo, openWatchFromCard]);
+
+  const handlePlayPrevVideo = useCallback(() => {
+    if (ytQueue && watchItem) {
+      const idx = ytQueue.items.findIndex((x) => x.videoId === watchItem.videoId);
+      if (idx > 0) {
+        openWatchVideo(ytQueue.items[idx - 1], true, true);
         return;
       }
     }
-    if (autoplayNext && mergedRelated.length > 0) {
-      openWatchFromCard(mergedRelated[0]);
+    // Otherwise jump back to previous watched video in nav stack
+    for (let i = navIdxRef.current - 1; i >= 0; i--) {
+      const s = navStackRef.current[i];
+      if (s?.page === "watch" && s.watchItem) {
+        goBack();
+        return;
+      }
     }
-  };
+  }, [ytQueue, watchItem, openWatchVideo, goBack]);
 
-  const isWatchLater = (vid?: string) =>
-    Boolean(vid && data.youtubeWatchLater.some((x) => x.videoId === vid));
-
-  const isLiked = (vid?: string) =>
-    Boolean(vid && data.youtubeLikedVideos.some((x) => x.videoId === vid));
-
-  const isSubscribed = (cid?: string) =>
-    Boolean(cid && data.youtubeSubscriptions.some((c) => c.channelId === cid));
-
-  const isPlaylistSaved = (pid: string) =>
-    data.youtubeSavedPlaylists.some((p) => p.playlistId === pid);
+  const isSubscribed = (cid?: string) => Boolean(cid && subById.has(cid));
+  const isPlaylistSaved = (pid: string) => data.youtubeSavedPlaylists.some((p) => p.playlistId === pid);
 
   const sendToFocusPlaylist = (playlistId: string, item: MediaItem) => {
     addMediaItemsToPlaylist(playlistId, [item]);
@@ -854,211 +2111,82 @@ export const YouTubeView: React.FC = () => {
 
   const visibleFeedVideos = useMemo(
     () => (hideWatched ? feedVideos.filter((v) => !isVideoWatched(v.videoId)) : feedVideos),
-    [feedVideos, hideWatched, watchProgressMap]
+    [feedVideos, hideWatched, isVideoWatched]
   );
 
   const visibleChannelVideos = useMemo(() => {
     const base = channelSearchResults !== null ? channelSearchResults : channelData?.videos || [];
     return hideWatched ? base.filter((v) => !isVideoWatched(v.videoId)) : base;
-  }, [channelData?.videos, channelSearchResults, hideWatched, watchProgressMap]);
+  }, [channelData?.videos, channelSearchResults, hideWatched, isVideoWatched]);
 
-  const watchedTotalCount = Object.keys(watchProgressMap).length;
+  const visibleSubsFeed = useMemo(
+    () => (hideWatched ? subsFeed.filter((v) => !isVideoWatched(v.videoId)) : subsFeed),
+    [subsFeed, hideWatched, isVideoWatched]
+  );
 
-  const renderVideoCard = (v: YouTubeVideoCard, compactShort = false) => {
-    const savedWL = isWatchLater(v.videoId);
-    const liked = isLiked(v.videoId);
+  const renderCard = (v: YouTubeVideoCard, compactShort = false) => {
+    const watched = isVideoWatched(v.videoId);
     const pct = getWatchPercent(v.videoId);
     const prog = watchProgressMap[v.videoId];
-
+    const thumb = getFastThumbnailUrl(v.videoId, ytMode, data.settings.ytProxyUrl, compactShort) || v.thumbnail;
     return (
-      <article
+      <YouTubeVideoCardItem
         key={v.videoId}
-        onMouseEnter={() => prefetchWatchDetails(v.videoId, data.settings.ytProxyUrl)}
-        className="group flex flex-col gap-2.5 min-w-0"
-      >
-        <div
-          className={clsx(
-            "relative rounded-2xl overflow-hidden bg-surface-2 border border-line/70 shadow-xs",
-            compactShort ? "aspect-[9/16]" : "aspect-video"
-          )}
-        >
-          <button
-            type="button"
-            onClick={() => openWatchFromCard(v)}
-            className="w-full h-full block text-right"
-          >
-            <img
-              src={v.thumbnail || getThumbnailUrl(v.videoId, data.settings.ytProxyUrl)}
-              alt={v.title}
-              loading="lazy"
-              className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300"
-            />
-          </button>
-
-          {/* Watched Badge (including real imported YouTube Watch History!) */}
-          {pct > 0 && (
-            <span className="pointer-events-none absolute top-2 right-2 px-2 py-0.5 rounded-md bg-black/80 backdrop-blur-xs text-white text-[10px] font-bold inline-flex items-center gap-1">
-              <Eye className="w-3 h-3 text-red-400" />
-              <span>{prog?.fromYouTubeImport ? "دیده شده در YT" : pct >= 90 ? "دیده شده" : `${toFaDigits(pct)}٪`}</span>
-            </span>
-          )}
-
-          {/* Duration / LIVE pill */}
-          {v.isLive || v.durationSec === -1 ? (
-            <span className="pointer-events-none absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-red-600 text-white text-[10px] font-bold tracking-wide">
-              LIVE
-            </span>
-          ) : v.durationSec > 0 && !compactShort ? (
-            <span
-              className="pointer-events-none absolute bottom-2 left-2 px-1.5 py-0.5 rounded-md bg-black/80 backdrop-blur-xs text-white text-[11px] font-tnum font-bold"
-              dir="ltr"
-            >
-              {formatDuration(v.durationSec)}
-            </span>
-          ) : null}
-
-          {/* Quick Hover / Touch Actions: Like, Watch Later, Add to Queue */}
-          <div className="absolute top-2 left-2 flex items-center gap-1">
-            <button
-              type="button"
-              title="افزودن به صف پخش بعدی"
-              onClick={(e) => {
-                e.stopPropagation();
-                addToUpNextQueue(v);
-              }}
-              className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl backdrop-blur-md bg-black/70 text-white hover:bg-black flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition"
-            >
-              <ListPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            </button>
-
-            <button
-              type="button"
-              title={liked ? "حذف لایک" : "پسندیدم"}
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleYouTubeLike(videoCardToMediaItem(v, data.settings.ytProxyUrl));
-              }}
-              className={clsx(
-                "w-7 h-7 sm:w-8 sm:h-8 rounded-xl backdrop-blur-md flex items-center justify-center transition",
-                liked
-                  ? "bg-danger text-white opacity-100"
-                  : "bg-black/70 text-white hover:bg-black opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-              )}
-            >
-              <Heart className={clsx("w-3.5 h-3.5 sm:w-4 sm:h-4", liked && "fill-current")} />
-            </button>
-
-            <button
-              type="button"
-              title={savedWL ? "حذف از تماشای بعدی" : "تماشای بعدی"}
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleWatchLater(videoCardToMediaItem(v, data.settings.ytProxyUrl));
-              }}
-              className={clsx(
-                "w-7 h-7 sm:w-8 sm:h-8 rounded-xl backdrop-blur-md flex items-center justify-center transition",
-                savedWL
-                  ? "bg-accent text-accent-fg opacity-100"
-                  : "bg-black/70 text-white hover:bg-black opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-              )}
-            >
-              {savedWL ? <BookmarkCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
-            </button>
-          </div>
-
-          {/* Official YouTube-Style Red Watch Progress Bar */}
-          {pct > 0 && (
-            <div className="pointer-events-none absolute bottom-0 inset-x-0 h-1 bg-white/25">
-              <div className="h-full bg-red-600 transition-all" style={{ width: `${pct}%` }} />
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-start gap-2.5 px-0.5">
-          {!compactShort && (
-            <button
-              type="button"
-              disabled={!v.channelId}
-              onClick={() => openChannel(v.channelId)}
-              title={v.channel}
-              className="w-9 h-9 rounded-full bg-surface-2 border border-line overflow-hidden flex items-center justify-center shrink-0 mt-0.5 text-xs font-bold text-ink-2 hover:ring-2 hover:ring-accent/40 transition"
-            >
-              {v.channelAvatar ? (
-                <img src={v.channelAvatar} alt="" loading="lazy" className="w-full h-full object-cover" />
-              ) : (
-                (v.channel || "Y").charAt(0).toUpperCase()
-              )}
-            </button>
-          )}
-
-          <div className="min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={() => openWatchFromCard(v)}
-              className="text-right text-[13.5px] font-bold text-ink-1 hover:text-accent line-clamp-2 leading-5 transition"
-            >
-              {v.title}
-            </button>
-
-            {!compactShort && (
-              <button
-                type="button"
-                disabled={!v.channelId}
-                onClick={() => openChannel(v.channelId)}
-                className="mt-1 flex items-center gap-1 text-xs text-ink-2 hover:text-ink-1 truncate max-w-full"
-              >
-                <span className="truncate">{v.channel || "YouTube"}</span>
-                {v.channelVerified && <CheckCircle2 className="w-3.5 h-3.5 text-ink-3 shrink-0" />}
-              </button>
-            )}
-
-            <div className="flex items-center gap-1.5 text-[11px] text-ink-3 mt-0.5 font-tnum truncate">
-              {v.views ? <span>{formatCompactCount(v.views)} بازدید</span> : null}
-              {v.views && v.uploadedText ? <span>·</span> : null}
-              {v.uploadedText ? <span className="truncate">{formatRelativeTimeFa(v.uploadedText)}</span> : null}
-            </div>
-          </div>
-        </div>
-      </article>
+        v={v}
+        compactShort={compactShort}
+        thumbSrc={thumb}
+        watchPct={pct}
+        isWatched={watched}
+        fromYtImport={Boolean(prog?.fromYouTubeImport)}
+        isNewSubUpload={newUploadVideoIdSet.has(v.videoId)}
+        liked={likedIdSet.has(v.videoId)}
+        savedWL={watchLaterIdSet.has(v.videoId)}
+        onWatch={openWatchFromCard}
+        onOpenChannel={(cid) => openChannel(cid, true)}
+        onHoverPrefetch={handleHoverPrefetch}
+        onToggleWatched={handleCardToggleWatched}
+        onToggleLike={handleCardToggleLike}
+        onToggleWatchLater={handleCardToggleWatchLater}
+        onAddQueue={addToUpNextQueue}
+      />
     );
-  };
-
-  // Render clickable timestamp links inside video descriptions
-  const renderDescriptionWithTimestamps = (rawDesc: string) => {
-    const clean = rawDesc.replace(/<[^>]+>/g, " ").trim();
-    const parts = clean.split(/(\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b)/g);
-    return parts.map((part, i) => {
-      if (/^(?:\d{1,2}:)?\d{1,2}:\d{2}$/.test(part)) {
-        const segs = part.split(":").map(Number);
-        const sec = segs.length === 3 ? segs[0] * 3600 + segs[1] * 60 + segs[2] : segs[0] * 60 + segs[1];
-        return (
-          <button
-            key={i}
-            type="button"
-            onClick={() => jumpToSecond(sec)}
-            className="text-accent font-tnum font-bold hover:underline mx-0.5"
-          >
-            {part}
-          </button>
-        );
-      }
-      return <React.Fragment key={i}>{part}</React.Fragment>;
-    });
   };
 
   return (
     <div className="max-w-[1480px] mx-auto flex flex-col gap-4 sm:gap-5">
       {/* =========================================================
-          TOP YOUTUBE STUDIO BAR (100% RESPONSIVE)
+          TOP YOUTUBE PRO STUDIO BAR (WITH BACK / FORWARD NAVIGATION!)
          ========================================================= */}
       <div className="flex flex-col gap-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          {/* Right: Brand + Scrollable Navigation Tabs */}
-          <div className="flex items-center gap-2.5 min-w-0">
+          {/* Right: Back/Forward + Brand + Scrollable Tabs */}
+          <div className="flex items-center gap-2 min-w-0">
+            {/* Full Browser-Grade Back & Forward Controls */}
+            <div className="flex items-center gap-1 bg-surface border border-line rounded-full p-0.5 shrink-0">
+              <button
+                type="button"
+                disabled={!canGoBack}
+                onClick={goBack}
+                title="بازگشت به صفحه/تب قبلی (Alt + →)"
+                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ink-1 hover:bg-surface-2 disabled:opacity-30 disabled:pointer-events-none transition"
+              >
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={!canGoForward}
+                onClick={goForward}
+                title="رفتن به صفحه/تب بعدی (Alt + ←)"
+                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ink-1 hover:bg-surface-2 disabled:opacity-30 disabled:pointer-events-none transition"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => {
-                setPage("home");
+                navigateTab("home");
                 if (hasPersonalProfile) loadForYouFeed(region);
                 else loadRandomFeed(region);
               }}
@@ -1067,26 +2195,26 @@ export const YouTubeView: React.FC = () => {
               <span className="w-8 h-8 rounded-xl bg-red-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition">
                 <Youtube className="w-4.5 h-4.5" />
               </span>
-              <span className="text-[16px] font-bold text-ink-1 tracking-tight hidden sm:inline">YouTube Pro</span>
+              <span className="text-[15.5px] font-bold text-ink-1 tracking-tight hidden sm:inline">YouTube Pro</span>
             </button>
 
             <nav className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 flex-1 min-w-0">
               {(
                 [
-                  ["home", hasPersonalProfile ? "برای شما" : "خانه", hasPersonalProfile ? Sparkles : Home],
-                  ["subscriptions", `اشتراک‌ها${data.youtubeSubscriptions.length ? ` (${toFaDigits(data.youtubeSubscriptions.length)})` : ""}`, Tv],
-                  ["liked", `لایک‌ها${data.youtubeLikedVideos.length ? ` (${toFaDigits(data.youtubeLikedVideos.length)})` : ""}`, Heart],
-                  ["myPlaylists", `پلی‌لیست‌ها${data.youtubeSavedPlaylists.length ? ` (${toFaDigits(data.youtubeSavedPlaylists.length)})` : ""}`, ListVideo],
-                  ["watchLater", `تماشای بعدی${data.youtubeWatchLater.length ? ` (${toFaDigits(data.youtubeWatchLater.length)})` : ""}`, Clock],
-                  ["history", `تاریخچه${watchedTotalCount ? ` (${toFaDigits(watchedTotalCount)})` : ""}`, History],
-                ] as Array<[YtPage, string, React.FC<{ className?: string }>]>
-              ).map(([id, label, Icon]) => (
+                  ["home", hasPersonalProfile ? "برای شما" : "خانه", hasPersonalProfile ? Sparkles : Home, 0],
+                  ["subscriptions", `اشتراک‌ها${data.youtubeSubscriptions.length ? ` (${toFaDigits(data.youtubeSubscriptions.length)})` : ""}`, Tv, unreadSubsCount],
+                  ["liked", `لایک‌ها${data.youtubeLikedVideos.length ? ` (${toFaDigits(data.youtubeLikedVideos.length)})` : ""}`, Heart, 0],
+                  ["myPlaylists", `پلی‌لیست‌ها${data.youtubeSavedPlaylists.length ? ` (${toFaDigits(data.youtubeSavedPlaylists.length)})` : ""}`, ListVideo, 0],
+                  ["watchLater", `تماشای بعدی${data.youtubeWatchLater.length ? ` (${toFaDigits(data.youtubeWatchLater.length)})` : ""}`, Clock, 0],
+                  ["history", `تاریخچه${watchedTotalCount ? ` (${toFaDigits(watchedTotalCount)})` : ""}`, History, 0],
+                ] as Array<[YtPage, string, React.FC<{ className?: string }>, number]>
+              ).map(([id, label, Icon, badgeCount]) => (
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setPage(id)}
+                  onClick={() => navigateTab(id)}
                   className={clsx(
-                    "inline-flex items-center gap-1.5 h-9 px-3 rounded-full text-xs transition font-tnum whitespace-nowrap shrink-0",
+                    "relative inline-flex items-center gap-1.5 h-9 px-3 rounded-full text-xs transition font-tnum whitespace-nowrap shrink-0",
                     page === id
                       ? "bg-surface-2 text-ink-1 font-bold border border-line-strong"
                       : "text-ink-2 hover:bg-surface-2/60 hover:text-ink-1"
@@ -1094,13 +2222,21 @@ export const YouTubeView: React.FC = () => {
                 >
                   <Icon className={clsx("w-3.5 h-3.5", id === "home" && hasPersonalProfile && "text-accent")} />
                   <span>{label}</span>
+                  {badgeCount > 0 && (
+                    <span
+                      title={`${toFaDigits(badgeCount)} کانال ویدیوی جدید منتشر کرده`}
+                      className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold animate-pulse"
+                    >
+                      {toFaDigits(badgeCount)}
+                    </span>
+                  )}
                 </button>
               ))}
             </nav>
           </div>
 
-          {/* Left: Pill Search Bar + Quick Mode + Region + Settings */}
-          <div className="flex items-center gap-2 w-full lg:max-w-lg">
+          {/* Left: Pill Search Bar + Region + Settings */}
+          <div className="flex items-center gap-2 w-full lg:max-w-md xl:max-w-lg">
             <div ref={searchBoxRef} className="relative flex-1 min-w-0">
               <form
                 onSubmit={(e) => {
@@ -1142,20 +2278,23 @@ export const YouTubeView: React.FC = () => {
 
               {showSuggestions && suggestions.length > 0 && (
                 <div className="absolute top-12 inset-x-0 z-50 rounded-2xl elevated-card py-1.5 overflow-hidden animate-fade">
-                  {suggestions.map((sug) => (
-                    <button
-                      key={sug}
-                      type="button"
-                      onClick={() => {
-                        setQuery(sug);
-                        runSearch(sug);
-                      }}
-                      className="w-full px-4 py-2 text-right text-xs text-ink-1 hover:bg-surface-2 flex items-center gap-2.5 transition"
-                    >
-                      <Search className="w-3.5 h-3.5 text-ink-3 shrink-0" />
-                      <span className="truncate">{sug}</span>
-                    </button>
-                  ))}
+                  {suggestions.map((sug) => {
+                    const sb = getBidiTextClasses(sug);
+                    return (
+                      <button
+                        key={sug}
+                        type="button"
+                        onClick={() => {
+                          setQuery(sug);
+                          runSearch(sug);
+                        }}
+                        className="w-full px-4 py-2 text-right text-xs text-ink-1 hover:bg-surface-2 flex items-center gap-2.5 transition"
+                      >
+                        <Search className="w-3.5 h-3.5 text-ink-3 shrink-0" />
+                        <span dir={sb.dir} className={clsx("truncate flex-1", sb.className)}>{sug}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1197,12 +2336,12 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v3.9)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.2)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
-                  ? "حالت فعال: پلیر رسمی یوتیوب (ثبت خودکار در تاریخچه اکانت یوتیوب + کیفیت 4K)"
-                  : "حالت فعال: ریلی بدون فیلتر کلودفلر"}
+                  ? "حالت فعال: پلیر رسمی یوتیوب (ثبت آنی در تاریخچه + CDN مستقیم + 4K)"
+                  : "حالت فعال: ریلی بدون تبلیغ و بدون فیلتر کلودفلر"}
               </span>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
@@ -1213,19 +2352,19 @@ export const YouTubeView: React.FC = () => {
                   onChange={(e) => updateSettings({ ytMode: e.target.value as YouTubeEngineMode })}
                   className="sb-field"
                 >
-                  <option value="direct">پلیر رسمی یوتیوب (ثبت در تاریخچه + 4K + پرسرعت)</option>
-                  <option value="auto">ریلی بدون فیلتر کلودفلر (خودکار)</option>
+                  <option value="direct">پلیر رسمی یوتیوب (ثبت آنی در تاریخچه + 4K + فوق‌سریع)</option>
+                  <option value="auto">ریلی بدون تبلیغ کلودفلر (خودکار)</option>
                   <option value="proxy">فقط پروکسی بدون فیلتر</option>
                 </select>
               </div>
               <div className="md:col-span-6">
-                <label className="sb-label">آدرس Cloudflare Worker اختصاصی (جستجو، کانال‌ها، فصل‌بندی و ریلی)</label>
+                <label className="sb-label">آدرس Cloudflare Worker اختصاصی</label>
                 <input
                   dir="ltr"
                   value={proxyDraft}
                   onChange={(e) => setProxyDraft(e.target.value)}
                   placeholder={effectiveProxy || "https://second-brain-yt.arminabdijs.workers.dev"}
-                  className="sb-field font-tnum"
+                  className="sb-field font-en"
                 />
               </div>
               <div className="md:col-span-2">
@@ -1262,8 +2401,17 @@ export const YouTubeView: React.FC = () => {
                         : `کشف تصادفی${randomTopics.length ? ` · ${randomTopics.join(" · ")}` : ""}`}
                     </span>
                     <span className="px-2 py-0.5 rounded-full bg-ok-soft text-ok text-[10px] font-bold">
-                      {ytMode === "direct" ? "همگام با تاریخچه یوتیوب" : "ریلی بدون فیلتر"}
+                      {ytMode === "direct" ? "همگام آنی با تاریخچه یوتیوب" : "ریلی بدون تبلیغ"}
                     </span>
+                    {unreadSubsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => navigateTab("subscriptions")}
+                        className="px-2 py-0.5 rounded-full bg-red-600/20 text-red-400 border border-red-500/30 text-[10px] font-bold hover:bg-red-600 hover:text-white transition"
+                      >
+                        {toFaDigits(unreadSubsCount)} کانال ویدیوی جدید دارد!
+                      </button>
+                    )}
                   </div>
                   <div className="text-[11px] text-ink-3 truncate mt-0.5 font-tnum">
                     {hasPersonalProfile
@@ -1402,19 +2550,26 @@ export const YouTubeView: React.FC = () => {
                 <>
                   {personalizedChips.map((chip) => {
                     const active = activeChipId === chip.id;
+                    const chSub = chip.channelId ? subById.get(chip.channelId) : undefined;
+                    const hasNew = Boolean(chSub?.hasNewContent);
                     return (
                       <button
                         key={chip.id}
                         type="button"
                         onClick={() => handleSelectPersonalizedChip(chip)}
                         className={clsx(
-                          "h-8 px-3.5 rounded-full text-xs font-bold whitespace-nowrap border transition shrink-0",
+                          "relative inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-xs font-bold whitespace-nowrap border transition shrink-0",
                           active
                             ? "bg-ink-1 text-app border-ink-1"
+                            : hasNew
+                            ? "bg-surface text-ink-1 border-red-500/50 hover:bg-surface-2"
                             : "bg-surface text-ink-2 border-line hover:bg-surface-2 hover:text-ink-1"
                         )}
                       >
-                        {chip.label}
+                        {hasNew && (
+                          <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" />
+                        )}
+                        <span>{chip.label}</span>
                       </button>
                     );
                   })}
@@ -1551,15 +2706,6 @@ export const YouTubeView: React.FC = () => {
                   <Filter className="w-3.5 h-3.5" />
                   <span>فیلترهای پیشرفته</span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => setPage("home")}
-                  className="text-xs text-ink-2 hover:text-ink-1 inline-flex items-center gap-1"
-                >
-                  <ArrowRight className="w-3.5 h-3.5" />
-                  <span>خانه</span>
-                </button>
               </div>
             </div>
 
@@ -1627,11 +2773,10 @@ export const YouTubeView: React.FC = () => {
       </div>
 
       {/* =========================================================
-          PAGE 1: PRO CINEMA WATCH PAGE (THEATER + FOCUS + CHAPTERS + TIMESTAMP NOTES)
+          PAGE 1: PRO CINEMA WATCH PAGE
          ========================================================= */}
       {page === "watch" && watchItem && (
         <div className="flex flex-col gap-5">
-          {/* Theater Mode Full-Width Stage */}
           {theaterMode && (
             <div className="w-full">
               <SmartMediaPlayer
@@ -1641,8 +2786,13 @@ export const YouTubeView: React.FC = () => {
                 onToggleTheater={() => setTheaterMode((v) => !v)}
                 focusCinema={focusCinema}
                 onToggleFocusCinema={() => setFocusCinema((v) => !v)}
+                autoplayNext={autoplayNext}
+                prevItemTitle={prevCandidateTitle}
+                nextItemTitle={nextCandidateTitle}
+                onPrevOverride={handlePlayPrevVideo}
+                onNextOverride={handlePlayNextVideo}
                 onResolvedStream={(st) => setWatchStreamMeta(st)}
-                onEndedOverride={handleVideoEnded}
+                onEndedOverride={handlePlayNextVideo}
                 onCaptureTimestamp={(sec) => {
                   setNoteCapturedSec(Math.floor(sec));
                   addToast(`زمان ${formatDuration(sec) || "0:00"} برای یادداشت ثبت شد.`);
@@ -1661,8 +2811,13 @@ export const YouTubeView: React.FC = () => {
                   onToggleTheater={() => setTheaterMode((v) => !v)}
                   focusCinema={focusCinema}
                   onToggleFocusCinema={() => setFocusCinema((v) => !v)}
+                  autoplayNext={autoplayNext}
+                  prevItemTitle={prevCandidateTitle}
+                nextItemTitle={nextCandidateTitle}
+                  onPrevOverride={handlePlayPrevVideo}
+                  onNextOverride={handlePlayNextVideo}
                   onResolvedStream={(st) => setWatchStreamMeta(st)}
-                  onEndedOverride={handleVideoEnded}
+                  onEndedOverride={handlePlayNextVideo}
                   onCaptureTimestamp={(sec) => {
                     setNoteCapturedSec(Math.floor(sec));
                     addToast(`زمان ${formatDuration(sec) || "0:00"} برای یادداشت ثبت شد.`);
@@ -1672,7 +2827,10 @@ export const YouTubeView: React.FC = () => {
 
               {/* Title + Channel + Actions */}
               <div className="flex flex-col gap-3.5 px-0.5">
-                <h1 className="text-base sm:text-[19px] font-bold text-ink-1 leading-snug">
+                <h1
+                  dir={titleBidi.dir}
+                  className={clsx(titleBidi.className, "text-base sm:text-[19px] font-bold text-ink-1 leading-snug")}
+                >
                   {mergedTitle}
                 </h1>
 
@@ -1681,7 +2839,7 @@ export const YouTubeView: React.FC = () => {
                     <button
                       type="button"
                       disabled={!mergedChannelId}
-                      onClick={() => openChannel(mergedChannelId)}
+                      onClick={() => openChannel(mergedChannelId, true)}
                       className="w-10 h-10 rounded-full bg-surface-2 border border-line overflow-hidden flex items-center justify-center font-bold text-sm text-ink-2 shrink-0 hover:ring-2 hover:ring-accent/40 transition"
                     >
                       {mergedChannelAvatar ? (
@@ -1695,7 +2853,7 @@ export const YouTubeView: React.FC = () => {
                       <button
                         type="button"
                         disabled={!mergedChannelId}
-                        onClick={() => openChannel(mergedChannelId)}
+                        onClick={() => openChannel(mergedChannelId, true)}
                         className="flex items-center gap-1 text-sm font-bold text-ink-1 hover:text-accent truncate"
                       >
                         <span className="truncate">{mergedChannel}</span>
@@ -1747,13 +2905,13 @@ export const YouTubeView: React.FC = () => {
                       onClick={() => toggleYouTubeLike({ ...watchItem, title: mergedTitle || watchItem.title, channel: mergedChannel })}
                       className={clsx(
                         "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-xs font-bold font-tnum transition",
-                        isLiked(watchItem.videoId)
+                        likedIdSet.has(watchItem.videoId || watchItem.id)
                           ? "bg-danger-soft border-danger-border text-danger"
                           : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
                       )}
                     >
-                      <ThumbsUp className={clsx("w-3.5 h-3.5", isLiked(watchItem.videoId) && "fill-current")} />
-                      <span>{mergedLikes > 0 ? formatCompactCount(mergedLikes) : isLiked(watchItem.videoId) ? "پسندیدید" : "پسندیدن"}</span>
+                      <ThumbsUp className={clsx("w-3.5 h-3.5", likedIdSet.has(watchItem.videoId || watchItem.id) && "fill-current")} />
+                      <span>{mergedLikes > 0 ? formatCompactCount(mergedLikes) : likedIdSet.has(watchItem.videoId || watchItem.id) ? "پسندیدید" : "پسندیدن"}</span>
                     </button>
 
                     <button
@@ -1761,17 +2919,31 @@ export const YouTubeView: React.FC = () => {
                       onClick={() => toggleWatchLater(watchItem)}
                       className={clsx(
                         "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-xs font-bold transition",
-                        isWatchLater(watchItem.videoId)
+                        watchLaterIdSet.has(watchItem.videoId || watchItem.id)
                           ? "bg-accent-soft border-accent-border text-accent"
                           : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
                       )}
                     >
-                      {isWatchLater(watchItem.videoId) ? (
+                      {watchLaterIdSet.has(watchItem.videoId || watchItem.id) ? (
                         <BookmarkCheck className="w-3.5 h-3.5" />
                       ) : (
                         <Clock className="w-3.5 h-3.5" />
                       )}
                       <span>تماشای بعدی</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleVideoWatched(watchItem)}
+                      className={clsx(
+                        "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-xs font-bold transition",
+                        isVideoWatched(watchItem.videoId)
+                          ? "bg-ok-soft border-ok-border text-ok"
+                          : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
+                      )}
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>{isVideoWatched(watchItem.videoId) ? "دیده شده" : "علامت دیده شده"}</span>
                     </button>
 
                     <div className="relative">
@@ -1819,129 +2991,23 @@ export const YouTubeView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Interactive Video Chapters Bar (Auto-extracted from YouTube!) */}
-              {mergedChapters.length > 0 && (
-                <section className="rounded-2xl surface-card p-4 flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
-                      <BookOpen className="w-4 h-4 text-accent" />
-                      <span>فصل‌بندی ویدیو ({toFaDigits(mergedChapters.length)} بخش)</span>
-                    </h3>
-                    <span className="text-[11px] text-ink-3">برای پرش مستقیم کلیک کنید</span>
-                  </div>
-                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-                    {mergedChapters.map((ch, idx) => {
-                      const active = idx === activeChapterIdx;
-                      return (
-                        <button
-                          key={`${ch.timeSec}_${idx}`}
-                          type="button"
-                          onClick={() => jumpToSecond(ch.timeSec)}
-                          className={clsx(
-                            "flex items-center gap-2 px-3 py-2 rounded-xl border text-right shrink-0 transition max-w-[230px]",
-                            active
-                              ? "bg-accent-soft border-accent-border text-accent"
-                              : "bg-app border-line text-ink-1 hover:border-line-strong"
-                          )}
-                        >
-                          <span className="px-1.5 py-0.5 rounded bg-surface-2 text-[10.5px] font-tnum font-bold shrink-0" dir="ltr">
-                            {ch.timeText || formatDuration(ch.timeSec) || "0:00"}
-                          </span>
-                          <span className="text-xs font-bold truncate">{ch.title}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
+              <LiveChapterBar chapters={mergedChapters} onJump={jumpToSecond} />
 
-              {/* Timestamped Video Notes Studio (Superpower Beyond Official YouTube!) */}
               {watchItem.videoId && (
-                <section className="rounded-2xl surface-card p-4 flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <h3 className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
-                      <StickyNote className="w-4 h-4 text-accent" />
-                      <span>یادداشت زمانی روی این ویدیو ({toFaDigits(currentVideoNotes.length)})</span>
-                    </h3>
-                    {currentVideoNotes.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => exportVideoNotesToVault(mergedTitle, watchItem.videoId!)}
-                        className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-accent-soft border border-accent-border text-accent hover:bg-accent hover:text-accent-fg text-[11px] font-bold transition"
-                      >
-                        <FileDown className="w-3.5 h-3.5" />
-                        <span>ذخیره در یادداشت‌های ذهن دوم</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (!noteText.trim() || !watchItem.videoId) return;
-                      const ts = noteCapturedSec !== null ? noteCapturedSec : Math.floor(mp.currentTime || 0);
-                      addVideoTimestampNote(watchItem.videoId, ts, noteText);
-                      setNoteText("");
-                      setNoteCapturedSec(null);
-                    }}
-                    className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setNoteCapturedSec(Math.floor(mp.currentTime || 0))}
-                      title="ثبت ثانیه فعلی ویدیو"
-                      className="h-9 px-3 rounded-xl bg-surface-2 border border-line text-xs font-tnum font-bold text-accent shrink-0"
-                      dir="ltr"
-                    >
-                      {formatDuration(noteCapturedSec !== null ? noteCapturedSec : mp.currentTime) || "0:00"}
-                    </button>
-                    <input
-                      value={noteText}
-                      onChange={(e) => setNoteText(e.target.value)}
-                      placeholder="نکته مهم این لحظه از ویدیو را بنویسید (کلیک روی زمان = پرش مستقیم)..."
-                      className="sb-field-sm flex-1 min-w-0 w-auto"
-                    />
-                    <button
-                      type="submit"
-                      className="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold shrink-0"
-                    >
-                      ثبت نکته
-                    </button>
-                  </form>
-
-                  {currentVideoNotes.length > 0 && (
-                    <div className="flex flex-col gap-1.5 max-h-56 overflow-y-auto">
-                      {currentVideoNotes.map((n) => (
-                        <div
-                          key={n.id}
-                          className="flex items-start justify-between gap-2.5 p-2.5 rounded-xl bg-app border border-line text-xs"
-                        >
-                          <div className="flex items-start gap-2 min-w-0 flex-1">
-                            <button
-                              type="button"
-                              onClick={() => jumpToSecond(n.timeSec)}
-                              className="px-2 py-0.5 rounded-lg bg-accent-soft text-accent font-tnum font-bold hover:bg-accent hover:text-accent-fg shrink-0 transition"
-                              dir="ltr"
-                            >
-                              {formatDuration(n.timeSec) || "0:00"}
-                            </button>
-                            <p className="text-ink-1 leading-5 break-words">{n.text}</p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => deleteVideoTimestampNote(watchItem.videoId!, n.id)}
-                            className="w-6 h-6 rounded-lg text-ink-3 hover:text-danger hover:bg-danger-soft inline-flex items-center justify-center shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
+                <VideoNotesStudio
+                  videoId={watchItem.videoId}
+                  videoTitle={mergedTitle}
+                  notes={currentVideoNotes}
+                  capturedSec={noteCapturedSec}
+                  onCaptureCurrent={setNoteCapturedSec}
+                  onAddNote={addVideoTimestampNote}
+                  onDeleteNote={deleteVideoTimestampNote}
+                  onExportVault={exportVideoNotesToVault}
+                  onJump={jumpToSecond}
+                />
               )}
 
-              {/* Video Description (with clickable timestamps!) */}
+              {/* Bilingual Video Description */}
               <div className="rounded-2xl surface-card p-4 text-xs leading-6 text-ink-1">
                 {loadingWatchMeta && !mergedDesc ? (
                   <div className="flex flex-col gap-2 animate-pulse">
@@ -1952,16 +3018,24 @@ export const YouTubeView: React.FC = () => {
                 ) : (
                   <>
                     {(mergedViews > 0 || mergedDate) && (
-                      <div className="flex items-center flex-wrap gap-2 font-bold text-ink-1 mb-1.5 font-tnum">
+                      <div className="flex items-center flex-wrap gap-2 font-bold text-ink-1 mb-2 font-tnum">
                         {mergedViews > 0 && <span>{formatCompactCount(mergedViews)} بازدید</span>}
                         {mergedViews > 0 && mergedDate && <span>·</span>}
-                        {mergedDate && <span>{mergedDate}</span>}
+                        {mergedDate && <span dir="ltr" className="font-en">{mergedDate}</span>}
                       </div>
                     )}
                     {mergedDesc ? (
                       <>
-                        <p className={clsx("text-ink-2 whitespace-pre-wrap break-words", !descExpanded && "line-clamp-3")}>
-                          {renderDescriptionWithTimestamps(mergedDesc)}
+                        <p
+                          dir={descBidi.dir}
+                          className={clsx(
+                            descBidi.className,
+                            "text-ink-2 whitespace-pre-wrap break-words",
+                            descBidi.dir === "ltr" ? "text-[13px] leading-[1.65]" : "text-[13px] leading-[1.8]",
+                            !descExpanded && "line-clamp-3"
+                          )}
+                        >
+                          {renderRichText(mergedDesc, jumpToSecond)}
                         </p>
                         {mergedDesc.length > 180 && (
                           <button
@@ -1980,64 +3054,56 @@ export const YouTubeView: React.FC = () => {
                 )}
               </div>
 
-              {/* Comments (Hidden in Focus Cinema Mode!) */}
+              {/* Premium Bilingual Comments Section */}
               {!focusCinema && (
                 <section className="rounded-2xl surface-card p-4 sm:p-5 flex flex-col gap-4">
-                  <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
-                    <MessageSquare className="w-4 h-4 text-ink-2" />
-                    <span>نظرات {comments.length > 0 ? `(${toFaDigits(comments.length)})` : ""}</span>
-                  </h3>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
+                      <MessageSquare className="w-4 h-4 text-accent" />
+                      <span>نظرات {comments.length > 0 ? `(${toFaDigits(comments.length)})` : ""}</span>
+                    </h3>
+
+                    <div className="flex items-center gap-1 bg-app border border-line rounded-full p-0.5">
+                      {(
+                        [
+                          ["top", "برترین‌ها"],
+                          ["newest", "جدیدترین‌ها"],
+                        ] as Array<[YouTubeCommentSort, string]>
+                      ).map(([s, lbl]) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => setCommentsSort(s)}
+                          className={clsx(
+                            "h-7 px-3 rounded-full text-[11px] font-bold transition",
+                            commentsSort === s ? "bg-ink-1 text-app" : "text-ink-2 hover:text-ink-1"
+                          )}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
                   {loadingComments ? (
-                    <div className="flex flex-col gap-4 animate-pulse">
-                      {[0, 1, 2].map((i) => (
-                        <div key={i} className="flex items-start gap-3">
+                    <div className="flex flex-col gap-3 animate-pulse">
+                      {[0, 1, 2, 3].map((i) => (
+                        <div key={i} className="flex items-start gap-3 p-3 rounded-2xl bg-app/50 border border-line/50">
                           <div className="w-9 h-9 rounded-full bg-surface-2 shrink-0" />
-                          <div className="flex-1 flex flex-col gap-1.5">
-                            <div className="h-3 bg-surface-2 rounded w-32" />
+                          <div className="flex-1 flex flex-col gap-2">
+                            <div className="h-3 bg-surface-2 rounded w-36" />
                             <div className="h-3 bg-surface-2 rounded w-full" />
+                            <div className="h-3 bg-surface-2 rounded w-4/5" />
                           </div>
                         </div>
                       ))}
                     </div>
                   ) : commentsDisabled ? (
-                    <div className="py-4 text-center text-xs text-ink-3">نظرات برای این ویدیو غیرفعال است.</div>
+                    <div className="py-6 text-center text-xs text-ink-3">نظرات برای این ویدیو غیرفعال است.</div>
                   ) : comments.length > 0 ? (
-                    <div className="flex flex-col gap-4">
+                    <div className="flex flex-col gap-2.5">
                       {comments.map((c) => (
-                        <div key={c.id} className="flex items-start gap-3">
-                          <div className="w-9 h-9 rounded-full bg-surface-2 border border-line overflow-hidden flex items-center justify-center text-xs font-bold text-ink-2 shrink-0">
-                            {c.avatar ? (
-                              <img src={c.avatar} alt="" loading="lazy" className="w-full h-full object-cover" />
-                            ) : (
-                              c.author.charAt(0).toUpperCase()
-                            )}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center flex-wrap gap-1.5 text-xs">
-                              <span className="font-bold text-ink-1">{c.author}</span>
-                              {c.verified && <CheckCircle2 className="w-3.5 h-3.5 text-accent" />}
-                              {c.pinned && (
-                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-surface-2 text-[10px] text-ink-3">
-                                  <Pin className="w-2.5 h-2.5" />
-                                  سنجاق‌شده
-                                </span>
-                              )}
-                              <span className="text-[11px] text-ink-3">{formatRelativeTimeFa(c.time)}</span>
-                            </div>
-                            <p className="text-xs text-ink-2 leading-6 mt-1 whitespace-pre-wrap break-words">
-                              {renderDescriptionWithTimestamps(c.text.replace(/<br\s*\/?>/gi, "\n"))}
-                            </p>
-                            <div className="flex items-center gap-3 mt-1.5 text-[11px] text-ink-3 font-tnum">
-                              <span className="inline-flex items-center gap-1">
-                                <ThumbsUp className="w-3 h-3" />
-                                {c.likes > 0 ? formatCompactCount(c.likes) : "۰"}
-                              </span>
-                              {c.hearted && <Heart className="w-3.5 h-3.5 text-danger fill-danger" />}
-                              {c.replyCount ? <span>{toFaDigits(c.replyCount)} پاسخ</span> : null}
-                            </div>
-                          </div>
-                        </div>
+                        <CommentItemCard key={c.id} c={c} onJump={jumpToSecond} />
                       ))}
                       {commentsContinuation && (
                         <button
@@ -2052,13 +3118,13 @@ export const YouTubeView: React.FC = () => {
                       )}
                     </div>
                   ) : (
-                    <div className="py-4 text-center text-xs text-ink-3">نظری برای نمایش وجود ندارد.</div>
+                    <div className="py-6 text-center text-xs text-ink-3">نظری برای نمایش وجود ندارد.</div>
                   )}
                 </section>
               )}
             </div>
 
-            {/* Right Sidebar: Queue + Related Videos (Hidden in Focus Cinema Mode!) */}
+            {/* Right Sidebar: Queue + Related Videos */}
             {!focusCinema && (
               <aside className="xl:col-span-4 flex flex-col gap-4">
                 {ytQueue && ytQueue.items.length > 0 && (
@@ -2079,11 +3145,12 @@ export const YouTubeView: React.FC = () => {
                     <div className="flex flex-col gap-1.5 max-h-72 overflow-y-auto">
                       {ytQueue.items.map((it, idx) => {
                         const isNow = watchItem.videoId === it.videoId;
+                        const qBidi = getBidiTextClasses(it.title);
                         return (
                           <button
                             key={`${it.id}_${idx}`}
                             type="button"
-                            onClick={() => openWatchVideo(it, true)}
+                            onClick={() => openWatchVideo(it, true, true)}
                             className={clsx(
                               "w-full flex items-center gap-2.5 p-2 rounded-xl border text-right transition",
                               isNow ? "bg-accent-soft border-accent-border" : "bg-app border-line hover:border-line-strong"
@@ -2093,12 +3160,13 @@ export const YouTubeView: React.FC = () => {
                               {isNow ? <Play className="w-3.5 h-3.5 text-accent mx-auto" /> : toFaDigits(idx + 1)}
                             </span>
                             <img
-                              src={it.thumbnail || getThumbnailUrl(it.videoId || "", data.settings.ytProxyUrl)}
+                              src={getFastThumbnailUrl(it.videoId || "", ytMode, data.settings.ytProxyUrl) || it.thumbnail}
                               alt=""
+                              loading="lazy"
                               className="w-16 h-10 rounded-lg object-cover border border-line shrink-0"
                             />
                             <div className="min-w-0 flex-1">
-                              <div className={clsx("text-xs font-bold line-clamp-2 leading-4", isNow ? "text-accent" : "text-ink-1")}>
+                              <div dir={qBidi.dir} className={clsx("text-xs font-bold line-clamp-2 leading-4", qBidi.className, isNow ? "text-accent" : "text-ink-1")}>
                                 {it.title}
                               </div>
                               <div className="text-[10.5px] text-ink-3 truncate mt-0.5">{it.channel}</div>
@@ -2140,11 +3208,13 @@ export const YouTubeView: React.FC = () => {
                   ) : mergedRelated.length > 0 ? (
                     <div className="flex flex-col gap-2">
                       {mergedRelated.map((rv) => {
+                        const watched = isVideoWatched(rv.videoId);
                         const pct = getWatchPercent(rv.videoId);
+                        const rb = getBidiTextClasses(rv.title);
                         return (
                           <div
                             key={rv.videoId}
-                            onMouseEnter={() => prefetchWatchDetails(rv.videoId, data.settings.ytProxyUrl)}
+                            onMouseEnter={() => handleHoverPrefetch(rv.videoId)}
                             className="group flex items-start gap-2 rounded-xl p-1.5 hover:bg-surface-2 transition"
                           >
                             <button
@@ -2154,24 +3224,30 @@ export const YouTubeView: React.FC = () => {
                             >
                               <div className="relative w-32 sm:w-36 aspect-video rounded-xl overflow-hidden bg-surface-2 border border-line/70 shrink-0">
                                 <img
-                                  src={rv.thumbnail || getThumbnailUrl(rv.videoId, data.settings.ytProxyUrl)}
+                                  src={getFastThumbnailUrl(rv.videoId, ytMode, data.settings.ytProxyUrl) || rv.thumbnail}
                                   alt={rv.title}
                                   loading="lazy"
-                                  className="w-full h-full object-cover group-hover:scale-[1.03] transition"
+                                  decoding="async"
+                                  className={clsx("w-full h-full object-cover group-hover:scale-[1.03] transition", watched && "opacity-80")}
                                 />
+                                {watched && (
+                                  <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-black/85 text-emerald-400 text-[9px] font-bold">
+                                    دیده شده ✓
+                                  </span>
+                                )}
                                 {rv.durationSec > 0 && (
-                                  <span className="absolute bottom-1 left-1 px-1 py-0.5 rounded bg-black/80 text-white text-[10px] font-tnum font-bold" dir="ltr">
+                                  <span className="absolute bottom-1.5 left-1 px-1 py-0.5 rounded bg-black/80 text-white text-[10px] font-en font-bold tabular-nums" dir="ltr">
                                     {formatDuration(rv.durationSec)}
                                   </span>
                                 )}
-                                {pct > 0 && (
-                                  <div className="absolute bottom-0 inset-x-0 h-1 bg-white/25">
-                                    <div className="h-full bg-red-600" style={{ width: `${pct}%` }} />
+                                {watched && (
+                                  <div className="absolute bottom-0 inset-x-0 h-1 bg-black/45">
+                                    <div className="h-full bg-red-600" style={{ width: `${Math.max(pct, 15)}%` }} />
                                   </div>
                                 )}
                               </div>
                               <div className="min-w-0 flex-1 py-0.5">
-                                <div className="text-xs font-bold text-ink-1 line-clamp-2 leading-4 group-hover:text-accent transition">
+                                <div dir={rb.dir} className={clsx("text-xs font-bold text-ink-1 line-clamp-2 leading-4 group-hover:text-accent transition", rb.className)}>
                                   {rv.title}
                                 </div>
                                 <div className="text-[11px] text-ink-2 truncate mt-1">{rv.channel}</div>
@@ -2205,19 +3281,10 @@ export const YouTubeView: React.FC = () => {
       )}
 
       {/* =========================================================
-          PAGE 2: FULL MULTI-TAB YOUTUBE CHANNEL PAGE (VIDEOS, PLAYLISTS, SHORTS, LIVE, ABOUT + SEARCH!)
+          PAGE 2: FULL MULTI-TAB CHANNEL PAGE WITH INFINITE SCROLL
          ========================================================= */}
       {page === "channel" && (
         <section className="flex flex-col gap-5">
-          <button
-            type="button"
-            onClick={() => setPage("home")}
-            className="self-start inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1"
-          >
-            <ArrowRight className="w-3.5 h-3.5" />
-            <span>بازگشت</span>
-          </button>
-
           {loadingChannel ? (
             <div className="py-16 flex items-center justify-center gap-2 text-xs text-ink-3">
               <Loader2 className="w-5 h-5 animate-spin text-accent" />
@@ -2225,7 +3292,6 @@ export const YouTubeView: React.FC = () => {
             </div>
           ) : channelData ? (
             <>
-              {/* Channel Header Card */}
               <div className="rounded-3xl surface-card overflow-hidden">
                 {channelData.banner && (
                   <div className="h-28 sm:h-44 lg:h-52 w-full bg-surface-2 overflow-hidden">
@@ -2248,7 +3314,7 @@ export const YouTubeView: React.FC = () => {
                         {channelData.verified && <CheckCircle2 className="w-4 h-4 text-accent shrink-0" />}
                       </h2>
                       <div className="text-xs text-ink-3 mt-1 font-tnum flex items-center flex-wrap gap-1.5">
-                        {channelData.handle && <span dir="ltr">{channelData.handle}</span>}
+                        {channelData.handle && <span dir="ltr" className="font-en">{channelData.handle}</span>}
                         {channelData.handle && channelData.subscriberCount > 0 && <span>·</span>}
                         {channelData.subscriberCount > 0 && (
                           <span>{formatCompactCount(channelData.subscriberCount)} مشترک</span>
@@ -2261,7 +3327,15 @@ export const YouTubeView: React.FC = () => {
                         )}
                       </div>
                       {channelData.description && (
-                        <p className="text-xs text-ink-2 line-clamp-2 mt-1.5 max-w-2xl">{channelData.description}</p>
+                        <p
+                          dir={getBidiTextClasses(channelData.description).dir}
+                          className={clsx(
+                            getBidiTextClasses(channelData.description).className,
+                            "text-xs text-ink-2 line-clamp-2 mt-1.5 max-w-2xl"
+                          )}
+                        >
+                          {channelData.description}
+                        </p>
                       )}
                     </div>
                   </div>
@@ -2297,7 +3371,7 @@ export const YouTubeView: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Channel Tabs + In-Channel Search Bar (Exact YouTube Style!) */}
+                {/* Channel Tabs + In-Channel Search */}
                 <div className="px-4 sm:px-6 border-t border-line flex flex-col md:flex-row md:items-center justify-between gap-2.5 py-2">
                   <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
                     {(
@@ -2326,7 +3400,6 @@ export const YouTubeView: React.FC = () => {
                     ))}
                   </div>
 
-                  {/* In-Channel Search Input */}
                   <form onSubmit={runChannelSearch} className="flex items-center gap-1.5 w-full md:w-64">
                     <div className="relative flex-1 min-w-0">
                       <Search className="w-3.5 h-3.5 text-ink-3 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -2353,7 +3426,6 @@ export const YouTubeView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Channel Sub-Tab Content */}
               {loadingChannelTab ? (
                 <div className="py-12 flex items-center justify-center gap-2 text-xs text-ink-3">
                   <Loader2 className="w-5 h-5 animate-spin text-accent" />
@@ -2387,7 +3459,7 @@ export const YouTubeView: React.FC = () => {
                         ))
                       ) : (
                         <span className="text-xs font-bold text-ink-1">
-                          نتایج جستجوی «{channelQuery}» در این کانال ({toFaDigits(visibleChannelVideos.length)})
+                          نتایج جستجوی «{channelQuery}» ({toFaDigits(visibleChannelVideos.length)})
                         </span>
                       )}
                     </div>
@@ -2408,21 +3480,14 @@ export const YouTubeView: React.FC = () => {
                   {visibleChannelVideos.length > 0 ? (
                     <>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
-                        {visibleChannelVideos.map((v) => renderVideoCard(v))}
+                        {visibleChannelVideos.map((v) => renderCard(v))}
                       </div>
-                      {channelSearchResults === null && channelData.videosContinuation && (
-                        <div className="flex justify-center pt-2">
-                          <button
-                            type="button"
-                            disabled={loadingMoreChannel}
-                            onClick={loadMoreChannelItems}
-                            className="inline-flex items-center gap-2 h-10 px-6 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition disabled:opacity-60"
-                          >
-                            {loadingMoreChannel && <Loader2 className="w-4 h-4 animate-spin text-accent" />}
-                            <span>بارگذاری ویدیوهای بیشتر این کانال</span>
-                          </button>
-                        </div>
-                      )}
+                      <InfiniteScrollSentinel
+                        hasMore={channelSearchResults === null && Boolean(channelData.videosContinuation)}
+                        loading={loadingMoreChannel}
+                        label="بارگذاری ویدیوهای بیشتر این کانال"
+                        onLoadMore={loadMoreChannelItems}
+                      />
                     </>
                   ) : (
                     <div className="rounded-3xl surface-card py-12 text-center text-xs text-ink-3">
@@ -2432,119 +3497,126 @@ export const YouTubeView: React.FC = () => {
                 </div>
               ) : channelTab === "playlists" ? (
                 <div className="flex flex-col gap-4">
-                {channelData.playlists && channelData.playlists.length > 0 ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                    {channelData.playlists.map((pl) => {
-                      const saved = isPlaylistSaved(pl.playlistId);
-                      return (
-                        <div
-                          key={pl.playlistId}
-                          className="group rounded-2xl surface-card overflow-hidden hover:border-line-strong transition flex flex-col"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
-                            className="relative aspect-video bg-surface-2 overflow-hidden text-right"
-                          >
-                            {pl.thumbnail ? (
-                              <img src={pl.thumbnail} alt="" loading="lazy" className="w-full h-full object-cover group-hover:scale-[1.03] transition" />
-                            ) : (
-                              <div className="w-full h-full flex items-center justify-center text-ink-3">
-                                <ListVideo className="w-8 h-8 opacity-50" />
+                  {channelData.playlists && channelData.playlists.length > 0 ? (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                        {channelData.playlists.map((pl) => {
+                          const saved = isPlaylistSaved(pl.playlistId);
+                          const plBidi = getBidiTextClasses(pl.title);
+                          return (
+                            <div
+                              key={pl.playlistId}
+                              className="group yt-card-opt rounded-2xl surface-card overflow-hidden hover:border-line-strong transition flex flex-col"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
+                                className="relative aspect-video bg-surface-2 overflow-hidden text-right"
+                              >
+                                {pl.thumbnail ? (
+                                  <img src={pl.thumbnail} alt="" loading="lazy" className="w-full h-full object-cover group-hover:scale-[1.03] transition" />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center text-ink-3">
+                                    <ListVideo className="w-8 h-8 opacity-50" />
+                                  </div>
+                                )}
+                                <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-black/80 text-white text-[10.5px] font-bold font-tnum inline-flex items-center gap-1">
+                                  <ListVideo className="w-3 h-3" />
+                                  <span>{pl.videosCount ? `${toFaDigits(pl.videosCount)} ویدیو` : "پلی‌لیست"}</span>
+                                </span>
+                                <span className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white text-xs font-bold gap-1.5">
+                                  <Play className="w-4 h-4 fill-current" />
+                                  <span>پخش کامل پلی‌لیست</span>
+                                </span>
+                              </button>
+                              <div className="p-3.5 flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
+                                  className="min-w-0 flex-1 text-right"
+                                >
+                                  <div dir={plBidi.dir} className={clsx("text-xs font-bold text-ink-1 line-clamp-2", plBidi.className)}>{pl.title}</div>
+                                  <div className="text-[11px] text-ink-3 truncate mt-1">{pl.channel || channelData.name}</div>
+                                </button>
+                                <button
+                                  type="button"
+                                  title={saved ? "ذخیره شده" : "ذخیره در پلی‌لیست‌های من"}
+                                  onClick={() => toggleSavedYouTubePlaylist(pl)}
+                                  className={clsx(
+                                    "w-8 h-8 rounded-xl border inline-flex items-center justify-center shrink-0 transition",
+                                    saved ? "bg-accent text-accent-fg border-accent" : "bg-surface-2 border-line text-ink-2 hover:text-ink-1"
+                                  )}
+                                >
+                                  {saved ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                                </button>
                               </div>
-                            )}
-                            <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-black/80 text-white text-[10.5px] font-bold font-tnum inline-flex items-center gap-1">
-                              <ListVideo className="w-3 h-3" />
-                              <span>{pl.videosCount ? `${toFaDigits(pl.videosCount)} ویدیو` : "پلی‌لیست"}</span>
-                            </span>
-                            <span className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white text-xs font-bold gap-1.5">
-                              <Play className="w-4 h-4 fill-current" />
-                              <span>پخش کامل پلی‌لیست</span>
-                            </span>
-                          </button>
-                          <div className="p-3.5 flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
-                              className="min-w-0 flex-1 text-right"
-                            >
-                              <div className="text-xs font-bold text-ink-1 line-clamp-2">{pl.title}</div>
-                              <div className="text-[11px] text-ink-3 truncate mt-1">{pl.channel || channelData.name}</div>
-                            </button>
-                            <button
-                              type="button"
-                              title={saved ? "ذخیره شده" : "ذخیره در پلی‌لیست‌های من"}
-                              onClick={() => toggleSavedYouTubePlaylist(pl)}
-                              className={clsx(
-                                "w-8 h-8 rounded-xl border inline-flex items-center justify-center shrink-0 transition",
-                                saved ? "bg-accent text-accent-fg border-accent" : "bg-surface-2 border-line text-ink-2 hover:text-ink-1"
-                              )}
-                            >
-                              {saved ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="rounded-3xl surface-card py-12 text-center text-xs text-ink-3">
-                    این کانال پلی‌لیست عمومی ثبت‌شده‌ای ندارد.
-                  </div>
-                )}
-                {channelData.playlistsContinuation && (
-                  <div className="flex justify-center pt-2">
-                    <button
-                      type="button"
-                      disabled={loadingMoreChannel}
-                      onClick={loadMoreChannelItems}
-                      className="inline-flex items-center gap-2 h-10 px-6 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 disabled:opacity-60"
-                    >
-                      {loadingMoreChannel && <Loader2 className="w-4 h-4 animate-spin text-accent" />}
-                      <span>بارگذاری پلی‌لیست‌های بیشتر</span>
-                    </button>
-                  </div>
-                )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <InfiniteScrollSentinel
+                        hasMore={Boolean(channelData.playlistsContinuation)}
+                        loading={loadingMoreChannel}
+                        label="بارگذاری پلی‌لیست‌های بیشتر"
+                        onLoadMore={loadMoreChannelItems}
+                      />
+                    </>
+                  ) : (
+                    <div className="rounded-3xl surface-card py-12 text-center text-xs text-ink-3">
+                      این کانال پلی‌لیست عمومی ثبت‌شده‌ای ندارد.
+                    </div>
+                  )}
                 </div>
               ) : channelTab === "shorts" ? (
                 <div className="flex flex-col gap-4">
-                {channelData.shorts && channelData.shorts.length > 0 ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
-                    {channelData.shorts.map((v) => renderVideoCard(v, true))}
-                  </div>
-                ) : (
-                  <div className="rounded-3xl surface-card py-12 text-center text-xs text-ink-3">
-                    ویدیوی Short در این کانال یافت نشد.
-                  </div>
-                )}
-                {channelData.shortsContinuation && (
-                  <div className="flex justify-center pt-2">
-                    <button
-                      type="button"
-                      disabled={loadingMoreChannel}
-                      onClick={loadMoreChannelItems}
-                      className="inline-flex items-center gap-2 h-10 px-6 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 disabled:opacity-60"
-                    >
-                      {loadingMoreChannel && <Loader2 className="w-4 h-4 animate-spin text-accent" />}
-                      <span>بارگذاری شورت‌های بیشتر</span>
-                    </button>
-                  </div>
-                )}
+                  {channelData.shorts && channelData.shorts.length > 0 ? (
+                    <>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
+                        {channelData.shorts.map((v) => renderCard(v, true))}
+                      </div>
+                      <InfiniteScrollSentinel
+                        hasMore={Boolean(channelData.shortsContinuation)}
+                        loading={loadingMoreChannel}
+                        label="بارگذاری شورت‌های بیشتر"
+                        onLoadMore={loadMoreChannelItems}
+                      />
+                    </>
+                  ) : (
+                    <div className="rounded-3xl surface-card py-12 text-center text-xs text-ink-3">
+                      ویدیوی Short در این کانال یافت نشد.
+                    </div>
+                  )}
                 </div>
               ) : channelTab === "live" ? (
-                channelData.live && channelData.live.length > 0 ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
-                    {channelData.live.map((v) => renderVideoCard(v))}
-                  </div>
-                ) : (
-                  <div className="rounded-3xl surface-card py-12 text-center text-xs text-ink-3">
-                    پخش زنده یا آرشیو استریمی برای این کانال یافت نشد.
-                  </div>
-                )
+                <div className="flex flex-col gap-4">
+                  {channelData.live && channelData.live.length > 0 ? (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
+                        {channelData.live.map((v) => renderCard(v))}
+                      </div>
+                      <InfiniteScrollSentinel
+                        hasMore={Boolean(channelData.liveContinuation)}
+                        loading={loadingMoreChannel}
+                        label="بارگذاری استریم‌های بیشتر"
+                        onLoadMore={loadMoreChannelItems}
+                      />
+                    </>
+                  ) : (
+                    <div className="rounded-3xl surface-card py-12 text-center text-xs text-ink-3">
+                      پخش زنده یا آرشیو استریمی برای این کانال یافت نشد.
+                    </div>
+                  )}
+                </div>
               ) : (
                 <div className="rounded-3xl surface-card p-6 flex flex-col gap-4 max-w-3xl">
                   <h3 className="text-sm font-bold text-ink-1">درباره {channelData.name}</h3>
-                  <p className="text-xs text-ink-2 leading-7 whitespace-pre-wrap">
+                  <p
+                    dir={getBidiTextClasses(channelData.description).dir}
+                    className={clsx(
+                      getBidiTextClasses(channelData.description).className,
+                      "text-xs text-ink-2 leading-7 whitespace-pre-wrap"
+                    )}
+                  >
                     {channelData.description || "توضیحاتی توسط سازنده کانال ثبت نشده است."}
                   </p>
                   <div className="flex items-center flex-wrap gap-2 pt-2 border-t border-line">
@@ -2579,7 +3651,7 @@ export const YouTubeView: React.FC = () => {
       )}
 
       {/* =========================================================
-          PAGE 3: HOME FEED & SEARCH RESULTS
+          PAGE 3: HOME FEED & SEARCH RESULTS (WITH TRUE INFINITE SCROLL!)
          ========================================================= */}
       {(page === "home" || page === "search") && (
         <section className="flex flex-col gap-5">
@@ -2635,7 +3707,7 @@ export const YouTubeView: React.FC = () => {
                         >
                           <button
                             type="button"
-                            onClick={() => openChannel(ch.channelId)}
+                            onClick={() => openChannel(ch.channelId, true)}
                             className="flex items-center gap-3 min-w-0 flex-1 text-right"
                           >
                             <div className="w-12 h-12 rounded-full bg-surface-2 border border-line overflow-hidden flex items-center justify-center font-bold text-ink-2 shrink-0">
@@ -2689,6 +3761,7 @@ export const YouTubeView: React.FC = () => {
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
                     {searchPlaylists.slice(0, 8).map((pl) => {
                       const saved = isPlaylistSaved(pl.playlistId);
+                      const plBidi = getBidiTextClasses(pl.title);
                       return (
                         <div
                           key={pl.playlistId}
@@ -2713,7 +3786,7 @@ export const YouTubeView: React.FC = () => {
                               onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
                               className="min-w-0 flex-1 text-right"
                             >
-                              <div className="text-xs font-bold text-ink-1 line-clamp-2">{pl.title}</div>
+                              <div dir={plBidi.dir} className={clsx("text-xs font-bold text-ink-1 line-clamp-2", plBidi.className)}>{pl.title}</div>
                               {pl.channel && <div className="text-[11px] text-ink-3 truncate mt-1">{pl.channel}</div>}
                             </button>
                             <button
@@ -2738,20 +3811,23 @@ export const YouTubeView: React.FC = () => {
               {visibleFeedVideos.length > 0 ? (
                 <>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
-                    {visibleFeedVideos.map((v) => renderVideoCard(v))}
+                    {visibleFeedVideos.map((v) => renderCard(v))}
                   </div>
-                  {page === "search" && searchContinuation && (
-                    <div className="flex justify-center pt-2">
-                      <button
-                        type="button"
-                        disabled={loadingMoreSearch}
-                        onClick={loadMoreSearchItems}
-                        className="inline-flex items-center gap-2 h-10 px-6 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition disabled:opacity-60"
-                      >
-                        {loadingMoreSearch && <Loader2 className="w-4 h-4 animate-spin text-accent" />}
-                        <span>بارگذاری نتایج بیشتر</span>
-                      </button>
-                    </div>
+                  {page === "home" && (
+                    <InfiniteScrollSentinel
+                      hasMore={feedHasMore}
+                      loading={loadingMoreFeed}
+                      label="بارگذاری ویدیوهای بیشتر"
+                      onLoadMore={loadMoreHomeFeed}
+                    />
+                  )}
+                  {page === "search" && (
+                    <InfiniteScrollSentinel
+                      hasMore={Boolean(searchContinuation)}
+                      loading={loadingMoreSearch}
+                      label="بارگذاری نتایج بیشتر"
+                      onLoadMore={loadMoreSearchItems}
+                    />
                   )}
                 </>
               ) : (
@@ -2791,7 +3867,7 @@ export const YouTubeView: React.FC = () => {
       )}
 
       {/* =========================================================
-          PAGE 4: SUBSCRIPTIONS
+          PAGE 4: SUBSCRIPTIONS (NEW UPLOAD BADGES + INFINITE SCROLL!)
          ========================================================= */}
       {page === "subscriptions" && (
         <section className="flex flex-col gap-5">
@@ -2800,32 +3876,67 @@ export const YouTubeView: React.FC = () => {
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 flex-1 min-w-0">
                   {data.youtubeSubscriptions.map((sub) => (
-                  <button
-                    key={sub.channelId}
-                    type="button"
-                    onClick={() => openChannel(sub.channelId)}
-                    className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface border border-line hover:border-line-strong shrink-0 transition"
-                  >
-                    <span className="w-6 h-6 rounded-full bg-surface-2 overflow-hidden flex items-center justify-center text-[11px] font-bold">
-                      {sub.avatar ? (
-                        <img src={sub.avatar} alt="" className="w-full h-full object-cover" />
-                      ) : (
-                        sub.name.charAt(0).toUpperCase()
+                    <button
+                      key={sub.channelId}
+                      type="button"
+                      onClick={() => openChannel(sub.channelId, true)}
+                      className={clsx(
+                        "relative flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface border shrink-0 transition",
+                        sub.hasNewContent
+                          ? "border-red-500/60 ring-1 ring-red-500/25 hover:border-red-500"
+                          : "border-line hover:border-line-strong"
                       )}
-                    </span>
-                    <span className="text-xs font-bold text-ink-1">{sub.name}</span>
-                  </button>
-                ))}
+                    >
+                      <span className="relative w-6 h-6 rounded-full bg-surface-2 overflow-hidden flex items-center justify-center text-[11px] font-bold">
+                        {sub.avatar ? (
+                          <img src={sub.avatar} alt="" className="w-full h-full object-cover" />
+                        ) : (
+                          sub.name.charAt(0).toUpperCase()
+                        )}
+                      </span>
+                      <span className="text-xs font-bold text-ink-1">{sub.name}</span>
+                      {sub.hasNewContent && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9.5px] font-bold">
+                          <span>جدید</span>
+                          {sub.newCount && sub.newCount > 1 ? <span>{toFaDigits(sub.newCount)}</span> : null}
+                        </span>
+                      )}
+                    </button>
+                  ))}
                 </div>
-                <button
-                  type="button"
-                  disabled={loadingSubs}
-                  onClick={() => setSubsRefreshTick((t) => t + 1)}
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 shrink-0"
-                >
-                  <RefreshCw className={clsx("w-3.5 h-3.5", loadingSubs && "animate-spin")} />
-                  <span>به‌روزرسانی</span>
-                </button>
+
+                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                  {unreadSubsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={markAllSubscriptionsSeen}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-accent-soft border border-accent-border text-accent hover:bg-accent hover:text-accent-fg text-xs font-bold transition"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" />
+                      <span>همه دیده شد</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setHideWatched((v) => !v)}
+                    className={clsx(
+                      "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-bold transition",
+                      hideWatched ? "bg-accent text-accent-fg border-accent" : "bg-surface-2 border-line text-ink-2 hover:text-ink-1"
+                    )}
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">مخفی‌سازی دیده‌شده‌ها</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loadingSubs}
+                    onClick={() => setSubsRefreshTick((t) => t + 1)}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1"
+                  >
+                    <RefreshCw className={clsx("w-3.5 h-3.5", loadingSubs && "animate-spin")} />
+                    <span>به‌روزرسانی</span>
+                  </button>
+                </div>
               </div>
 
               {loadingSubs ? (
@@ -2833,10 +3944,18 @@ export const YouTubeView: React.FC = () => {
                   <Loader2 className="w-5 h-5 animate-spin text-accent" />
                   <span>در حال دریافت تازه‌ترین ویدیوهای کانال‌های اشتراکی شما...</span>
                 </div>
-              ) : subsFeed.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
-                  {subsFeed.map((v) => renderVideoCard(v))}
-                </div>
+              ) : visibleSubsFeed.length > 0 ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
+                    {visibleSubsFeed.map((v) => renderCard(v))}
+                  </div>
+                  <InfiniteScrollSentinel
+                    hasMore={subsContMap.length > 0}
+                    loading={loadingMoreSubs}
+                    label="بارگذاری ویدیوهای بیشتر اشتراک‌ها"
+                    onLoadMore={loadMoreSubscriptionsFeed}
+                  />
+                </>
               ) : (
                 <div className="py-10 text-center text-xs text-ink-3">روی هر کانال بالا کلیک کنید تا ویدیوها و پلی‌لیست‌هایش را ببینید.</div>
               )}
@@ -2846,7 +3965,7 @@ export const YouTubeView: React.FC = () => {
               <Tv className="w-8 h-8 text-ink-3" />
               <div className="text-sm font-bold text-ink-1">هنوز در هیچ کانالی عضو نشده‌اید</div>
               <p className="text-xs text-ink-3 max-w-md leading-6">
-                کانال‌های مورد علاقه‌تان را جستجو کرده و روی «عضویت» بزنید تا تازه‌ترین ویدیوهایشان همیشه اینجا نمایش داده شوند.
+                کانال‌های مورد علاقه‌تان را جستجو کرده و روی «عضویت» بزنید تا به محض انتشار ویدیوی جدید روی آن‌ها نشان «جدید» نمایش داده شود.
               </p>
             </div>
           )}
@@ -2865,12 +3984,12 @@ export const YouTubeView: React.FC = () => {
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
                 {data.youtubeLikedVideos.map((it) =>
-                  renderVideoCard({
+                  renderCard({
                     videoId: it.videoId || it.id,
                     title: it.title,
                     channel: it.channel || "YouTube",
                     durationSec: it.durationSec || 0,
-                    thumbnail: it.thumbnail || getThumbnailUrl(it.videoId || "", data.settings.ytProxyUrl),
+                    thumbnail: it.thumbnail || getFastThumbnailUrl(it.videoId || "", ytMode, data.settings.ytProxyUrl),
                   })
                 )}
               </div>
@@ -2914,48 +4033,51 @@ export const YouTubeView: React.FC = () => {
 
           {data.youtubeSavedPlaylists.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-              {data.youtubeSavedPlaylists.map((pl) => (
-                <div
-                  key={pl.playlistId}
-                  className="group rounded-2xl surface-card overflow-hidden hover:border-line-strong transition flex flex-col"
-                >
-                  <button
-                    type="button"
-                    onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
-                    className="relative aspect-video bg-surface-2 overflow-hidden text-right"
+              {data.youtubeSavedPlaylists.map((pl) => {
+                const plBidi = getBidiTextClasses(pl.title);
+                return (
+                  <div
+                    key={pl.playlistId}
+                    className="group yt-card-opt rounded-2xl surface-card overflow-hidden hover:border-line-strong transition flex flex-col"
                   >
-                    {pl.thumbnail ? (
-                      <img src={pl.thumbnail} alt="" loading="lazy" className="w-full h-full object-cover group-hover:scale-[1.03] transition" />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-ink-3">
-                        <ListVideo className="w-8 h-8 opacity-50" />
-                      </div>
-                    )}
-                    <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-black/80 text-white text-[10.5px] font-bold font-tnum inline-flex items-center gap-1">
-                      <ListVideo className="w-3 h-3" />
-                      <span>{pl.videosCount ? `${toFaDigits(pl.videosCount)} ویدیو` : "پلی‌لیست"}</span>
-                    </span>
-                  </button>
-                  <div className="p-3.5 flex items-center justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
-                      className="min-w-0 flex-1 text-right"
+                      className="relative aspect-video bg-surface-2 overflow-hidden text-right"
                     >
-                      <div className="text-xs font-bold text-ink-1 line-clamp-2">{pl.title}</div>
-                      {pl.channel && <div className="text-[11px] text-ink-3 truncate mt-1">{pl.channel}</div>}
+                      {pl.thumbnail ? (
+                        <img src={pl.thumbnail} alt="" loading="lazy" className="w-full h-full object-cover group-hover:scale-[1.03] transition" />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-ink-3">
+                          <ListVideo className="w-8 h-8 opacity-50" />
+                        </div>
+                      )}
+                      <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-black/80 text-white text-[10.5px] font-bold font-tnum inline-flex items-center gap-1">
+                        <ListVideo className="w-3 h-3" />
+                        <span>{pl.videosCount ? `${toFaDigits(pl.videosCount)} ویدیو` : "پلی‌لیست"}</span>
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      title="حذف پلی‌لیست"
-                      onClick={() => toggleSavedYouTubePlaylist(pl)}
-                      className="w-8 h-8 rounded-xl text-danger hover:bg-danger-soft inline-flex items-center justify-center shrink-0"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="p-3.5 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
+                        className="min-w-0 flex-1 text-right"
+                      >
+                        <div dir={plBidi.dir} className={clsx("text-xs font-bold text-ink-1 line-clamp-2", plBidi.className)}>{pl.title}</div>
+                        {pl.channel && <div className="text-[11px] text-ink-3 truncate mt-1">{pl.channel}</div>}
+                      </button>
+                      <button
+                        type="button"
+                        title="حذف پلی‌لیست"
+                        onClick={() => toggleSavedYouTubePlaylist(pl)}
+                        className="w-8 h-8 rounded-xl text-danger hover:bg-danger-soft inline-flex items-center justify-center shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <div className="rounded-3xl surface-card py-14 px-6 text-center flex flex-col items-center gap-2.5">
@@ -2977,12 +4099,12 @@ export const YouTubeView: React.FC = () => {
           {data.youtubeWatchLater.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
               {data.youtubeWatchLater.map((it) =>
-                renderVideoCard({
+                renderCard({
                   videoId: it.videoId || it.id,
                   title: it.title,
                   channel: it.channel || "YouTube",
                   durationSec: it.durationSec || 0,
-                  thumbnail: it.thumbnail || getThumbnailUrl(it.videoId || "", data.settings.ytProxyUrl),
+                  thumbnail: it.thumbnail || getFastThumbnailUrl(it.videoId || "", ytMode, data.settings.ytProxyUrl),
                 })
               )}
             </div>
@@ -2997,11 +4119,10 @@ export const YouTubeView: React.FC = () => {
       )}
 
       {/* =========================================================
-          PAGE 8: WATCH HISTORY + GOOGLE TAKEOUT REAL YOUTUBE HISTORY IMPORTER
+          PAGE 8: WATCH HISTORY + GOOGLE TAKEOUT IMPORTER
          ========================================================= */}
       {page === "history" && (
         <section className="flex flex-col gap-5">
-          {/* Real YouTube Past History Import Card */}
           <div className="rounded-2xl surface-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="min-w-0">
               <h3 className="text-sm font-bold text-ink-1 flex items-center gap-2">
@@ -3009,7 +4130,7 @@ export const YouTubeView: React.FC = () => {
                 <span>وارد کردن تاریخچه واقعی گذشته از اکانت یوتیوب (Google Takeout)</span>
               </h3>
               <p className="text-xs text-ink-2 leading-6 mt-1">
-                چون API گوگل اجازه خواندن تاریخچه گذشته را نمی‌دهد، فایل <code className="px-1.5 py-0.5 rounded bg-surface-2 font-tnum" dir="ltr">watch-history.json</code> (از takeout.google.com) را اینجا انتخاب کنید تا تمام ویدیوهایی که قبلاً در یوتیوب دیده‌اید با نشان <strong>«دیده شده در YT»</strong> و نوار قرمز مشخص شوند و فید «برای شما» دقیقاً مثل اکانت یوتیوبتان شود. همچنین هر ویدیویی که با <strong>پلیر رسمی یوتیوب</strong> اینجا ببینید، مستقیم در تاریخچه اکانت یوتیوب شما هم ثبت می‌شود.
+                فایل <code className="px-1.5 py-0.5 rounded bg-surface-2 font-en" dir="ltr">watch-history.json</code> (از takeout.google.com) را اینجا انتخاب کنید تا تمام ویدیوهایی که قبلاً در یوتیوب دیده‌اید با نشان <strong>«دیده شده در YT»</strong> و نوار قرمز مشخص شوند. هر ویدیویی که از الان اینجا ببینید هم در لحظه در تاریخچه اکانت یوتیوبتان ثبت می‌شود.
               </p>
             </div>
 
@@ -3050,12 +4171,12 @@ export const YouTubeView: React.FC = () => {
           {data.youtubeHistory.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
               {data.youtubeHistory.map((it) =>
-                renderVideoCard({
+                renderCard({
                   videoId: it.videoId || it.id,
                   title: it.title,
                   channel: it.channel || "YouTube",
                   durationSec: it.durationSec || 0,
-                  thumbnail: it.thumbnail || getThumbnailUrl(it.videoId || "", data.settings.ytProxyUrl),
+                  thumbnail: it.thumbnail || getFastThumbnailUrl(it.videoId || "", ytMode, data.settings.ytProxyUrl),
                 })
               )}
             </div>

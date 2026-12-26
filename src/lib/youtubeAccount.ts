@@ -275,3 +275,96 @@ export async function buildRandomDiscoveryFeed(
     pickedTopics: chosen.map((c) => c.label),
   };
 }
+
+
+export async function fetchMoreForYouVideos(
+  input: UniversalTasteInput,
+  pageIndex: number,
+  excludeIds: Set<string>,
+  region: string,
+  userProxyUrl?: string
+): Promise<YouTubeVideoCard[]> {
+  const queries = extractLearnedQueries(input);
+  const subs = input.subscriptions || [];
+  const buckets: YouTubeVideoCard[][] = [];
+
+  const pool = [...queries, ...CURATED_INTEREST_TOPICS];
+  const q1 = pool[(pageIndex * 2) % pool.length];
+  const q2 = pool[(pageIndex * 2 + 1) % pool.length];
+
+  const suffixVariants = ["", " new", " 2026", " best", " full", " official"];
+  const sfx = suffixVariants[pageIndex % suffixVariants.length];
+
+  const tasks: Array<Promise<YouTubeVideoCard[]>> = [
+    searchYouTubeFull(`${q1.query}${sfx}`, "videos", userProxyUrl)
+      .then((r) => r.items)
+      .catch(() => [] as YouTubeVideoCard[]),
+    searchYouTubeFull(`${q2.query}${sfx}`, "videos", userProxyUrl)
+      .then((r) => r.items)
+      .catch(() => [] as YouTubeVideoCard[]),
+  ];
+
+  if (subs.length > 0) {
+    const sub = subs[pageIndex % subs.length];
+    tasks.push(
+      fetchYouTubeChannel(sub.channelId, userProxyUrl, { tab: "videos", sort: pageIndex % 2 === 0 ? "popular" : "latest" })
+        .then((ch) => ch?.videos || [])
+        .catch(() => [] as YouTubeVideoCard[])
+    );
+  }
+
+  const results = await Promise.all(tasks);
+  for (const r of results) if (r.length) buckets.push(r);
+
+  const out: YouTubeVideoCard[] = [];
+  const localSeen = new Set<string>(excludeIds);
+  const maxLen = Math.max(0, ...buckets.map((b) => b.length));
+  for (let i = 0; i < maxLen; i++) {
+    for (const b of buckets) {
+      const v = b[i];
+      if (v && v.videoId && !localSeen.has(v.videoId)) {
+        localSeen.add(v.videoId);
+        out.push(v);
+        if (out.length >= 24) return out;
+      }
+    }
+  }
+
+  if (out.length < 8) {
+    const tr = await fetchTrendingVideos(region, userProxyUrl).catch(() => ({ items: [] as YouTubeVideoCard[] }));
+    for (const v of tr.items) {
+      if (!localSeen.has(v.videoId)) {
+        localSeen.add(v.videoId);
+        out.push(v);
+      }
+    }
+  }
+  return out;
+}
+
+export async function fetchMoreRandomVideos(
+  pageIndex: number,
+  excludeIds: Set<string>,
+  userProxyUrl?: string
+): Promise<YouTubeVideoCard[]> {
+  const t1 = CURATED_INTEREST_TOPICS[(pageIndex * 2 + 3) % CURATED_INTEREST_TOPICS.length];
+  const t2 = CURATED_INTEREST_TOPICS[(pageIndex * 2 + 7) % CURATED_INTEREST_TOPICS.length];
+  const [r1, r2] = await Promise.all([
+    searchYouTubeFull(t1.query, "videos", userProxyUrl).then((r) => r.items).catch(() => [] as YouTubeVideoCard[]),
+    searchYouTubeFull(t2.query, "videos", userProxyUrl).then((r) => r.items).catch(() => [] as YouTubeVideoCard[]),
+  ]);
+  const out: YouTubeVideoCard[] = [];
+  const seen = new Set<string>(excludeIds);
+  const maxLen = Math.max(r1.length, r2.length);
+  for (let i = 0; i < maxLen; i++) {
+    for (const arr of [r1, r2]) {
+      const v = arr[i];
+      if (v && v.videoId && !seen.has(v.videoId)) {
+        seen.add(v.videoId);
+        out.push(v);
+        if (out.length >= 24) return shuffleArray(out);
+      }
+    }
+  }
+  return shuffleArray(out);
+}

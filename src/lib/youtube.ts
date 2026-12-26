@@ -132,23 +132,49 @@ export interface ResolvedYouTubeStream {
 // IN-MEMORY TTL CACHE (Instant 0ms switching between tabs, categories & videos)
 // =========================================================================
 const memCache = new Map<string, { value: unknown; expiresAt: number }>();
+const SS_CACHE_PREFIX = "sb_ytc_v4:";
 
 function cacheGet<T>(key: string): T | null {
   const hit = memCache.get(key);
-  if (!hit) return null;
-  if (Date.now() > hit.expiresAt) {
+  if (hit) {
+    if (Date.now() <= hit.expiresAt) return hit.value as T;
     memCache.delete(key);
-    return null;
   }
-  return hit.value as T;
+  try {
+    const raw = sessionStorage.getItem(SS_CACHE_PREFIX + key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { value: T; expiresAt: number };
+    if (parsed && Date.now() <= parsed.expiresAt) {
+      memCache.set(key, parsed);
+      return parsed.value;
+    }
+    sessionStorage.removeItem(SS_CACHE_PREFIX + key);
+  } catch {}
+  return null;
 }
 
 function cacheSet<T>(key: string, value: T, ttlMs: number) {
-  if (memCache.size > 160) {
+  if (memCache.size > 180) {
     const oldest = memCache.keys().next().value;
     if (oldest) memCache.delete(oldest);
   }
-  memCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+  const entry = { value, expiresAt: Date.now() + ttlMs };
+  memCache.set(key, entry);
+  try {
+    const serialized = JSON.stringify(entry);
+    if (serialized.length < 95000) {
+      sessionStorage.setItem(SS_CACHE_PREFIX + key, serialized);
+    }
+  } catch {
+    try {
+      const keysToClear: string[] = [];
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const k = sessionStorage.key(i);
+        if (k && k.startsWith(SS_CACHE_PREFIX)) keysToClear.push(k);
+      }
+      keysToClear.slice(0, Math.ceil(keysToClear.length / 2)).forEach((k) => sessionStorage.removeItem(k));
+    } catch {}
+  }
 }
 
 export function normalizeBaseUrl(raw?: string): string {
@@ -225,6 +251,24 @@ export function getThumbnailUrl(videoId: string, proxyBaseUrl?: string, highRes 
     return `${proxy}/api/thumb/${encodeURIComponent(videoId)}${highRes ? "?q=hq" : ""}`;
   }
   return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/${highRes ? "hqdefault" : "mqdefault"}.jpg`;
+}
+
+/**
+ * In Official YouTube mode (`direct`), loads thumbnails straight from Google's ultra-fast global CDN (`i.ytimg.com`)
+ * instead of double-hopping every image through the Cloudflare Worker. In Relay mode, routes through the Worker.
+ */
+export function getFastThumbnailUrl(
+  videoId: string,
+  ytMode: YouTubeEngineMode | undefined,
+  proxyBaseUrl?: string,
+  highRes = false
+): string {
+  if (!videoId) return "";
+  if ((ytMode || "direct") === "direct") {
+    return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/${highRes ? "hqdefault" : "mqdefault"}.jpg`;
+  }
+  const effective = getEffectiveProxyUrl(proxyBaseUrl);
+  return getThumbnailUrl(videoId, effective, highRes);
 }
 
 export function buildDirectEmbedUrl(
@@ -359,21 +403,24 @@ export function videoCardToMediaItem(v: YouTubeVideoCard, proxyUrl?: string, pla
    ========================================================================= */
 export async function fetchTrendingVideos(
   region = "US",
-  userProxyUrl?: string
-): Promise<{ items: YouTubeVideoCard[]; via: "worker" | "public" | "none" }> {
+  userProxyUrl?: string,
+  continuation?: string
+): Promise<{ items: YouTubeVideoCard[]; continuation?: string; via: "worker" | "public" | "none" }> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const ck = `trending:${region}:${proxy}`;
-  const cached = cacheGet<{ items: YouTubeVideoCard[]; via: "worker" | "public" | "none" }>(ck);
+  const cont = (continuation || "").trim();
+  const ck = `trending:${region}:${cont.slice(-16)}:${proxy}`;
+  const cached = cacheGet<{ items: YouTubeVideoCard[]; continuation?: string; via: "worker" | "public" | "none" }>(ck);
   if (cached) return cached;
 
   if (proxy) {
     try {
-      const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[] }>(
-        `${proxy}/api/trending?region=${encodeURIComponent(region)}`,
-        6000
+      const qs = new URLSearchParams({ region, ...(cont ? { continuation: cont } : {}) }).toString();
+      const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[]; continuation?: string }>(
+        `${proxy}/api/trending?${qs}`,
+        5500
       );
       if (Array.isArray(d?.items) && d.items.length > 0) {
-        const out = { items: d.items, via: "worker" as const };
+        const out = { items: d.items, continuation: d.continuation || "", via: "worker" as const };
         cacheSet(ck, out, 5 * 60 * 1000);
         return out;
       }
@@ -805,22 +852,26 @@ export async function fetchYouTubeVideoMeta(
 /* =========================================================================
    5. COMMENTS, CHANNELS & PLAYLISTS (All Cached)
    ========================================================================= */
+export type YouTubeCommentSort = "top" | "newest";
+
 export async function fetchYouTubeComments(
   videoId: string,
   userProxyUrl?: string,
-  continuation?: string
+  continuation?: string,
+  sort: YouTubeCommentSort = "top"
 ): Promise<{ comments: YouTubeComment[]; disabled: boolean; continuation?: string }> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const cont = (continuation || "").trim();
-  const ck = `comments:${videoId}:${cont.slice(-16)}:${proxy}`;
+  const ck = `comments:${videoId}:${sort}:${cont.slice(-16)}:${proxy}`;
   const cached = cacheGet<{ comments: YouTubeComment[]; disabled: boolean; continuation?: string }>(ck);
   if (cached) return cached;
 
   if (proxy) {
     try {
-      const qs = cont ? `?continuation=${encodeURIComponent(cont)}` : "";
+      const params = new URLSearchParams({ sort });
+      if (cont) params.set("continuation", cont);
       const d = await fetchJsonTimeout<{ comments?: YouTubeComment[]; disabled?: boolean; continuation?: string }>(
-        `${proxy}/api/comments/${encodeURIComponent(videoId)}${qs}`,
+        `${proxy}/api/comments/${encodeURIComponent(videoId)}?${params.toString()}`,
         6500
       );
       if (Array.isArray(d?.comments)) {
@@ -1012,7 +1063,7 @@ export async function resolveYouTubePlayable(
   if (proxy) {
     try {
       const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
-        `${proxy}/api/streams/${encodeURIComponent(videoId)}`,
+        `${proxy}/api/streams/${encodeURIComponent(videoId)}${bypassCache ? "?fresh=1" : ""}`,
         10500
       );
       if (d?.videoUrl || d?.audioUrl || d?.hlsUrl) {
@@ -1085,6 +1136,34 @@ export async function resolveYouTubePlayable(
     return out;
   } catch {
     return baseFallback;
+  }
+}
+
+
+export interface SubscriptionUpdateSummary {
+  channelId: string;
+  latestVideoId: string;
+  latestTitle?: string;
+  latestPublishedAt?: number;
+  recentVideoIds?: string[];
+}
+
+export async function fetchSubscriptionUpdates(
+  channelIds: string[],
+  userProxyUrl?: string
+): Promise<SubscriptionUpdateSummary[]> {
+  const cleanIds = Array.from(new Set(channelIds.filter((id) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(id)))).slice(0, 25);
+  if (!cleanIds.length) return [];
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  if (!proxy) return [];
+  try {
+    const d = await fetchJsonTimeout<{ updates?: SubscriptionUpdateSummary[] }>(
+      `${proxy}/api/subs-updates?ids=${encodeURIComponent(cleanIds.join(","))}`,
+      5000
+    );
+    return Array.isArray(d?.updates) ? d.updates : [];
+  } catch {
+    return [];
   }
 }
 

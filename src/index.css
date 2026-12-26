@@ -428,3 +428,34 @@ input[type="range"].sb-range::-webkit-slider-thumb {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* GPU/Layout optimization for smooth 60fps scrolling with 200+ YouTube cards */
+.yt-card-opt {
+  content-visibility: auto;
+  contain-intrinsic-size: 270px;
+}
+
+/* Crisp Bilingual Typography: Vazirmatn for Persian/Arabic, Roboto Flex for English/Latin */
+.font-fa {
+  font-family: "Vazirmatn", system-ui, -apple-system, sans-serif !important;
+  font-feature-settings: "ss01" 1, "tnum" 1;
+}
+
+.font-en {
+  font-family: "Roboto Flex", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-feature-settings: "ss01" 0, "tnum" 0 !important;
+  font-variation-settings: "opsz" 14;
+  letter-spacing: -0.005em;
+  unicode-bidi: plaintext;
+}
+
+/* Clean container fullscreen layout */
+.sb-player-shell:fullscreen,
+.sb-player-shell:-webkit-full-screen {
+  width: 100vw !important;
+  height: 100vh !important;
+  max-height: 100vh !important;
+  border-radius: 0 !important;
+  border: 0 !important;
+  background: #000 !important;
+}

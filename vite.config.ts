@@ -12,5 +12,16 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
+    target: "es2020",
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "vendor-react": ["react", "react-dom", "zustand", "clsx"],
+          "vendor-icons": ["lucide-react"],
+          "vendor-charts": ["chart.js"],
+          "vendor-hls": ["hls.js"],
+        },
+      },
+    },
   },
 });

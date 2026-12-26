@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import Hls from "hls.js";
+import type HlsType from "hls.js";
 import {
   BookmarkPlus,
+  ChevronLeft,
+  ChevronRight,
+  Maximize,
+  Minimize,
   ExternalLink,
   EyeOff,
   Headphones,
@@ -22,83 +26,39 @@ import {
   Volume2,
   VolumeX,
   WifiOff,
+  X,
   Youtube,
 } from "lucide-react";
 import clsx from "clsx";
 import type { MediaItem, YouTubeEngineMode } from "../../types/planner";
 import { getLocalMediaUrl } from "../../lib/mediaVault";
 import {
+  buildDirectEmbedUrl,
   formatDuration,
   getEffectiveProxyUrl,
-  getThumbnailUrl,
+  getFastThumbnailUrl,
   resolveYouTubePlayable,
   type ResolvedYouTubeStream,
 } from "../../lib/youtube";
+import { toFaDigits } from "../../lib/jalali";
+import { getBidiTextClasses } from "../../lib/textDir";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
-interface YTPlayerInstance {
-  playVideo: () => void;
-  pauseVideo: () => void;
-  seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
-  getCurrentTime: () => number;
-  getDuration: () => number;
-  setVolume: (vol: number) => void;
-  mute: () => void;
-  unMute: () => void;
-  setPlaybackRate: (rate: number) => void;
-  getPlayerState: () => number;
-  destroy: () => void;
+// Browser Document Picture-in-Picture API typing (Chrome 116+, Brave, Edge — true Always-On-Top OS window!)
+interface DocumentPiP {
+  requestWindow: (opts?: { width?: number; height?: number; disallowReturnToOpener?: boolean }) => Promise<Window>;
+  window?: Window | null;
 }
 
 declare global {
   interface Window {
-    YT?: {
-      Player?: new (
-        el: HTMLElement | string,
-        opts: {
-          videoId?: string;
-          width?: string | number;
-          height?: string | number;
-          playerVars?: Record<string, string | number>;
-          events?: {
-            onReady?: (e: { target: YTPlayerInstance }) => void;
-            onStateChange?: (e: { data: number; target: YTPlayerInstance }) => void;
-            onError?: (e: { data: number }) => void;
-          };
-        }
-      ) => YTPlayerInstance;
-      PlayerState?: { ENDED: number; PLAYING: number; PAUSED: number; BUFFERING: number };
-    };
-    onYouTubeIframeAPIReady?: () => void;
+    documentPictureInPicture?: DocumentPiP;
   }
 }
 
-let ytApiPromise: Promise<boolean> | null = null;
-function loadYouTubeIframeApi(): Promise<boolean> {
-  if (typeof window === "undefined") return Promise.resolve(false);
-  if (window.YT?.Player) return Promise.resolve(true);
-  if (ytApiPromise) return ytApiPromise;
-
-  ytApiPromise = new Promise((resolve) => {
-    const timeout = window.setTimeout(() => resolve(Boolean(window.YT?.Player)), 5500);
-    const prevReady = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      window.clearTimeout(timeout);
-      try { prevReady?.(); } catch {}
-      resolve(true);
-    };
-    if (!document.querySelector('script[src="https://www.youtube.com/iframe_api"]')) {
-      const s = document.createElement("script");
-      s.src = "https://www.youtube.com/iframe_api";
-      s.async = true;
-      s.onerror = () => {
-        window.clearTimeout(timeout);
-        resolve(false);
-      };
-      document.head.appendChild(s);
-    }
-  });
-  return ytApiPromise;
+export function preloadYouTubeIframeApi(): Promise<boolean> {
+  // Kept exported for compatibility; v25 uses a zero-latency native postMessage bridge directly with the embed iframe!
+  return Promise.resolve(true);
 }
 
 interface Props {
@@ -110,6 +70,11 @@ interface Props {
   onToggleTheater?: () => void;
   focusCinema?: boolean;
   onToggleFocusCinema?: () => void;
+  autoplayNext?: boolean;
+  prevItemTitle?: string;
+  nextItemTitle?: string;
+  onPrevOverride?: () => void;
+  onNextOverride?: () => void;
   onResolvedStream?: (stream: ResolvedYouTubeStream) => void;
   onEndedOverride?: () => void;
   onCaptureTimestamp?: (sec: number) => void;
@@ -117,6 +82,8 @@ interface Props {
 
 const YT_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const PRO_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
+
+let _ytWidgetCounter = 1;
 
 export const SmartMediaPlayer: React.FC<Props> = ({
   item,
@@ -127,6 +94,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   onToggleTheater,
   focusCinema = false,
   onToggleFocusCinema,
+  autoplayNext = true,
+  prevItemTitle = "",
+  nextItemTitle = "",
+  onPrevOverride,
+  onNextOverride,
   onResolvedStream,
   onEndedOverride,
   onCaptureTimestamp,
@@ -135,6 +107,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const watchProgressMap = usePlannerStore((s) => s.data.youtubeWatchProgress);
   const updateSettings = usePlannerStore((s) => s.updateSettings);
   const recordVideoWatchProgress = usePlannerStore((s) => s.recordVideoWatchProgress);
+  const addToast = usePlannerStore((s) => s.addToast);
   const mp = usePlannerStore((s) => s.mediaPlayer);
   const playNextMedia = usePlannerStore((s) => s.playNextMedia);
   const playPrevMedia = usePlannerStore((s) => s.playPrevMedia);
@@ -146,16 +119,36 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const setMediaPlaybackRate = usePlannerStore((s) => s.setMediaPlaybackRate);
   const setMediaProgress = usePlannerStore((s) => s.setMediaProgress);
 
+  const playerContainerRef = useRef<HTMLDivElement>(null);
+  const hudTimerRef = useRef<number | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const hlsRef = useRef<Hls | null>(null);
-  const ytHostRef = useRef<HTMLDivElement>(null);
-  const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
+  const hlsRef = useRef<HlsType | null>(null);
+  const ytIframeRef = useRef<HTMLIFrameElement>(null);
+  const pipWindowRef = useRef<Window | null>(null);
+  const widgetIdRef = useRef<number>(_ytWidgetCounter++);
+
+  // Live mutable refs so postMessage handlers never hold stale closures
+  const curTimeRef = useRef<number>(0);
+  const durRef = useRef<number>(item.durationSec || 0);
+  const stateRef = useRef<number>(-1);
+  const endedFiredRef = useRef<boolean>(false);
   const onEndedRef = useRef(onEndedOverride);
   onEndedRef.current = onEndedOverride;
+  const onNextRef = useRef(onNextOverride);
+  onNextRef.current = onNextOverride;
+  const onPrevRef = useRef(onPrevOverride);
+  onPrevRef.current = onPrevOverride;
+  const autoplayNextRef = useRef(autoplayNext);
+  autoplayNextRef.current = autoplayNext;
+  const repeatRef = useRef(mp.repeat);
+  repeatRef.current = mp.repeat;
+  const nextTitleRef = useRef(nextItemTitle);
+  nextTitleRef.current = nextItemTitle;
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [embedErrorCode, setEmbedErrorCode] = useState<number | null>(null);
   const [localUrl, setLocalUrl] = useState<string | null>(null);
   const [ytStream, setYtStream] = useState<ResolvedYouTubeStream | null>(null);
   const [selectedQualityUrl, setSelectedQualityUrl] = useState<string>("");
@@ -165,10 +158,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [fallbackIdx, setFallbackIdx] = useState<number>(0);
   const [muted, setMuted] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
-  const [ytApiFallbackIframe, setYtApiFallbackIframe] = useState(false);
-  const [ytApiReady, setYtApiReady] = useState(false);
+  const [ytBridgeReady, setYtBridgeReady] = useState(false);
+  const [ytIframeLoaded, setYtIframeLoaded] = useState(false);
+  const [pipActive, setPipActive] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fsHudVisible, setFsHudVisible] = useState(true);
+  const [stallWarning, setStallWarning] = useState(false);
 
-  // A-B Segment Loop (Superpower beyond official YouTube!)
+  // Auto-Next 3s Countdown Overlay
+  const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(null);
+
+  // A-B Segment Loop
   const [loopA, setLoopA] = useState<number | null>(null);
   const [loopB, setLoopB] = useState<number | null>(null);
   const loopARef = useRef<number | null>(null);
@@ -178,22 +178,80 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const ytMode: YouTubeEngineMode = settings.ytMode || "direct";
   const effectiveProxy = getEffectiveProxyUrl(settings.ytProxyUrl);
-  const posterThumb =
-    item.thumbnail || (item.videoId ? getThumbnailUrl(item.videoId, settings.ytProxyUrl, true) : "");
+  const posterThumb = item.videoId
+    ? getFastThumbnailUrl(item.videoId, ytMode, settings.ytProxyUrl, true)
+    : item.thumbnail || "";
 
-  // Saved resume timestamp for this video (if previously watched partially)
-  const savedProgress = item.videoId ? watchProgressMap?.[item.videoId] : undefined;
-  const resumeStartSec =
-    savedProgress &&
-    !savedProgress.completed &&
-    savedProgress.progressSec > 5 &&
-    (!savedProgress.durationSec || savedProgress.progressSec < savedProgress.durationSec - 15)
-      ? savedProgress.progressSec
-      : 0;
+  // Capture saved resume second ONCE when switching videos (so live progress updates never recreate iframe URL!)
+  const resumeStartRef = useRef<number>(0);
+  const lastVideoKeyRef = useRef<string>("");
+  const currentVideoKey = `${item.id}_${item.videoId || ""}_${reloadTick}`;
+  if (lastVideoKeyRef.current !== currentVideoKey) {
+    lastVideoKeyRef.current = currentVideoKey;
+    const saved = item.videoId ? watchProgressMap?.[item.videoId] : undefined;
+    resumeStartRef.current =
+      saved &&
+      !saved.completed &&
+      saved.progressSec > 5 &&
+      (!saved.durationSec || saved.progressSec < saved.durationSec - 12)
+        ? Math.floor(saved.progressSec)
+        : 0;
+  }
+
+  // Helper to send commands to Official YouTube Embed via postMessage
+  const sendYtCommand = (func: string, args: unknown[] = []) => {
+    const win = ytIframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(JSON.stringify({ event: "command", func, args, id: widgetIdRef.current }), "*");
+    } catch {}
+  };
+
+  const triggerNextOrEnd = () => {
+    if (repeatRef.current === "one") {
+      endedFiredRef.current = false;
+      const el = videoRef.current || audioRef.current;
+      if (el) {
+        el.currentTime = 0;
+        el.play().catch(() => {});
+      } else {
+        sendYtCommand("seekTo", [0, true]);
+        sendYtCommand("playVideo");
+      }
+      setMediaPlaying(true);
+      return;
+    }
+
+    if (onEndedRef.current) {
+      if (autoplayNextRef.current && nextTitleRef.current) {
+        setAutoNextCountdown(3);
+      } else if (autoplayNextRef.current) {
+        onEndedRef.current();
+      }
+      return;
+    }
+    playNextMedia();
+  };
+
+  // Drive 3-second Auto-Next Countdown cleanly
+  useEffect(() => {
+    if (autoNextCountdown === null) return;
+    if (autoNextCountdown <= 0) {
+      setAutoNextCountdown(null);
+      if (onEndedRef.current) onEndedRef.current();
+      else playNextMedia();
+      return;
+    }
+    const tid = window.setTimeout(() => {
+      setAutoNextCountdown((c) => (c !== null ? c - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(tid);
+  }, [autoNextCountdown]);
 
   useEffect(() => {
     let cancelled = false;
     setErrorMsg("");
+    setEmbedErrorCode(null);
     setSelectedQualityUrl("");
     setPreferHls(false);
     setHlsLevels([]);
@@ -201,8 +259,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setFallbackIdx(0);
     setLoopA(null);
     setLoopB(null);
-    setYtApiFallbackIframe(false);
-    setYtApiReady(false);
+    setYtBridgeReady(false);
+    setYtIframeLoaded(false);
+    setStallWarning(false);
+    setAutoNextCountdown(null);
+    endedFiredRef.current = false;
+    curTimeRef.current = resumeStartRef.current;
+    durRef.current = item.durationSec || 0;
+    stateRef.current = -1;
 
     if (item.kind === "local-audio" || item.kind === "local-video") {
       setYtStream(null);
@@ -228,14 +292,32 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
     if (item.kind === "youtube" && item.videoId) {
       setLocalUrl(null);
-      if (preResolvedStream && preResolvedStream.videoId === item.videoId && reloadTick === 0 && ytMode !== "direct") {
+      if (ytMode === "direct") {
+        // Instant 0ms start for Official YouTube Embed (no Worker round-trip wait!)
+        setYtStream({
+          source: "direct-embed",
+          videoId: item.videoId,
+          title: item.title,
+          channel: item.channel || "",
+          durationSec: item.durationSec || 0,
+          thumbnail: posterThumb,
+          qualities: [],
+          related: [],
+          embedUrl: buildDirectEmbedUrl(item.videoId, item.playlistId, true, resumeStartRef.current),
+        });
+        setLoading(false);
+        return;
+      }
+
+      if (preResolvedStream && preResolvedStream.videoId === item.videoId && reloadTick === 0) {
         setYtStream(preResolvedStream);
         if (preResolvedStream.hlsUrl && !preResolvedStream.videoUrl) setPreferHls(true);
         else if (preResolvedStream.videoUrl) setSelectedQualityUrl(preResolvedStream.videoUrl);
         setLoading(false);
         return;
       }
-      setLoading(ytMode !== "direct");
+
+      setLoading(true);
       resolveYouTubePlayable(item.videoId, item.playlistId, ytMode, settings.ytProxyUrl, reloadTick > 0)
         .then((resolved) => {
           if (cancelled) return;
@@ -282,7 +364,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     isYouTube && !loading && !useNativeYtAudio && !useNativeYtVideo && !useOfficialYtPlayer && !errorMsg;
 
   const isNativeElement = isLocalOrDirectAudio || isLocalOrDirectVideo || useNativeYtAudio || useNativeYtVideo;
-  const hasControllablePlayer = isNativeElement || (useOfficialYtPlayer && ytApiReady);
+  const hasControllablePlayer = isNativeElement || useOfficialYtPlayer;
 
   const nativeSrc = isLocalOrDirectAudio || isLocalOrDirectVideo
     ? localUrl || ""
@@ -292,134 +374,144 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     ? ""
     : selectedQualityUrl || ytStream?.videoUrl || "";
 
+  const officialEmbedSrc = useOfficialYtPlayer && item.videoId
+    ? (() => {
+        const base = buildDirectEmbedUrl(item.videoId, item.playlistId, true, resumeStartRef.current);
+        return `${base}&widgetid=${widgetIdRef.current}`;
+      })()
+    : "";
+
   // =========================================================================
-  // OFFICIAL YOUTUBE IFRAME PLAYER API (Records REAL Watch History + 4K + Full API Control!)
+  // DIRECT TWO-WAY YOUTUBE POSTMESSAGE BRIDGE (Zero external iframe_api lag!)
   // =========================================================================
   useEffect(() => {
-    if (!useOfficialYtPlayer || !item.videoId || !ytHostRef.current) return;
-    let cancelled = false;
-    let pollId: number | null = null;
+    if (!useOfficialYtPlayer || !item.videoId) return;
     let lastSaveTs = 0;
+    let gotFirstMessage = false;
 
-    setYtApiReady(false);
-    setYtApiFallbackIframe(false);
+    const sendHandshake = () => {
+      const win = ytIframeRef.current?.contentWindow;
+      if (!win) return;
+      try {
+        win.postMessage(JSON.stringify({ event: "listening", id: widgetIdRef.current, channel: "widget" }), "*");
+        win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: widgetIdRef.current }), "*");
+        win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: widgetIdRef.current }), "*");
+      } catch {}
+    };
 
-    const mountPlayer = async () => {
-      const ok = await loadYouTubeIframeApi();
-      if (cancelled || !ytHostRef.current) return;
-      if (!ok || !window.YT?.Player) {
-        setYtApiFallbackIframe(true);
+    const handshakeTimer = window.setInterval(() => {
+      if (gotFirstMessage) {
+        window.clearInterval(handshakeTimer);
+        return;
+      }
+      sendHandshake();
+    }, 350);
+
+    const onMessage = (ev: MessageEvent) => {
+      if (!ev.origin || (!ev.origin.includes("youtube.com") && !ev.origin.includes("youtube-nocookie.com"))) return;
+      if (ytIframeRef.current?.contentWindow && ev.source !== ytIframeRef.current.contentWindow) return;
+      let msg: { event?: string; info?: unknown } | null = null;
+      try {
+        msg = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== "object") return;
+
+      if (!gotFirstMessage) {
+        gotFirstMessage = true;
+        setYtBridgeReady(true);
+        setYtIframeLoaded(true);
+        setStallWarning(false);
+      }
+
+      if (msg.event === "onReady") {
+        setYtBridgeReady(true);
+        setYtIframeLoaded(true);
+        setStallWarning(false);
+        sendYtCommand("setVolume", [Math.round((muted ? 0 : mp.volume) * 100)]);
+        sendYtCommand("setPlaybackRate", [Math.min(2, mp.playbackRate)]);
         return;
       }
 
-      // Mount inside a fresh inner node so React never collides with YouTube's iframe DOM replacement
-      ytHostRef.current.innerHTML = "";
-      const targetDiv = document.createElement("div");
-      targetDiv.style.width = "100%";
-      targetDiv.style.height = "100%";
-      ytHostRef.current.appendChild(targetDiv);
+      if (msg.event === "onError") {
+        const code = Number(msg.info) || 150;
+        setEmbedErrorCode(code);
+        return;
+      }
 
-      const playerVars: Record<string, string | number> = {
-        autoplay: 1,
-        rel: 0,
-        modestbranding: 1,
-        iv_load_policy: 3,
-        playsinline: 1,
-        enablejsapi: 1,
-        origin: window.location.origin,
+      const handleState = (st: number) => {
+        stateRef.current = st;
+        if (st === 1) {
+          endedFiredRef.current = false;
+          setEmbedErrorCode(null);
+          setAutoNextCountdown(null);
+          setMediaPlaying(true);
+        } else if (st === 2) {
+          setMediaPlaying(false);
+          if (item.videoId && curTimeRef.current > 1) {
+            recordVideoWatchProgress(item.videoId, curTimeRef.current, durRef.current || item.durationSec || 0);
+          }
+        } else if (st === 0 && !endedFiredRef.current) {
+          endedFiredRef.current = true;
+          setMediaPlaying(false);
+          if (item.videoId) {
+            const d = durRef.current || item.durationSec || curTimeRef.current || 60;
+            recordVideoWatchProgress(item.videoId, d, d);
+          }
+          triggerNextOrEnd();
+        }
       };
-      if (resumeStartSec > 2) playerVars.start = Math.floor(resumeStartSec);
 
-      const player = new window.YT.Player(targetDiv, {
-        videoId: item.videoId,
-        width: "100%",
-        height: "100%",
-        playerVars,
-        events: {
-          onReady: (ev) => {
-            if (cancelled) return;
-            ytPlayerRef.current = ev.target;
-            setYtApiReady(true);
-            try {
-              ev.target.setVolume(Math.round((muted ? 0 : mp.volume) * 100));
-              ev.target.setPlaybackRate(Math.min(2, mp.playbackRate));
-              const dur = ev.target.getDuration() || item.durationSec || 0;
-              setMediaProgress(resumeStartSec, dur);
-            } catch {}
+      if (msg.event === "onStateChange" && typeof msg.info === "number") {
+        handleState(msg.info);
+        return;
+      }
 
-            // Poll currentTime cleanly (500ms) for smooth A-B loop, chapters highlight & watch progress save
-            pollId = window.setInterval(() => {
-              const p = ytPlayerRef.current;
-              if (!p) return;
-              try {
-                const cur = Number(p.getCurrentTime?.()) || 0;
-                const dur = Number(p.getDuration?.()) || item.durationSec || 0;
-                setMediaProgress(cur, dur);
+      if (msg.event === "infoDelivery" && msg.info && typeof msg.info === "object") {
+        const info = msg.info as {
+          currentTime?: number;
+          duration?: number;
+          playerState?: number;
+        };
+        if (typeof info.duration === "number" && info.duration > 0) {
+          durRef.current = info.duration;
+        }
+        if (typeof info.currentTime === "number" && Number.isFinite(info.currentTime)) {
+          curTimeRef.current = info.currentTime;
+          setMediaProgress(info.currentTime, durRef.current || item.durationSec || 0);
 
-                // A-B Loop enforcement
-                const a = loopARef.current;
-                const b = loopBRef.current;
-                if (a !== null && b !== null && b > a + 0.5 && cur >= b) {
-                  p.seekTo(a, true);
-                }
+          // A-B Segment Loop enforcement
+          const a = loopARef.current;
+          const b = loopBRef.current;
+          if (a !== null && b !== null && b > a + 0.5 && info.currentTime >= b) {
+            sendYtCommand("seekTo", [a, true]);
+          }
 
-                // Persist watch progress every 5 seconds
-                const now = Date.now();
-                if (item.videoId && cur > 2 && now - lastSaveTs > 5000) {
-                  lastSaveTs = now;
-                  recordVideoWatchProgress(item.videoId, cur, dur);
-                }
-              } catch {}
-            }, 500);
-          },
-          onStateChange: (ev) => {
-            if (cancelled) return;
-            const st = ev.data;
-            if (st === 1) setMediaPlaying(true);
-            else if (st === 2) {
-              setMediaPlaying(false);
-              try {
-                if (item.videoId) {
-                  recordVideoWatchProgress(item.videoId, ev.target.getCurrentTime(), ev.target.getDuration() || item.durationSec || 0);
-                }
-              } catch {}
-            } else if (st === 0) {
-              // Ended
-              setMediaPlaying(false);
-              try {
-                if (item.videoId) {
-                  const dur = ev.target.getDuration() || item.durationSec || 0;
-                  recordVideoWatchProgress(item.videoId, dur, dur);
-                }
-              } catch {}
-              if (onEndedRef.current) onEndedRef.current();
-              else playNextMedia();
-            }
-          },
-        },
-      });
-      ytPlayerRef.current = player;
+          // Real-time progress persistence every 3.5 seconds
+          const now = Date.now();
+          if (item.videoId && info.currentTime > 1.5 && now - lastSaveTs > 3500) {
+            lastSaveTs = now;
+            recordVideoWatchProgress(item.videoId, info.currentTime, durRef.current || item.durationSec || 0);
+          }
+        }
+        if (typeof info.playerState === "number") {
+          handleState(info.playerState);
+        }
+      }
     };
 
-    mountPlayer();
-
+    window.addEventListener("message", onMessage);
     return () => {
-      cancelled = true;
-      if (pollId) window.clearInterval(pollId);
-      try {
-        if (ytPlayerRef.current && item.videoId) {
-          const cur = ytPlayerRef.current.getCurrentTime?.() || 0;
-          const dur = ytPlayerRef.current.getDuration?.() || item.durationSec || 0;
-          if (cur > 2) recordVideoWatchProgress(item.videoId, cur, dur);
-        }
-        ytPlayerRef.current?.destroy();
-      } catch {}
-      ytPlayerRef.current = null;
-      if (ytHostRef.current) ytHostRef.current.innerHTML = "";
+      window.clearInterval(handshakeTimer);
+      window.removeEventListener("message", onMessage);
+      if (item.videoId && curTimeRef.current > 1.5) {
+        recordVideoWatchProgress(item.videoId, curTimeRef.current, durRef.current || item.durationSec || 0);
+      }
     };
   }, [useOfficialYtPlayer, item.videoId, reloadTick]);
 
-  // Attach hls.js whenever Relay HLS playback is active
+  // Attach lazy-loaded hls.js ONLY when Relay HLS playback is active
   useEffect(() => {
     if (hlsRef.current) {
       hlsRef.current.destroy();
@@ -433,71 +525,77 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (!useHlsPlayback || !hlsUrl || !videoEl) return;
 
     let cancelled = false;
-
-    if (Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: false,
-        lowLatencyMode: false,
-        backBufferLength: 60,
-        maxBufferLength: 30,
-      });
-      hlsRef.current = hls;
-
-      hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
-        if (cancelled) return;
-        const seen = new Set<string>();
-        const lvls: Array<{ index: number; label: string }> = [];
-        (data.levels || []).forEach((lv, idx) => {
-          const lbl = lv.height ? `${lv.height}p` : `سطح ${idx + 1}`;
-          if (!seen.has(lbl)) {
-            seen.add(lbl);
-            lvls.push({ index: idx, label: lbl });
-          }
+    const initHls = async () => {
+      const { default: Hls } = await import("hls.js");
+      if (cancelled) return;
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: false,
+          lowLatencyMode: false,
+          backBufferLength: 60,
+          maxBufferLength: 30,
         });
-        lvls.sort((a, b) => parseInt(b.label, 10) - parseInt(a.label, 10));
-        setHlsLevels(lvls);
-        if (resumeStartSec > 2) {
-          try { videoEl.currentTime = resumeStartSec; } catch {}
-        }
-        if (mp.playing) videoEl.play().catch(() => {});
-      });
+        hlsRef.current = hls;
 
-      hls.on(Hls.Events.ERROR, (_evt, data) => {
-        if (cancelled || !data.fatal) return;
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          if (ytStream?.videoUrl && preferHls) {
+        hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
+          if (cancelled) return;
+          const seen = new Set<string>();
+          const lvls: Array<{ index: number; label: string }> = [];
+          (data.levels || []).forEach((lv, idx) => {
+            const lbl = lv.height ? `${lv.height}p` : `سطح ${idx + 1}`;
+            if (!seen.has(lbl)) {
+              seen.add(lbl);
+              lvls.push({ index: idx, label: lbl });
+            }
+          });
+          lvls.sort((a, b) => parseInt(b.label, 10) - parseInt(a.label, 10));
+          setHlsLevels(lvls);
+          if (resumeStartRef.current > 2) {
+            try { videoEl.currentTime = resumeStartRef.current; } catch {}
+          }
+          if (mp.playing) videoEl.play().catch(() => {});
+        });
+
+        hls.on(Hls.Events.ERROR, (_evt, data) => {
+          if (cancelled || !data.fatal) return;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            if (ytStream?.videoUrl && preferHls) {
+              hls.destroy();
+              hlsRef.current = null;
+              setPreferHls(false);
+              setSelectedQualityUrl(ytStream.videoUrl);
+              return;
+            }
+            setErrorMsg("جریان ریلی این ویدیو آماده نبود. می‌توانید با یک کلیک به «پلیر رسمی یوتیوب» بروید.");
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError();
+          } else {
             hls.destroy();
             hlsRef.current = null;
-            setPreferHls(false);
-            setSelectedQualityUrl(ytStream.videoUrl);
-            return;
+            if (ytStream?.videoUrl) {
+              setPreferHls(false);
+              setSelectedQualityUrl(ytStream.videoUrl);
+            } else {
+              setErrorMsg("خطا در پخش ریلی. به «پلیر رسمی یوتیوب» تغییر دهید یا دوباره تلاش کنید.");
+            }
           }
-          setErrorMsg("جریان ریلی این ویدیو آماده نبود. می‌توانید با یک کلیک به «پلیر رسمی یوتیوب» بروید.");
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-          hls.recoverMediaError();
-        } else {
-          hls.destroy();
-          hlsRef.current = null;
-          if (ytStream?.videoUrl) {
-            setPreferHls(false);
-            setSelectedQualityUrl(ytStream.videoUrl);
-          } else {
-            setErrorMsg("خطا در پخش ریلی. به «پلیر رسمی یوتیوب» تغییر دهید یا دوباره تلاش کنید.");
-          }
-        }
-      });
+        });
 
-      hls.loadSource(hlsUrl);
-      hls.attachMedia(videoEl);
-    } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
-      videoEl.src = hlsUrl;
-      if (mp.playing) videoEl.play().catch(() => {});
-    } else if (ytStream?.videoUrl) {
-      setPreferHls(false);
-      setSelectedQualityUrl(ytStream.videoUrl);
-    } else {
-      setErrorMsg("مرورگر شما از پخش HLS پشتیبانی نمی‌کند.");
-    }
+        hls.loadSource(hlsUrl);
+        hls.attachMedia(videoEl);
+      } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
+        videoEl.src = hlsUrl;
+        if (mp.playing) videoEl.play().catch(() => {});
+      } else if (ytStream?.videoUrl) {
+        setPreferHls(false);
+        setSelectedQualityUrl(ytStream.videoUrl);
+      } else {
+        setErrorMsg("مرورگر شما از پخش HLS پشتیبانی نمی‌کند.");
+      }
+    };
+    initHls().catch(() => {
+      if (!cancelled) setErrorMsg("خطا در بارگذاری ماژول پخش HLS.");
+    });
 
     return () => {
       cancelled = true;
@@ -510,26 +608,24 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const activeMediaEl = (): HTMLMediaElement | null => videoRef.current || audioRef.current;
 
-  // Sync volume & playback rate across BOTH Native/HLS AND Official YouTube IFrame API
+  // Sync volume & playback rate across BOTH Native/HLS AND Official YouTube Embed
   useEffect(() => {
     const el = activeMediaEl();
     if (el) {
       el.volume = muted ? 0 : mp.volume;
       el.playbackRate = mp.playbackRate;
     }
-    if (ytPlayerRef.current && ytApiReady) {
-      try {
-        if (muted) ytPlayerRef.current.mute();
-        else {
-          ytPlayerRef.current.unMute();
-          ytPlayerRef.current.setVolume(Math.round(mp.volume * 100));
-        }
-        ytPlayerRef.current.setPlaybackRate(Math.min(2, mp.playbackRate));
-      } catch {}
+    if (useOfficialYtPlayer && ytBridgeReady) {
+      if (muted) sendYtCommand("mute");
+      else {
+        sendYtCommand("unMute");
+        sendYtCommand("setVolume", [Math.round(mp.volume * 100)]);
+      }
+      sendYtCommand("setPlaybackRate", [Math.min(2, mp.playbackRate)]);
     }
-  }, [mp.volume, mp.playbackRate, muted, localUrl, ytStream, mp.audioOnly, selectedQualityUrl, useHlsPlayback, ytApiReady]);
+  }, [mp.volume, mp.playbackRate, muted, localUrl, ytStream, mp.audioOnly, selectedQualityUrl, useHlsPlayback, useOfficialYtPlayer, ytBridgeReady]);
 
-  // Handle imperative chapter / timestamp seek requests from YouTubeView!
+  // Handle imperative chapter / timestamp seek requests
   useEffect(() => {
     if (!seekRequest) return;
     const sec = Math.max(0, seekRequest.sec);
@@ -541,36 +637,103 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setMediaPlaying(true);
       return;
     }
-    if (ytPlayerRef.current && ytApiReady) {
-      try {
-        ytPlayerRef.current.seekTo(sec, true);
-        ytPlayerRef.current.playVideo();
-        setMediaProgress(sec, ytPlayerRef.current.getDuration() || mp.duration);
-        setMediaPlaying(true);
-      } catch {}
+    if (useOfficialYtPlayer) {
+      curTimeRef.current = sec;
+      sendYtCommand("seekTo", [sec, true]);
+      sendYtCommand("playVideo");
+      setMediaProgress(sec, durRef.current || mp.duration);
+      setMediaPlaying(true);
     }
   }, [seekRequest?.nonce]);
+
+  // Keep Always-On-Top Document PiP window synced if user switches videos while PiP is open!
+  useEffect(() => {
+    const pipWin = pipWindowRef.current;
+    if (!pipWin || pipWin.closed || !item.videoId) return;
+    const pipIframe = pipWin.document.getElementById("sb-pip-iframe") as HTMLIFrameElement | null;
+    const pipTitle = pipWin.document.getElementById("sb-pip-title");
+    if (pipTitle) pipTitle.textContent = item.title || "YouTube Pro";
+    if (pipIframe && useOfficialYtPlayer) {
+      pipIframe.src = buildDirectEmbedUrl(item.videoId, item.playlistId, true, 0);
+      // Pause main tab iframe so audio never doubles
+      window.setTimeout(() => sendYtCommand("pauseVideo"), 800);
+    }
+  }, [item.videoId, item.title, useOfficialYtPlayer]);
 
   const getCurrentSec = (): number => {
     const el = activeMediaEl();
     if (el) return el.currentTime || 0;
-    if (ytPlayerRef.current && ytApiReady) {
-      try { return ytPlayerRef.current.getCurrentTime() || 0; } catch {}
-    }
+    if (useOfficialYtPlayer) return curTimeRef.current || mp.currentTime || 0;
     return mp.currentTime || 0;
   };
 
   const getDurationSec = (): number => {
     const el = activeMediaEl();
     if (el && Number.isFinite(el.duration) && el.duration > 0) return el.duration;
-    if (ytPlayerRef.current && ytApiReady) {
-      try {
-        const d = ytPlayerRef.current.getDuration();
-        if (d > 0) return d;
-      } catch {}
-    }
+    if (useOfficialYtPlayer && durRef.current > 0) return durRef.current;
     return mp.duration || item.durationSec || 0;
   };
+
+
+  // Fullscreen change listener & HUD auto-hide
+  const bumpFsHud = () => {
+    setFsHudVisible(true);
+    if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+    hudTimerRef.current = window.setTimeout(() => {
+      setFsHudVisible(false);
+    }, 3000);
+  };
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const fsEl =
+        document.fullscreenElement ||
+        (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
+      const active = Boolean(fsEl && playerContainerRef.current && fsEl === playerContainerRef.current);
+      setIsFullscreen(active);
+      if (active) bumpFsHud();
+      else {
+        if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+        setFsHudVisible(true);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    document.addEventListener("webkitfullscreenchange", onFsChange as EventListener);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      document.removeEventListener("webkitfullscreenchange", onFsChange as EventListener);
+      if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+    };
+  }, []);
+
+  const toggleContainerFullscreen = async () => {
+    const el = playerContainerRef.current as (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> }) | null;
+    if (!el) return;
+    try {
+      const fsEl =
+        document.fullscreenElement ||
+        (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
+      if (fsEl) {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else await (document as Document & { webkitExitFullscreen?: () => Promise<void> }).webkitExitFullscreen?.();
+      } else {
+        if (el.requestFullscreen) await el.requestFullscreen();
+        else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+      }
+    } catch {}
+  };
+
+  // Black-Screen / Stall Watchdog: if Official Embed hasn't loaded after 7s, show instant recovery controls!
+  useEffect(() => {
+    if (!useOfficialYtPlayer || ytIframeLoaded || embedErrorCode !== null) {
+      setStallWarning(false);
+      return;
+    }
+    const tid = window.setTimeout(() => {
+      if (!ytIframeLoaded) setStallWarning(true);
+    }, 7000);
+    return () => window.clearTimeout(tid);
+  }, [useOfficialYtPlayer, ytIframeLoaded, embedErrorCode, item.videoId, reloadTick]);
 
   const handleSeek = (sec: number) => {
     const dur = getDurationSec();
@@ -581,11 +744,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setMediaProgress(clamped, dur);
       return;
     }
-    if (ytPlayerRef.current && ytApiReady) {
-      try {
-        ytPlayerRef.current.seekTo(clamped, true);
-        setMediaProgress(clamped, dur);
-      } catch {}
+    if (useOfficialYtPlayer) {
+      curTimeRef.current = clamped;
+      sendYtCommand("seekTo", [clamped, true]);
+      setMediaProgress(clamped, dur);
     }
   };
 
@@ -601,29 +763,148 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
       return;
     }
-    if (ytPlayerRef.current && ytApiReady) {
-      try {
-        const st = ytPlayerRef.current.getPlayerState();
-        if (st === 1) {
-          ytPlayerRef.current.pauseVideo();
-          setMediaPlaying(false);
-        } else {
-          ytPlayerRef.current.playVideo();
-          setMediaPlaying(true);
-        }
-      } catch {}
+    if (useOfficialYtPlayer) {
+      if (stateRef.current === 1 || mp.playing) {
+        sendYtCommand("pauseVideo");
+        setMediaPlaying(false);
+      } else {
+        sendYtCommand("playVideo");
+        setMediaPlaying(true);
+      }
     }
   };
 
-  const handlePiP = async () => {
-    if (!videoRef.current) return;
-    try {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else if (document.pictureInPictureEnabled) await videoRef.current.requestPictureInPicture();
-    } catch {}
+  // =========================================================================
+  // TRUE ALWAYS-ON-TOP OS-LEVEL PICTURE-IN-PICTURE (Floats over ALL Desktop Apps!)
+  // =========================================================================
+  const handleAlwaysOnTopPiP = async () => {
+    // If Document PiP window is already open, close it
+    if (pipWindowRef.current && !pipWindowRef.current.closed) {
+      pipWindowRef.current.close();
+      pipWindowRef.current = null;
+      setPipActive(false);
+      return;
+    }
+
+    // 1. Native <video> PiP option if Document PiP isn't available and we have an HTML5 video
+    if (!window.documentPictureInPicture?.requestWindow && videoRef.current) {
+      try {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+          setPipActive(false);
+        } else if (document.pictureInPictureEnabled) {
+          await videoRef.current.requestPictureInPicture();
+          setPipActive(true);
+        }
+        return;
+      } catch {}
+    }
+
+    // 2. Document Picture-in-Picture API (Chrome / Brave / Edge — true OS-level Always-On-Top floating window!)
+    if (window.documentPictureInPicture?.requestWindow) {
+      try {
+        const pipWin = await window.documentPictureInPicture.requestWindow({
+          width: 460,
+          height: 296,
+        });
+        pipWindowRef.current = pipWin;
+        setPipActive(true);
+
+        const doc = pipWin.document;
+        doc.title = item.title || "YouTube Pro — PiP";
+        doc.documentElement.dir = "rtl";
+        doc.body.style.cssText =
+          "margin:0;padding:0;background:#0a0b0e;color:#f3f4f6;font-family:system-ui,sans-serif;display:flex;flex-direction:column;height:100vh;overflow:hidden;";
+
+        // Sleek compact top control bar inside the always-on-top floating window
+        const bar = doc.createElement("div");
+        bar.style.cssText =
+          "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:#14161a;border-bottom:1px solid #282c34;font-size:11px;flex-shrink:0;";
+
+        const titleEl = doc.createElement("div");
+        titleEl.id = "sb-pip-title";
+        titleEl.textContent = item.title || "YouTube Pro";
+        titleEl.style.cssText =
+          "flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:700;";
+
+        const btnGroup = doc.createElement("div");
+        btnGroup.style.cssText = "display:flex;align-items:center;gap:4px;flex-shrink:0;";
+
+        const mkBtn = (label: string, title: string, onClick: () => void) => {
+          const b = doc.createElement("button");
+          b.textContent = label;
+          b.title = title;
+          b.style.cssText =
+            "background:#22262e;color:#f3f4f6;border:1px solid #393f4b;border-radius:8px;padding:3px 8px;font-size:11px;font-weight:700;cursor:pointer;";
+          b.onclick = onClick;
+          return b;
+        };
+
+        btnGroup.appendChild(mkBtn("⏮", "ویدیوی قبلی", () => (onPrevRef.current ? onPrevRef.current() : playPrevMedia())));
+        btnGroup.appendChild(mkBtn("⏭", "ویدیوی بعدی", () => (onNextRef.current ? onNextRef.current() : playNextMedia())));
+        btnGroup.appendChild(
+          mkBtn("بازگشت", "بازگشت به پنجره اصلی", () => {
+            window.focus();
+            pipWin.close();
+          })
+        );
+
+        bar.appendChild(titleEl);
+        bar.appendChild(btnGroup);
+        doc.body.appendChild(bar);
+
+        const stage = doc.createElement("div");
+        stage.style.cssText = "flex:1;position:relative;background:#000;overflow:hidden;";
+        doc.body.appendChild(stage);
+
+        const startSec = Math.floor(getCurrentSec());
+
+        if (useOfficialYtPlayer && item.videoId) {
+          // Pause main tab so audio never doubles!
+          sendYtCommand("pauseVideo");
+          setMediaPlaying(false);
+
+          const iframe = doc.createElement("iframe");
+          iframe.id = "sb-pip-iframe";
+          iframe.src = buildDirectEmbedUrl(item.videoId, item.playlistId, true, startSec);
+          iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
+          iframe.allowFullscreen = true;
+          iframe.referrerPolicy = "strict-origin-when-cross-origin";
+          iframe.style.cssText = "width:100%;height:100%;border:0;display:block;";
+          stage.appendChild(iframe);
+        } else if (videoRef.current) {
+          const origVideo = videoRef.current;
+          const origParent = origVideo.parentElement;
+          stage.appendChild(origVideo);
+          origVideo.play().catch(() => {});
+
+          pipWin.addEventListener("pagehide", () => {
+            if (origParent && origVideo.parentElement !== origParent) {
+              origParent.appendChild(origVideo);
+            }
+          });
+        }
+
+        pipWin.addEventListener("pagehide", () => {
+          pipWindowRef.current = null;
+          setPipActive(false);
+        });
+        return;
+      } catch {
+        // Fall through to popup fallback
+      }
+    }
+
+    // 3. Universal Fallback: compact popup window for browsers without Document PiP
+    if (item.videoId) {
+      sendYtCommand("pauseVideo");
+      const url = buildDirectEmbedUrl(item.videoId, item.playlistId, true, Math.floor(getCurrentSec()));
+      window.open(url, "sb_yt_floating_pip", "popup=yes,width=480,height=300,resizable=yes");
+      addToast("پنجره شناور پخش باز شد (در کروم/بریو حالت Always-On-Top مستقیم فعال است).");
+    }
   };
 
-  // Pro YouTube Keyboard Shortcuts (Space/K, J/L, Arrows, M, T, 0-9) when not focused in a form field
+  // Pro YouTube Keyboard Shortcuts
   useEffect(() => {
     if (compact) return;
     const onKey = (e: KeyboardEvent) => {
@@ -633,10 +914,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.code === "Space" || e.code === "KeyK") {
-        if (hasControllablePlayer) {
-          e.preventDefault();
-          togglePlay();
-        }
+        if (hasControllablePlayer) { e.preventDefault(); togglePlay(); }
       } else if (e.code === "KeyJ") {
         if (hasControllablePlayer) { e.preventDefault(); handleSeek(getCurrentSec() - 10); }
       } else if (e.code === "KeyL") {
@@ -650,6 +928,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       } else if (e.code === "KeyT" && onToggleTheater) {
         e.preventDefault();
         onToggleTheater();
+      } else if (e.code === "KeyF" && !compact) {
+        e.preventDefault();
+        toggleContainerFullscreen();
+      } else if (e.shiftKey && e.code === "KeyN") {
+        e.preventDefault();
+        if (onNextRef.current) onNextRef.current();
+        else playNextMedia();
+      } else if (e.shiftKey && e.code === "KeyP") {
+        e.preventDefault();
+        if (onPrevRef.current) onPrevRef.current();
+        else playPrevMedia();
+      } else if (e.code === "KeyI" && !compact) {
+        e.preventDefault();
+        handleAlwaysOnTopPiP();
       } else if (e.key >= "0" && e.key <= "9" && hasControllablePlayer) {
         const dur = getDurationSec();
         if (dur > 0) {
@@ -669,7 +961,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (loopA !== null && loopB !== null && loopB > loopA + 0.5 && cur >= loopB) {
       el.currentTime = loopA;
     }
-    if (item.videoId && cur > 2 && Math.floor(cur) % 5 === 0) {
+    if (item.videoId && cur > 2 && Math.floor(cur) % 4 === 0) {
       recordVideoWatchProgress(item.videoId, cur, dur);
     }
   };
@@ -691,27 +983,226 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const isRelayStream = Boolean(isYouTube && ytMode !== "direct" && ytStream && ytStream.source !== "direct-embed");
   const speedList = useOfficialYtPlayer ? YT_SPEEDS : PRO_SPEEDS;
 
+  const fsTitleBidi = getBidiTextClasses(item.title);
+
   return (
-    <div className="rounded-2xl overflow-hidden border border-line bg-surface shadow-lg flex flex-col">
+    <div
+      ref={playerContainerRef}
+      onMouseMove={isFullscreen ? bumpFsHud : undefined}
+      onTouchStart={isFullscreen ? bumpFsHud : undefined}
+      className={clsx(
+        "sb-player-shell rounded-2xl overflow-hidden border border-line bg-surface shadow-lg flex flex-col relative",
+        isFullscreen && "w-screen h-screen rounded-none border-0 bg-black"
+      )}
+    >
+      {/* Fullscreen Top Floating HUD (Title + PiP + Exit Fullscreen) */}
+      {isFullscreen && (
+        <div
+          className={clsx(
+            "absolute top-0 inset-x-0 z-40 px-5 py-3.5 bg-gradient-to-b from-black/85 via-black/45 to-transparent flex items-center justify-between gap-3 transition-opacity duration-200",
+            fsHudVisible ? "opacity-100" : "opacity-0 pointer-events-none"
+          )}
+        >
+          <div className="min-w-0 flex-1">
+            <div
+              dir={fsTitleBidi.dir}
+              className={clsx(fsTitleBidi.className, "text-sm sm:text-base font-bold text-white truncate drop-shadow")}
+            >
+              {item.title}
+            </div>
+            {item.channel && <div className="text-[11px] text-white/70 truncate mt-0.5">{item.channel}</div>}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleAlwaysOnTopPiP}
+              className="h-8 px-3 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-md text-white text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              <PictureInPicture2 className="w-3.5 h-3.5" />
+              <span>PiP</span>
+            </button>
+            <button
+              type="button"
+              onClick={toggleContainerFullscreen}
+              title="خروج از تمام‌صفحه (F / Esc)"
+              className="h-8 px-3 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-md text-white text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              <Minimize className="w-3.5 h-3.5" />
+              <span>خروج</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Side Edge Previous / Next Video Floating Controls (Item #11!) */}
+      {isFullscreen && (
+        <>
+          <button
+            type="button"
+            title={prevItemTitle ? `ویدیوی قبلی: ${prevItemTitle} (Shift+P)` : "ویدیوی قبلی (Shift+P)"}
+            onClick={() => (onPrevOverride ? onPrevOverride() : playPrevMedia())}
+            className={clsx(
+              "absolute right-4 top-1/2 -translate-y-1/2 z-40 h-12 px-3.5 rounded-full bg-black/70 hover:bg-accent hover:text-accent-fg border border-white/15 backdrop-blur-md text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xl transition-all duration-200",
+              fsHudVisible ? "opacity-95" : "opacity-0 pointer-events-none"
+            )}
+          >
+            <ChevronRight className="w-5 h-5" />
+            <span className="hidden sm:inline">قبلی</span>
+          </button>
+
+          <button
+            type="button"
+            title={nextItemTitle ? `ویدیوی بعدی: ${nextItemTitle} (Shift+N)` : "ویدیوی بعدی (Shift+N)"}
+            onClick={() => (onNextOverride ? onNextOverride() : playNextMedia())}
+            className={clsx(
+              "absolute left-4 top-1/2 -translate-y-1/2 z-40 h-12 px-3.5 rounded-full bg-black/70 hover:bg-accent hover:text-accent-fg border border-white/15 backdrop-blur-md text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xl transition-all duration-200",
+              fsHudVisible ? "opacity-95" : "opacity-0 pointer-events-none"
+            )}
+          >
+            <span className="hidden sm:inline max-w-[150px] truncate">{nextItemTitle ? `بعدی: ${nextItemTitle}` : "بعدی"}</span>
+            <ChevronLeft className="w-5 h-5" />
+          </button>
+        </>
+      )}
+
       {/* Cinema Stage */}
       <div
         className={clsx(
           "relative bg-[#0a0b0e] flex items-center justify-center overflow-hidden",
-          compact ? "min-h-[156px]" : theaterMode ? "aspect-video max-h-[76vh] w-full" : "aspect-video"
+          isFullscreen
+            ? "flex-1 w-full h-full"
+            : compact
+            ? "min-h-[156px]"
+            : theaterMode
+            ? "aspect-video max-h-[76vh] w-full"
+            : "aspect-video"
         )}
       >
-        {loading && (
-          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center">
+        {(loading || (useOfficialYtPlayer && !ytIframeLoaded && !embedErrorCode)) && (
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center pointer-events-none">
             {posterThumb && (
               <img
                 src={posterThumb}
                 alt=""
-                className="absolute inset-0 w-full h-full object-cover opacity-35 blur-[2px] scale-105"
+                className="absolute inset-0 w-full h-full object-cover opacity-40 blur-[2px] scale-105"
               />
             )}
-            <div className="relative z-10 px-4 py-2.5 rounded-full bg-black/70 backdrop-blur-md border border-white/10 flex items-center gap-2.5 text-xs text-white font-bold shadow-xl">
-              <Loader2 className="w-4 h-4 animate-spin text-accent" />
-              <span>در حال اتصال به جریان پخش...</span>
+            <div className="relative z-10 flex flex-col items-center gap-2.5 pointer-events-auto">
+              <div className="px-4 py-2.5 rounded-full bg-black/75 backdrop-blur-md border border-white/10 flex items-center gap-2.5 text-xs text-white font-bold shadow-xl">
+                <Loader2 className="w-4 h-4 animate-spin text-accent" />
+                <span>{stallWarning ? "پاسخ پلیر یوتیوب طولانی شد..." : "در حال آماده‌سازی سریع پخش..."}</span>
+              </div>
+              {stallWarning && (
+                <div className="flex items-center gap-2 flex-wrap justify-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStallWarning(false);
+                      updateSettings({ ytMode: "auto" });
+                    }}
+                    className="h-8 px-3.5 rounded-full bg-accent text-accent-fg text-xs font-bold shadow-lg"
+                  >
+                    سوییچ به ریلی (بدون تبلیغ و بدون صفحه سیاه)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStallWarning(false);
+                      setReloadTick((t) => t + 1);
+                    }}
+                    className="h-8 px-3.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold"
+                  >
+                    تلاش مجدد
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Auto-Next Countdown Overlay (when video finishes!) */}
+        {autoNextCountdown !== null && (
+          <div className="absolute inset-0 z-30 bg-black/80 backdrop-blur-md flex flex-col items-center justify-center p-5 text-center gap-3 animate-fade">
+            <div className="text-[11px] font-bold text-accent uppercase tracking-wide">پخش خودکار ویدیوی بعدی</div>
+            <div className="text-sm sm:text-base font-bold text-white max-w-md line-clamp-2">
+              {nextItemTitle || "ویدیوی بعدی"}
+            </div>
+            <div className="w-12 h-12 rounded-full bg-accent/20 border-2 border-accent text-accent flex items-center justify-center text-lg font-bold font-tnum">
+              {toFaDigits(autoNextCountdown)}
+            </div>
+            <div className="flex items-center gap-2 mt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoNextCountdown(null);
+                  if (onEndedRef.current) onEndedRef.current();
+                  else playNextMedia();
+                }}
+                className="h-9 px-4 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>پخش همین الان</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAutoNextCountdown(null)}
+                className="h-9 px-4 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>لغو</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Official YouTube Embed Error Recovery (Fixes black screen on restricted videos!) */}
+        {embedErrorCode !== null && useOfficialYtPlayer && (
+          <div className="absolute inset-0 z-30 bg-black/85 backdrop-blur-md p-6 text-center flex flex-col items-center justify-center gap-3">
+            {posterThumb && (
+              <img src={posterThumb} alt="" className="absolute inset-0 w-full h-full object-cover opacity-20 blur-sm -z-10" />
+            )}
+            <WifiOff className="w-7 h-7 text-warn" />
+            <div className="text-xs sm:text-sm font-bold text-white max-w-md">
+              {embedErrorCode === 101 || embedErrorCode === 150 || embedErrorCode === 153
+                ? "صاحب این ویدیو پخش Embed رسمی را محدود کرده است."
+                : "پخش رسمی این ویدیو با خطا مواجه شد."}
+            </div>
+            <div className="flex items-center flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setEmbedErrorCode(null);
+                  updateSettings({ ytMode: "auto" });
+                }}
+                className="h-9 px-4 rounded-full bg-accent text-accent-fg text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>پخش با ریلی بدون محدودیت</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEmbedErrorCode(null);
+                  setReloadTick((t) => t + 1);
+                }}
+                className="h-9 px-4 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>تلاش مجدد</span>
+              </button>
+              {(onNextOverride || onEndedOverride) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmbedErrorCode(null);
+                    if (onNextOverride) onNextOverride();
+                    else onEndedOverride?.();
+                  }}
+                  className="h-9 px-4 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-bold"
+                >
+                  ویدیوی بعدی
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -787,25 +1278,24 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               playsInline
               controls={!compact && !(useHlsPlayback && mp.audioOnly)}
               onLoadedMetadata={(e) => {
-                if (resumeStartSec > 2 && e.currentTarget.currentTime < 2) {
-                  try { e.currentTarget.currentTime = resumeStartSec; } catch {}
+                if (resumeStartRef.current > 2 && e.currentTarget.currentTime < 2) {
+                  try { e.currentTarget.currentTime = resumeStartRef.current; } catch {}
                 }
               }}
               onPlay={() => setMediaPlaying(true)}
               onPause={(e) => {
                 setMediaPlaying(false);
-                if (item.videoId && e.currentTarget.currentTime > 2) {
+                if (item.videoId && e.currentTarget.currentTime > 1.5) {
                   recordVideoWatchProgress(item.videoId, e.currentTarget.currentTime, e.currentTarget.duration || item.durationSec || 0);
                 }
               }}
               onTimeUpdate={(e) => handleNativeTimeUpdate(e.currentTarget)}
               onEnded={() => {
                 if (item.videoId) {
-                  const d = videoRef.current?.duration || item.durationSec || 0;
+                  const d = videoRef.current?.duration || item.durationSec || 60;
                   recordVideoWatchProgress(item.videoId, d, d);
                 }
-                if (onEndedOverride) onEndedOverride();
-                else playNextMedia();
+                triggerNextOrEnd();
               }}
               onError={() => {
                 if (useHlsPlayback) return;
@@ -867,28 +1357,34 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               onPlay={() => setMediaPlaying(true)}
               onPause={() => setMediaPlaying(false)}
               onTimeUpdate={(e) => handleNativeTimeUpdate(e.currentTarget)}
-              onEnded={() => (onEndedOverride ? onEndedOverride() : playNextMedia())}
+              onEnded={() => triggerNextOrEnd()}
               onError={() => {
                 if (isYouTube && ytStream?.hlsUrl) setPreferHls(true);
                 else setErrorMsg("فایل صوتی قابل پخش نیست.");
               }}
             />
           </div>
-        ) : useOfficialYtPlayer ? (
+        ) : useOfficialYtPlayer && officialEmbedSrc ? (
           <div className="relative w-full h-full">
-            {ytApiFallbackIframe && ytStream?.embedUrl ? (
-              <iframe
-                key={`${ytStream.embedUrl}-${reloadTick}`}
-                src={ytStream.embedUrl}
-                title={item.title}
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                allowFullScreen
-                referrerPolicy="strict-origin-when-cross-origin"
-                className={clsx("w-full h-full border-0", compact ? "min-h-[190px]" : "aspect-video")}
-              />
-            ) : (
-              <div ref={ytHostRef} className={clsx("w-full h-full", compact ? "min-h-[190px]" : "aspect-video")} />
-            )}
+            <iframe
+              ref={ytIframeRef}
+              key={`${item.videoId}-${reloadTick}`}
+              src={officialEmbedSrc}
+              title={item.title}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allowFullScreen
+              referrerPolicy="strict-origin-when-cross-origin"
+              onLoad={() => {
+                setYtIframeLoaded(true);
+                const win = ytIframeRef.current?.contentWindow;
+                if (win) {
+                  try {
+                    win.postMessage(JSON.stringify({ event: "listening", id: widgetIdRef.current, channel: "widget" }), "*");
+                  } catch {}
+                }
+              }}
+              className={clsx("w-full h-full border-0", isFullscreen ? "h-full" : compact ? "min-h-[190px]" : "aspect-video")}
+            />
           </div>
         ) : showRelayUnavailable ? (
           <div className="relative z-10 w-full h-full p-6 flex flex-col items-center justify-center text-center gap-3">
@@ -900,7 +1396,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               جریان پخش از ریلی برای این ویدیو در دسترس نبود.
             </div>
             <p className="text-[11px] text-white/70 max-w-md leading-5">
-              روی «پلیر رسمی یوتیوب» بزنید تا با کیفیت 4K و ثبت خودکار در تاریخچه اکانت یوتیوب شما پخش شود.
+              روی «پلیر رسمی یوتیوب» بزنید تا با کیفیت 4K و ثبت آنی در تاریخچه اکانت یوتیوب شما پخش شود.
             </p>
             <div className="flex items-center justify-center flex-wrap gap-2 mt-1">
               <button
@@ -924,11 +1420,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         ) : null}
       </div>
 
-      {/* Pro Studio Control Bar (Works for BOTH Official YouTube API & Relay/Local!) */}
-      <div className="px-3 sm:px-3.5 py-2.5 bg-surface border-t border-line flex flex-col gap-2">
+      {/* Pro Studio Control Bar — Docks as Translucent Auto-Hiding Bar in Fullscreen! */}
+      <div
+        className={clsx(
+          "px-3 sm:px-3.5 py-2.5 flex flex-col gap-2 transition-opacity duration-200",
+          isFullscreen
+            ? clsx(
+                "absolute bottom-0 inset-x-0 z-40 bg-black/80 backdrop-blur-md border-t border-white/15 text-white",
+                fsHudVisible ? "opacity-100" : "opacity-0 pointer-events-none"
+              )
+            : "bg-surface border-t border-line"
+        )}
+      >
         {hasControllablePlayer && (
           <div className="flex items-center gap-2.5" dir="ltr">
-            <span className="text-[11px] font-tnum text-ink-3 w-10 text-right shrink-0">
+            <span className="text-[11px] font-tnum text-ink-3 w-11 text-right shrink-0">
               {formatDuration(mp.currentTime) || "0:00"}
             </span>
             <input
@@ -939,7 +1445,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               onChange={(e) => handleSeek(Number(e.target.value))}
               className="sb-range flex-1"
             />
-            <span className="text-[11px] font-tnum text-ink-3 w-10 shrink-0">
+            <span className="text-[11px] font-tnum text-ink-3 w-11 shrink-0">
               {formatDuration(mp.duration || item.durationSec) || "--:--"}
             </span>
           </div>
@@ -961,8 +1467,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
             <button
               type="button"
-              title="قبلی"
-              onClick={playPrevMedia}
+              title="ویدیوی قبلی"
+              onClick={() => (onPrevOverride ? onPrevOverride() : playPrevMedia())}
               className="w-8 h-8 rounded-full hover:bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
             >
               <SkipForward className="w-4 h-4" />
@@ -970,8 +1476,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
             <button
               type="button"
-              title="بعدی"
-              onClick={playNextMedia}
+              title="ویدیوی بعدی"
+              onClick={() => (onNextOverride ? onNextOverride() : playNextMedia())}
               className="w-8 h-8 rounded-full hover:bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
             >
               <SkipBack className="w-4 h-4" />
@@ -1001,12 +1507,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               {mp.repeat === "one" ? <Repeat1 className="w-3.5 h-3.5" /> : <Repeat className="w-3.5 h-3.5" />}
             </button>
 
-            {/* A-B Segment Loop Button (Beyond Official YouTube!) */}
             {hasControllablePlayer && !compact && (
               <button
                 type="button"
                 onClick={handleToggleLoopAB}
-                title="تکرار بازه دلخواه A تا B (عالی برای یادگیری و زبان)"
+                title="تکرار بازه دلخواه A تا B"
                 className={clsx(
                   "h-7 px-2.5 rounded-full text-[11px] font-bold font-tnum border transition inline-flex items-center gap-1",
                   loopA !== null && loopB !== null
@@ -1065,23 +1570,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Right Pro Controls: Engine Badge, Speed, Quality, Theater, Focus Cinema, PiP */}
+          {/* Right Pro Controls: Always-On-Top PiP, Speed, Quality, Theater, Focus Cinema, Engine Switch */}
           <div className="flex items-center gap-1.5 flex-wrap">
             {useOfficialYtPlayer && (
               <span
-                title="پخش با پلیر رسمی یوتیوب — در تاریخچه اکانت یوتیوب شما ثبت می‌شود"
+                title="پخش با پلیر رسمی یوتیوب — در لحظه در تاریخچه اکانت یوتیوب شما ثبت می‌شود"
                 className="h-7 px-2.5 rounded-full bg-red-500/15 text-red-400 text-[11px] font-bold inline-flex items-center gap-1"
               >
                 <Youtube className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">ثبت در تاریخچه یوتیوب</span>
-                <span className="sm:hidden">رسمی YT</span>
+                <span className="hidden md:inline">ثبت آنی در یوتیوب</span>
               </span>
             )}
 
             {isRelayStream && (
               <span className="h-7 px-2.5 rounded-full bg-ok-soft text-ok text-[11px] font-bold inline-flex items-center gap-1">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>{useHlsPlayback ? "ریلی HD (HLS)" : "ریلی سریع"}</span>
+                <span>{useHlsPlayback ? "ریلی HD (بدون تبلیغ)" : "ریلی بدون تبلیغ"}</span>
               </span>
             )}
 
@@ -1143,7 +1647,42 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               </select>
             )}
 
-            {onToggleTheater && !compact && (
+            {/* TRUE ALWAYS-ON-TOP OS-LEVEL PiP (Works in BOTH Official YouTube & Relay/Local!) */}
+            {!compact && (useOfficialYtPlayer || useNativeYtVideo || isLocalOrDirectVideo) && (
+              <button
+                type="button"
+                title="پنجره شناور روی همه برنامه‌ها (Picture-in-Picture · کلید I)"
+                onClick={handleAlwaysOnTopPiP}
+                className={clsx(
+                  "h-7 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition",
+                  pipActive
+                    ? "bg-accent text-accent-fg"
+                    : "bg-surface-2 hover:bg-elevated border border-line text-ink-1"
+                )}
+              >
+                <PictureInPicture2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{pipActive ? "بستن PiP" : "PiP شناور"}</span>
+              </button>
+            )}
+
+            {!compact && (useOfficialYtPlayer || useNativeYtVideo || isLocalOrDirectVideo) && (
+              <button
+                type="button"
+                title={isFullscreen ? "خروج از تمام‌صفحه (F)" : "تمام‌صفحه حرفه‌ای با دکمه قبلی/بعدی (F)"}
+                onClick={toggleContainerFullscreen}
+                className={clsx(
+                  "h-7 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition",
+                  isFullscreen
+                    ? "bg-accent text-accent-fg"
+                    : "bg-surface-2 hover:bg-elevated border border-line text-ink-1"
+                )}
+              >
+                {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">{isFullscreen ? "خروج" : "تمام‌صفحه"}</span>
+              </button>
+            )}
+
+            {onToggleTheater && !compact && !isFullscreen && (
               <button
                 type="button"
                 title={theaterMode ? "خروج از حالت تئاتر (T)" : "حالت تئاتر تمام‌عرض (T)"}
@@ -1172,25 +1711,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               </button>
             )}
 
-            {!mp.audioOnly && (useNativeYtVideo || isLocalOrDirectVideo) && (
-              <button
-                type="button"
-                title="تصویر در تصویر (PiP)"
-                onClick={handlePiP}
-                className="w-7 h-7 rounded-full bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"
-              >
-                <PictureInPicture2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-
             {isYouTube && (
               <button
                 type="button"
-                title="تغییر بین پلیر رسمی یوتیوب (4K + تاریخچه) و ریلی بدون فیلتر"
+                title="تغییر بین پلیر رسمی یوتیوب (4K + تاریخچه) و ریلی بدون تبلیغ"
                 onClick={() => updateSettings({ ytMode: ytMode === "direct" ? "auto" : "direct" })}
                 className="h-7 px-2.5 rounded-full bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1 transition"
               >
-                {ytMode === "direct" ? "سوییچ به ریلی" : "پلیر رسمی YT"}
+                {ytMode === "direct" ? "ریلی (بدون تبلیغ)" : "پلیر رسمی YT"}
               </button>
             )}
 

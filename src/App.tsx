@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { Suspense, lazy, useEffect } from "react";
 import { Sidebar } from "./components/layout/Sidebar";
 import { Topbar } from "./components/layout/Topbar";
 import { MobileNav } from "./components/layout/MobileNav";
@@ -7,16 +7,17 @@ import { GlobalModals } from "./components/modals/GlobalModals";
 import { WelcomeOnboarding } from "./components/modals/WelcomeOnboarding";
 import { ToastStack } from "./components/modals/ToastStack";
 import { TodayView } from "./views/TodayView";
-import { TasksView } from "./views/TasksView";
-import { CalendarView } from "./views/CalendarView";
-import { FocusView } from "./views/FocusView";
-import { ProjectsView } from "./views/ProjectsView";
-import { HabitsView } from "./views/HabitsView";
-import { NotesView } from "./views/NotesView";
-import { AnalyticsView } from "./views/AnalyticsView";
-import { YouTubeView } from "./views/YouTubeView";
 import { GlobalMediaBar } from "./components/media/GlobalMediaBar";
-import { SettingsView } from "./views/SettingsView";
+
+const TasksView = lazy(() => import("./views/TasksView").then((m) => ({ default: m.TasksView })));
+const CalendarView = lazy(() => import("./views/CalendarView").then((m) => ({ default: m.CalendarView })));
+const FocusView = lazy(() => import("./views/FocusView").then((m) => ({ default: m.FocusView })));
+const ProjectsView = lazy(() => import("./views/ProjectsView").then((m) => ({ default: m.ProjectsView })));
+const HabitsView = lazy(() => import("./views/HabitsView").then((m) => ({ default: m.HabitsView })));
+const NotesView = lazy(() => import("./views/NotesView").then((m) => ({ default: m.NotesView })));
+const AnalyticsView = lazy(() => import("./views/AnalyticsView").then((m) => ({ default: m.AnalyticsView })));
+const YouTubeView = lazy(() => import("./views/YouTubeView").then((m) => ({ default: m.YouTubeView })));
+const SettingsView = lazy(() => import("./views/SettingsView").then((m) => ({ default: m.SettingsView })));
 import { syncNetworkTime } from "./lib/clock";
 import { usePlannerStore } from "./store/usePlannerStore";
 
@@ -169,8 +170,16 @@ export const App: React.FC = () => {
 
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
         {!zenMode && <Topbar />}
-        <main className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-5 lg:px-7 lg:py-6 pb-24 lg:pb-12">
-          {renderView()}
+        <main id="sb-main-scroll" className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-5 lg:px-7 lg:py-6 pb-24 lg:pb-12">
+          <Suspense
+            fallback={
+              <div className="py-16 flex items-center justify-center text-xs text-ink-3">
+                در حال بارگذاری بخش...
+              </div>
+            }
+          >
+            {renderView()}
+          </Suspense>
         </main>
       </div>
 

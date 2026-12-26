@@ -63,10 +63,36 @@ export interface SyncCallbacks {
 
 let callbacks: SyncCallbacks | null = null;
 let tokenClient: TokenClient | null = null;
-let accessToken: string | null = null;
-let tokenExpiresAt = 0;
-let grantedDriveScope = false;
-let grantedYouTubeScope = false;
+const SESSION_TOKEN_KEY = "sb_google_access_session_v1";
+
+function loadSessionToken(): { token: string; exp: number; drive: boolean; yt: boolean } | null {
+  try {
+    const raw = sessionStorage.getItem(SESSION_TOKEN_KEY);
+    if (!raw) return null;
+    const p = safeJsonParse<{ token?: string; exp?: number; drive?: boolean; yt?: boolean }>(raw);
+    if (p?.token && p?.exp && Date.now() < p.exp) {
+      return { token: p.token, exp: p.exp, drive: Boolean(p.drive), yt: Boolean(p.yt) };
+    }
+    sessionStorage.removeItem(SESSION_TOKEN_KEY);
+  } catch {}
+  return null;
+}
+
+function saveSessionToken(token: string | null, exp: number, drive: boolean, yt: boolean) {
+  try {
+    if (token && exp > Date.now()) {
+      sessionStorage.setItem(SESSION_TOKEN_KEY, JSON.stringify({ token, exp, drive, yt }));
+    } else {
+      sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    }
+  } catch {}
+}
+
+const _restoredTok = loadSessionToken();
+let accessToken: string | null = _restoredTok?.token || null;
+let tokenExpiresAt = _restoredTok?.exp || 0;
+let grantedDriveScope = _restoredTok?.drive || false;
+let grantedYouTubeScope = _restoredTok?.yt || false;
 const ytScopeListeners = new Set<(connected: boolean) => void>();
 
 function setYouTubeScopeState(granted: boolean) {
@@ -211,6 +237,7 @@ function requestToken(promptMode = ""): Promise<string> {
         : false;
       if (ytOk) setYouTubeScopeState(true);
       else grantedYouTubeScope = false;
+      saveSessionToken(accessToken, tokenExpiresAt, grantedDriveScope, grantedYouTubeScope);
       resolve(accessToken);
     };
     client.error_callback = (err) => reject(new Error(err?.message || "پنجره ورود گوگل بسته شد."));
@@ -220,18 +247,19 @@ function requestToken(promptMode = ""): Promise<string> {
 
 async function getValidToken(interactive = false, forceConsent = false): Promise<string | null> {
   if (!forceConsent && accessToken && Date.now() < tokenExpiresAt) return accessToken;
+  // NEVER open Google's OAuth popup in background! Only explicit user clicks (interactive/forceConsent) may open GIS popup.
+  if (!interactive && !forceConsent) {
+    if (getStoredProfile()) {
+      emitStatus("synced", "ذخیره محلی فعال (برای همگام‌سازی گوگل کلیک کنید)");
+    }
+    return null;
+  }
   if (!navigator.onLine) {
     emitStatus("offline", "آفلاین — ذخیره خودکار محلی");
     return null;
   }
-  try {
-    const promptMode = forceConsent ? "consent" : interactive ? "select_account consent" : "";
-    return await requestToken(promptMode);
-  } catch (e) {
-    if (interactive || forceConsent) throw e;
-    emitStatus("disconnected", "نیاز به تمدید نشست گوگل");
-    return null;
-  }
+  const promptMode = forceConsent ? "consent" : "select_account consent";
+  return await requestToken(promptMode);
 }
 
 async function parseGoogleApiError(res: Response, fallback: string): Promise<Error> {
@@ -282,7 +310,8 @@ async function driveFetch(url: string, options: RequestInit = {}, interactive = 
   });
   if (res.status === 401) {
     accessToken = null;
-    throw new Error("نشست گوگل منقضی شد؛ مجدداً همگام‌سازی کنید.");
+    saveSessionToken(null, 0, false, false);
+    throw new Error("نشست گوگل منقضی شد؛ در تنظیمات مجدداً همگام‌سازی کنید.");
   }
   return res;
 }
@@ -432,13 +461,15 @@ export async function pushToGoogleNow(force = false) {
 
 export function scheduleGooglePush() {
   if (!getStoredProfile()) return;
+  // Only push to Google Drive when an active session token exists — NEVER trigger popups or spinner loops!
+  if (!accessToken || Date.now() >= tokenExpiresAt) return;
   if (pushTimer) window.clearTimeout(pushTimer);
   if (!navigator.onLine) {
     emitStatus("offline", "آفلاین — ذخیره محلی شد");
     return;
   }
   emitStatus("syncing", "در حال ذخیره...");
-  pushTimer = window.setTimeout(() => { pushToGoogleNow(false); }, 1800);
+  pushTimer = window.setTimeout(() => { pushToGoogleNow(false); }, 2500);
 }
 
 export async function pullAndReconcile(isSignIn = false, userInitiated = false) {
@@ -554,6 +585,7 @@ export function signOutGoogle() {
   }
   accessToken = null;
   tokenExpiresAt = 0;
+  saveSessionToken(null, 0, false, false);
   grantedDriveScope = false;
   setYouTubeScopeState(false);
   lastUploadedHash = "";
@@ -569,16 +601,8 @@ export async function getYouTubeAccessToken(interactive = false): Promise<string
   }
   if (!navigator.onLine || !isGoogleAuthConfigured()) return null;
 
-  // Silent attempt only if user is signed in AND previously granted YouTube scope
-  if (!interactive) {
-    if (!getStoredProfile() || !wasYouTubeScopeGranted()) return null;
-    try {
-      const tok = await requestToken("");
-      return grantedYouTubeScope ? tok : null;
-    } catch {
-      return null;
-    }
-  }
+  // NEVER trigger Google popup on silent calls
+  if (!interactive) return null;
 
   // Interactive consent request (links Google + Drive + YouTube Readonly in one clean popup)
   const promptMode = getStoredProfile() ? "consent" : "select_account consent";

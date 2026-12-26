@@ -802,3 +802,35 @@ export function persistStateLocally(state: PlannerState) {
   } catch {}
   idbSet(STORAGE_KEY, state);
 }
+
+
+let _pendingPersistState: PlannerState | null = null;
+let _persistTimer: number | null = null;
+
+export function flushPendingLocalPersist() {
+  if (_persistTimer) {
+    window.clearTimeout(_persistTimer);
+    _persistTimer = null;
+  }
+  if (_pendingPersistState) {
+    const s = _pendingPersistState;
+    _pendingPersistState = null;
+    persistStateLocally(s);
+  }
+}
+
+export function persistStateDebounced(state: PlannerState, delayMs = 450) {
+  _pendingPersistState = state;
+  if (_persistTimer) window.clearTimeout(_persistTimer);
+  _persistTimer = window.setTimeout(() => {
+    _persistTimer = null;
+    flushPendingLocalPersist();
+  }, delayMs);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", flushPendingLocalPersist);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushPendingLocalPersist();
+  });
+}

@@ -39,6 +39,7 @@ import {
   loadInitialState,
   normalizeState,
   parseQuickCapture,
+  persistStateDebounced,
   persistStateLocally,
   uid,
 } from "../lib/storage";
@@ -324,6 +325,18 @@ interface PlannerStore {
   addVideoTimestampNote: (videoId: string, timeSec: number, text: string) => void;
   deleteVideoTimestampNote: (videoId: string, noteId: string) => void;
   exportVideoNotesToVault: (videoTitle: string, videoId: string) => void;
+  toggleVideoWatched: (item: MediaItem) => void;
+  applySubscriptionUpdates: (
+    updates: Array<{
+      channelId: string;
+      latestVideoId: string;
+      latestTitle?: string;
+      latestPublishedAt?: number;
+      recentVideoIds?: string[];
+    }>
+  ) => void;
+  markSubscriptionSeen: (channelId: string, seenVideoId?: string) => void;
+  markAllSubscriptionsSeen: () => void;
 
   playMediaItem: (item: MediaItem, playlistId?: string | null, opts?: { audioOnly?: boolean }) => void;
   playNextMedia: () => void;
@@ -1674,8 +1687,8 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           notes: item.notes ?? existing?.notes ?? "",
           updatedAt: Date.now(),
         };
-        d.youtubeHistory = [merged, ...d.youtubeHistory.filter((x) => !keyMatch(x))].slice(0, 40);
-      });
+        d.youtubeHistory = [merged, ...d.youtubeHistory.filter((x) => !keyMatch(x))].slice(0, 300);
+      }, { skipHistory: true });
     },
 
     clearYouTubeHistory() {
@@ -1904,6 +1917,151 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       get().addToast("کل یادداشت‌های این ویدیو در بخش «یادداشت‌ها» ذخیره شد!");
     },
 
+    toggleVideoWatched(item) {
+      const vid = item.videoId || item.id;
+      if (!vid) return;
+      const d0 = get().data;
+      const inProg = d0.youtubeWatchProgress?.[vid];
+      const inHist = d0.youtubeHistory.some((h) => h.videoId === vid);
+      const currentlyWatched = Boolean(
+        inHist || (inProg && (inProg.completed || inProg.progressSec > 0 || inProg.fromYouTubeImport))
+      );
+      const now = Date.now();
+      commit((d) => {
+        if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
+        if (currentlyWatched) {
+          delete d.youtubeWatchProgress[vid];
+          d.youtubeHistory = d.youtubeHistory.filter((h) => h.videoId !== vid);
+        } else {
+          const dur = item.durationSec || 0;
+          d.youtubeWatchProgress[vid] = {
+            videoId: vid,
+            progressSec: dur > 0 ? dur : 60,
+            durationSec: dur > 0 ? dur : 60,
+            watchedAt: now,
+            completed: true,
+          };
+          // Also clear subscription unread badge if this was the channel's newest video
+          d.youtubeSubscriptions = (d.youtubeSubscriptions || []).map((sub) =>
+            sub.latestVideoId === vid
+              ? { ...sub, lastSeenVideoId: vid, hasNewContent: false, newCount: 0 }
+              : sub
+          );
+        }
+      });
+      get().addToast(currentlyWatched ? "نشان «دیده شده» برداشته شد." : "به عنوان «دیده شده» علامت‌گذاری شد.");
+    },
+
+    applySubscriptionUpdates(updates) {
+      if (!updates.length) return;
+      const map = new Map(updates.map((u) => [u.channelId, u]));
+      const curData = get().data;
+      const watchedIds = new Set<string>([
+        ...Object.keys(curData.youtubeWatchProgress || {}),
+        ...(curData.youtubeHistory || []).map((h) => h.videoId || "").filter(Boolean),
+      ]);
+
+      let changed = false;
+      const now = Date.now();
+      const nextSubs = (curData.youtubeSubscriptions || []).map((sub) => {
+        const u = map.get(sub.channelId);
+        if (!u || !u.latestVideoId) return sub;
+
+        const recent = u.recentVideoIds?.length ? u.recentVideoIds : [u.latestVideoId];
+        const latestWatched = watchedIds.has(u.latestVideoId);
+
+        let hasNew = false;
+        let newCount = 0;
+        let nextLastSeen = sub.lastSeenVideoId;
+
+        if (latestWatched) {
+          // User already watched the newest video -> mark seen automatically!
+          nextLastSeen = u.latestVideoId;
+          hasNew = false;
+          newCount = 0;
+        } else if (sub.lastSeenVideoId) {
+          if (u.latestVideoId !== sub.lastSeenVideoId) {
+            const seenIdx = recent.indexOf(sub.lastSeenVideoId);
+            const unseenList = seenIdx === -1 ? recent : recent.slice(0, seenIdx);
+            const genuinelyUnwatched = unseenList.filter((id) => !watchedIds.has(id));
+            newCount = genuinelyUnwatched.length;
+            hasNew = newCount > 0;
+            if (!hasNew) nextLastSeen = u.latestVideoId;
+          }
+        } else {
+          // First check for this subscription: flag if newest video was uploaded within last 7 days & unwatched!
+          const ageMs = u.latestPublishedAt ? now - u.latestPublishedAt : Infinity;
+          if (ageMs < 7 * 86400 * 1000 && !latestWatched) {
+            hasNew = true;
+            newCount = 1;
+          } else {
+            nextLastSeen = u.latestVideoId;
+          }
+        }
+
+        if (
+          sub.latestVideoId !== u.latestVideoId ||
+          Boolean(sub.hasNewContent) !== hasNew ||
+          (sub.newCount || 0) !== newCount ||
+          sub.lastSeenVideoId !== nextLastSeen
+        ) {
+          changed = true;
+          return {
+            ...sub,
+            latestVideoId: u.latestVideoId,
+            latestVideoTitle: u.latestTitle || sub.latestVideoTitle,
+            latestPublishedAt: u.latestPublishedAt || sub.latestPublishedAt,
+            lastSeenVideoId: nextLastSeen,
+            hasNewContent: hasNew,
+            newCount,
+            lastCheckedAt: now,
+          };
+        }
+        return sub;
+      });
+
+      if (!changed) return;
+      commit((d) => {
+        d.youtubeSubscriptions = nextSubs;
+      }, { skipHistory: true });
+    },
+
+    markSubscriptionSeen(channelId, seenVideoId) {
+      if (!channelId) return;
+      const target = get().data.youtubeSubscriptions.find((s) => s.channelId === channelId);
+      if (!target) return;
+      const finalVid = seenVideoId || target.latestVideoId || target.lastSeenVideoId;
+      if (!target.hasNewContent && target.lastSeenVideoId === finalVid) return;
+      commit((d) => {
+        d.youtubeSubscriptions = d.youtubeSubscriptions.map((s) =>
+          s.channelId === channelId
+            ? {
+                ...s,
+                latestVideoId: s.latestVideoId || finalVid,
+                lastSeenVideoId: finalVid || s.latestVideoId,
+                hasNewContent: false,
+                newCount: 0,
+              }
+            : s
+        );
+      }, { skipHistory: true });
+    },
+
+    markAllSubscriptionsSeen() {
+      const hasAny = get().data.youtubeSubscriptions.some((s) => s.hasNewContent);
+      if (!hasAny) return;
+      commit((d) => {
+        d.youtubeSubscriptions = d.youtubeSubscriptions.map((s) => ({
+          ...s,
+          lastSeenVideoId: s.latestVideoId || s.lastSeenVideoId,
+          hasNewContent: false,
+          newCount: 0,
+        }));
+      }, { skipHistory: true });
+      get().addToast("نشان «جدید» تمام کانال‌های اشتراکی پاک شد.");
+    },
+
+
 
 
 
@@ -1928,6 +2086,37 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       }));
       if (item.kind === "youtube") {
         get().recordYouTubeHistory(item);
+        if (item.videoId) {
+          const vid = item.videoId;
+          const now = Date.now();
+          commit((d) => {
+            if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
+            const prev = d.youtubeWatchProgress[vid];
+            d.youtubeWatchProgress[vid] = {
+              videoId: vid,
+              progressSec: prev?.progressSec || 1,
+              durationSec: item.durationSec || prev?.durationSec || 0,
+              watchedAt: now,
+              completed: Boolean(prev?.completed),
+              fromYouTubeImport: prev?.fromYouTubeImport,
+            };
+            // Auto-clear "new upload" badge on any subscribed channel whose new video is now being watched!
+            const chLower = (item.channel || "").trim().toLowerCase();
+            d.youtubeSubscriptions = (d.youtubeSubscriptions || []).map((sub) => {
+              const matchesVid = sub.latestVideoId === vid;
+              const matchesCh = chLower && sub.name.trim().toLowerCase() === chLower && sub.hasNewContent;
+              if (matchesVid || matchesCh) {
+                return {
+                  ...sub,
+                  lastSeenVideoId: sub.latestVideoId || vid,
+                  hasNewContent: false,
+                  newCount: 0,
+                };
+              }
+              return sub;
+            });
+          }, { skipHistory: true });
+        }
       }
     },
 

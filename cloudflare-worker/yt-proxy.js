@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v3.9 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.2 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -54,7 +54,7 @@ function jsonResponse(data, request, status = 200, cacheSec = 120) {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": cacheSec > 0 ? `public, max-age=${cacheSec}` : "no-store",
+      "Cache-Control": cacheSec > 0 ? `public, max-age=${cacheSec}, stale-while-revalidate=${Math.min(cacheSec * 2, 1800)}` : "no-store",
       ...corsHeaders(request),
     },
   });
@@ -530,14 +530,26 @@ function mapShortItem(originBase, nodeType, d, fallbackChannel = "", fallbackCid
   return null;
 }
 
-// Extract pagination continuation token from any InnerTube browse/search response
+// Extract pagination continuation token across ALL 2026 & legacy InnerTube browse/search/comments responses
 function extractContinuationToken(root) {
-  const nodes = collectRenderers(root, ["continuationItemRenderer"]);
+  const nodes = collectRenderers(root, ["continuationItemRenderer", "nextContinuationData"]);
   for (const n of nodes) {
-    const tok =
-      n.data?.continuationEndpoint?.continuationCommand?.token ||
+    if (n.type === "nextContinuationData" && typeof n.data?.continuation === "string" && n.data.continuation.length > 12) {
+      return n.data.continuation;
+    }
+    const ep = n.data?.continuationEndpoint || {};
+    let tok =
+      ep?.continuationCommand?.token ||
       n.data?.button?.buttonRenderer?.command?.continuationCommand?.token ||
       "";
+    if (!tok && Array.isArray(ep?.commandExecutorCommand?.commands)) {
+      for (const cmd of ep.commandExecutorCommand.commands) {
+        if (cmd?.continuationCommand?.token) {
+          tok = cmd.continuationCommand.token;
+          break;
+        }
+      }
+    }
     if (tok && typeof tok === "string" && tok.length > 12) return tok;
   }
   return "";
@@ -551,6 +563,48 @@ function decodeXmlEntities(s) {
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'");
+}
+
+
+async function fetchChannelLatestRssSummary(cid) {
+  if (!cid || !/^UC[a-zA-Z0-9_-]{18,30}$/.test(cid)) return null;
+  try {
+    const res = await fetchWithTimeout(
+      `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(cid)}`,
+      { headers: { "User-Agent": "Mozilla/5.0" } },
+      3200
+    );
+    if (!res.ok) return null;
+    const xml = await res.text();
+    const entries = xml.split("<entry>").slice(1, 6);
+    if (!entries.length) return null;
+    const recentIds = [];
+    let latestVideoId = "";
+    let latestTitle = "";
+    let latestPublishedAt = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      const vid = entry.match(/<yt:videoId>([a-zA-Z0-9_-]{11})<\/yt:videoId>/)?.[1];
+      if (!vid) continue;
+      recentIds.push(vid);
+      if (i === 0) {
+        latestVideoId = vid;
+        latestTitle = decodeXmlEntities(entry.match(/<title>([^<]+)<\/title>/)?.[1] || "");
+        const pub = entry.match(/<published>([^<]+)<\/published>/)?.[1] || "";
+        latestPublishedAt = pub ? Date.parse(pub) || 0 : 0;
+      }
+    }
+    if (!latestVideoId) return null;
+    return {
+      channelId: cid,
+      latestVideoId,
+      latestTitle,
+      latestPublishedAt,
+      recentVideoIds: recentIds,
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function fetchChannelRssVideos(cid, originBase, chInfo = null) {
@@ -1209,7 +1263,7 @@ async function probeStreamUrl(rawUrl, isHls = false) {
       hdrs["Referer"] = "https://www.youtube.com/";
     }
     if (!isHls) hdrs["Range"] = "bytes=0-1023";
-    const res = await fetchWithTimeout(rawUrl, { method: "GET", headers: hdrs, redirect: "follow" }, 3500);
+    const res = await fetchWithTimeout(rawUrl, { method: "GET", headers: hdrs, redirect: "follow" }, 2800);
     // Cancel body immediately so we don't buffer bytes
     try { res.body?.cancel(); } catch {}
     return { ok: res.status === 200 || res.status === 206, status: res.status };
@@ -1500,8 +1554,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "3.9",
-            engine: "youtube-pro-lockup-rss-pagination-v3.9",
+            version: "4.2",
+            engine: "youtube-pro-edge-turbo-v4.2",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -1816,16 +1870,27 @@ export default {
         });
       }
 
-      // 4. Trending / Explore Feed (with lockupViewModel + FEexplore fallback so it NEVER returns 0!)
+      // 4. Trending / Explore Feed with Continuation Pagination
       if (path === "/api/trending") {
         const region = (url.searchParams.get("region") || "US").toUpperCase().slice(0, 2);
+        const continuation = (url.searchParams.get("continuation") || "").trim();
         return cachedGet(request, ctx, 300, async () => {
           const clientCtx = { client: { ...WEB_CONTEXT.client, gl: region } };
           let items = [];
+          let nextCont = "";
+          if (continuation) {
+            try {
+              const data = await ytInnerTube("browse", { continuation, context: clientCtx }, {}, 4500, true);
+              items = extractVideosFromBrowse(data, originBase, null, 36);
+              nextCont = extractContinuationToken(data);
+            } catch {}
+            return jsonResponse({ items, continuation: nextCont, source: "innertube" }, request, 200, 300);
+          }
           for (const browseId of ["FEtrending", "FEexplore"]) {
             try {
               const data = await ytInnerTube("browse", { browseId, context: clientCtx }, {}, 4500, true);
               items = extractVideosFromBrowse(data, originBase, null, 36);
+              nextCont = extractContinuationToken(data);
               if (items.length >= 8) break;
             } catch {}
           }
@@ -1833,9 +1898,10 @@ export default {
             try {
               const sData = await ytInnerTube("search", { query: "trending music tech documentary 2026", context: clientCtx }, {}, 4500, true);
               items = extractVideosFromBrowse(sData, originBase, null, 32);
+              nextCont = extractContinuationToken(sData);
             } catch {}
           }
-          return jsonResponse({ items, source: "innertube" }, request, 200, 300);
+          return jsonResponse({ items, continuation: nextCont, source: "innertube" }, request, 200, 300);
         });
       }
 
@@ -1912,31 +1978,46 @@ export default {
         });
       }
 
-      // 7. Playable Media Streams (/api/streams/:videoId)
+      // 7. Edge-Cached Playable Media Streams (/api/streams/:videoId) — <30ms on warm cache!
       const stMatch = path.match(/^\/api\/streams\/([a-zA-Z0-9_-]{11})$/);
       if (stMatch) {
         const vid = stMatch[1];
-        const winner = await resolveBestStream(vid, originBase, env);
-        return jsonResponse(winner, request, 200, 60);
+        const bypass = url.searchParams.get("fresh") === "1";
+        return cachedGet(request, ctx, bypass ? 0 : 300, async () => {
+          const winner = await resolveBestStream(vid, originBase, env);
+          return jsonResponse(winner, request, 200, 300);
+        });
       }
 
-      // 8. Video Comments with Targeted Comments-Section Token + Pagination (/api/comments/:videoId?continuation=...)
+      // 8. Video Comments with Targeted Comments-Section Token, Sort (top|newest) & Pagination (/api/comments/:videoId)
       const cmMatch = path.match(/^\/api\/comments\/([a-zA-Z0-9_-]{11})$/);
       if (cmMatch) {
         const vid = cmMatch[1];
         const continuationParam = (url.searchParams.get("continuation") || "").trim();
+        const sortMode = (url.searchParams.get("sort") || "top").toLowerCase();
         return cachedGet(request, ctx, 240, async () => {
           try {
             let commentToken = continuationParam;
             if (!commentToken) {
               const nextData = await ytInnerTube("next", { videoId: vid, context: WEB_CONTEXT }, {}, 4500, true);
-              // Target the exact comment-item-section or engagement-panel-comments-section (never related-videos token!)
-              const sections = collectRenderers(nextData, ["itemSectionRenderer", "engagementPanelSectionListRenderer"]);
-              for (const sec of sections) {
-                const sid = sec.data?.sectionIdentifier || sec.data?.panelIdentifier || "";
-                if (/comment/i.test(sid)) {
-                  const tok = extractContinuationToken(sec.data);
+              // Check sortFilterSubMenuRenderer first if user explicitly requested `newest`
+              if (sortMode === "newest") {
+                const subMenus = collectRenderers(nextData, ["sortFilterSubMenuRenderer"]);
+                for (const sm of subMenus) {
+                  const items = Array.isArray(sm.data?.subMenuItems) ? sm.data.subMenuItems : [];
+                  const newestItem = items.find((it) => /newest|recent/i.test(String(it?.title || ""))) || items[1];
+                  const tok = newestItem?.serviceEndpoint?.continuationCommand?.token || "";
                   if (tok) { commentToken = tok; break; }
+                }
+              }
+              if (!commentToken) {
+                const sections = collectRenderers(nextData, ["itemSectionRenderer", "engagementPanelSectionListRenderer"]);
+                for (const sec of sections) {
+                  const sid = sec.data?.sectionIdentifier || sec.data?.panelIdentifier || "";
+                  if (/comment/i.test(sid)) {
+                    const tok = extractContinuationToken(sec.data);
+                    if (tok) { commentToken = tok; break; }
+                  }
                 }
               }
               if (!commentToken) {
@@ -1946,25 +2027,47 @@ export default {
             }
             if (!commentToken) return jsonResponse({ comments: [], disabled: false, continuation: "" }, request, 200, 60);
 
-            const cmData = await ytInnerTube("next", { continuation: commentToken, context: WEB_CONTEXT }, {}, 4500, true);
+            let cmData = await ytInnerTube("next", { continuation: commentToken, context: WEB_CONTEXT }, {}, 4500, true);
+            // If sort=newest was requested and sortFilterSubMenuRenderer appeared inside the first comments header response, follow it once!
+            if (sortMode === "newest" && !continuationParam) {
+              const subMenus = collectRenderers(cmData, ["sortFilterSubMenuRenderer"]);
+              for (const sm of subMenus) {
+                const items = Array.isArray(sm.data?.subMenuItems) ? sm.data.subMenuItems : [];
+                const newestItem = items.find((it) => /newest|recent/i.test(String(it?.title || ""))) || items[1];
+                const tok = newestItem?.serviceEndpoint?.continuationCommand?.token || "";
+                if (tok && tok !== commentToken) {
+                  cmData = await ytInnerTube("next", { continuation: tok, context: WEB_CONTEXT }, {}, 4500, true);
+                  break;
+                }
+              }
+            }
+
+            // Detect pinned comment IDs from commentViewModel nodes
+            const pinnedKeys = new Set();
+            const vmNodes = collectRenderers(cmData, ["commentViewModel"]);
+            for (const vm of vmNodes) {
+              if (vm.data?.pinnedText && vm.data?.commentKey) pinnedKeys.add(vm.data.commentKey);
+            }
+
             const payloads = collectRenderers(cmData, ["commentEntityPayload"]);
             let comments = payloads.slice(0, 30).map((p) => {
               const pr = p.data?.properties || {};
               const au = p.data?.author || {};
               const tb = p.data?.toolbar || {};
+              const rawText = String(pr.content?.content || "").trim();
               return {
                 id: pr.commentId || Math.random().toString(36).slice(2),
                 author: au.displayName || "کاربر یوتیوب",
                 avatar: wrapImg(originBase, au.avatarThumbnailUrl || ""),
-                text: pr.content?.content || "",
+                text: rawText,
                 likes: parseCompactNum(tb.likeCountNotliked || tb.likeCountLiked || "0"),
                 time: pr.publishedTime || "",
                 hearted: Boolean(tb.heartActiveTooltip),
-                pinned: false,
+                pinned: Boolean(p.data?.key && pinnedKeys.has(p.data.key)),
                 verified: Boolean(au.isVerified || au.isCreator),
                 replyCount: parseCompactNum(tb.replyCount || "0"),
               };
-            });
+            }).filter((c) => Boolean(c.text));
 
             // Legacy fallback if YouTube returned commentRenderer
             if (!comments.length) {
@@ -1976,7 +2079,7 @@ export default {
                   id: d.commentId || Math.random().toString(36).slice(2),
                   author: textOf(d.authorText) || "کاربر یوتیوب",
                   avatar: wrapImg(originBase, thumbs[thumbs.length - 1]?.url || ""),
-                  text: textOf(d.contentText),
+                  text: textOf(d.contentText).trim(),
                   likes: parseCompactNum(textOf(d.voteCount)),
                   time: textOf(d.publishedTimeText),
                   hearted: Boolean(d.actionButtons?.commentActionButtonsRenderer?.creatorHeart),
@@ -1984,7 +2087,7 @@ export default {
                   verified: Boolean(d.authorIsChannelOwner),
                   replyCount: Number(d.replyCount) || 0,
                 };
-              });
+              }).filter((c) => Boolean(c.text));
             }
 
             const nextContinuation = extractContinuationToken(cmData);
@@ -2145,6 +2248,26 @@ export default {
             200,
             240
           );
+        });
+      }
+
+
+      // 9.5. Ultra-Fast Batch Subscription Freshness Check (/api/subs-updates?ids=UC1,UC2,...)
+      if (path === "/api/subs-updates") {
+        const rawIds = (url.searchParams.get("ids") || "").trim();
+        const ids = Array.from(
+          new Set(
+            rawIds
+              .split(",")
+              .map((s) => s.trim())
+              .filter((s) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(s))
+          )
+        ).slice(0, 25);
+        if (!ids.length) return jsonResponse({ updates: [] }, request, 200, 60);
+        return cachedGet(request, ctx, 120, async () => {
+          const settled = await Promise.all(ids.map((cid) => fetchChannelLatestRssSummary(cid)));
+          const updates = settled.filter(Boolean);
+          return jsonResponse({ updates, checkedAt: Date.now() }, request, 200, 120);
         });
       }
 

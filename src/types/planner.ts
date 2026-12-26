@@ -90,6 +90,13 @@ export interface YouTubeSubscription {
   verified?: boolean;
   subscribedAt: number;
   updatedAt: number;
+  latestVideoId?: string;
+  latestVideoTitle?: string;
+  latestPublishedAt?: number;
+  lastSeenVideoId?: string;
+  hasNewContent?: boolean;
+  newCount?: number;
+  lastCheckedAt?: number;
 }
 
 export interface MediaPlaylist {
