@@ -960,7 +960,7 @@ export const YouTubeView: React.FC = () => {
   const [proxyDraft, setProxyDraft] = useState(() => data.settings.ytProxyUrl || "");
 
   const effectiveProxy = getEffectiveProxyUrl(data.settings.ytProxyUrl);
-  const ytMode: YouTubeEngineMode = data.settings.ytMode || "auto";
+  const ytMode: YouTubeEngineMode = data.settings.ytMode || "direct";
   const activeAccountName = universalUser?.displayName || googleProfile?.name || data.settings.displayName || "";
   const watchProgressMap = data.youtubeWatchProgress || {};
 
@@ -1096,13 +1096,14 @@ export const YouTubeView: React.FC = () => {
   );
 
   useEffect(() => {
-    runLiveYouTubeHistorySync(false);
+    const bootTid = window.setTimeout(() => runLiveYouTubeHistorySync(false), 2500);
     const intervalId = window.setInterval(() => runLiveYouTubeHistorySync(false), 3 * 60 * 1000);
     const onVis = () => {
       if (document.visibilityState === "visible") runLiveYouTubeHistorySync(false);
     };
     document.addEventListener("visibilitychange", onVis);
     return () => {
+      window.clearTimeout(bootTid);
       window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", onVis);
     };
@@ -1234,9 +1235,12 @@ export const YouTubeView: React.FC = () => {
         })
         .catch(() => {});
     };
-    checkNow();
+    const initTid = window.setTimeout(checkNow, 1500);
     const timer = window.setInterval(checkNow, 10 * 60 * 1000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearTimeout(initTid);
+      window.clearInterval(timer);
+    };
   }, [subIdsSignature, data.settings.ytProxyUrl]);
 
   // Close autocomplete dropdown on outside click

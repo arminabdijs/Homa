@@ -173,7 +173,7 @@ export function createDefaultState(): PlannerState {
       showGregorian: true,
       timezone: "auto",
       ytProxyUrl: "",
-      ytMode: "auto",
+      ytMode: "direct",
     },
     projects: [
       {

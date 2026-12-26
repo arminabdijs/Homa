@@ -279,16 +279,14 @@ export function buildDirectEmbedUrl(
   autoplay = true,
   startSec = 0
 ): string {
-  // Chromeless embed (`controls=0`, `fs=0`, `disablekb=1`): hides YouTube's duplicate progress bar & controls
-  // so our unified custom Cinema Player owns 100% of the scrubber, subtitles, settings & fullscreen!
+  // Official www.youtube.com/embed with controls=1:
+  // - Uses user's logged-in YouTube session (normal ad rate + real Watch History + adblocker support)
+  // - Keeps YouTube's native Skip Ad button, 4K Quality selector, CC, and single scrub bar 100% unobstructed!
   const params = new URLSearchParams({
     enablejsapi: "1",
-    controls: "0",
-    fs: "0",
-    disablekb: "1",
-    cc_load_policy: "0",
+    controls: "1",
+    fs: "1",
     rel: "0",
-    modestbranding: "1",
     iv_load_policy: "3",
     playsinline: "1",
     autoplay: autoplay ? "1" : "0",
@@ -297,16 +295,14 @@ export function buildDirectEmbedUrl(
     params.set("origin", window.location.origin);
   }
   if (startSec > 2) params.set("start", String(Math.floor(startSec)));
-  // Privacy-Enhanced youtube-nocookie.com skips DoubleClick ad-cookie waterfalls (much faster load & far fewer pre-roll ads!)
-  // while Worker `/api/yt-report-progress` still syncs real-time watch progress to the user's YouTube account!
   if (videoId) {
     if (playlistId) params.set("list", playlistId);
-    return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
+    return `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
   }
   if (playlistId) {
     params.set("listType", "playlist");
     params.set("list", playlistId);
-    return `https://www.youtube-nocookie.com/embed/videoseries?${params.toString()}`;
+    return `https://www.youtube.com/embed/videoseries?${params.toString()}`;
   }
   return "";
 }
@@ -1278,7 +1274,7 @@ export async function resolveYouTubePlayable(
     try {
       const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
         `${proxy}/api/streams/${encodeURIComponent(videoId)}${bypassCache ? "?fresh=1" : ""}`,
-        10500
+        5500
       );
       if (d?.videoUrl || d?.audioUrl || d?.hlsUrl) {
         const out: ResolvedYouTubeStream = {
