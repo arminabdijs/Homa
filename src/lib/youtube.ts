@@ -104,6 +104,7 @@ export interface ResolvedYouTubeStream {
   videoUrl?: string;
   audioUrl?: string;
   hlsUrl?: string;
+  fallbackVideoUrls?: string[];
   qualities: Array<{ label: string; url: string; hasAudio: boolean }>;
   subtitles?: Array<{ label: string; code: string; url: string }>;
   related?: YouTubeVideoCard[];
@@ -237,6 +238,28 @@ export function formatDuration(sec?: number): string {
   const r = s % 60;
   const p = (n: number) => String(n).padStart(2, "0");
   return h > 0 ? `${h}:${p(m)}:${p(r)}` : `${m}:${p(r)}`;
+}
+
+
+export function formatRelativeTimeFa(raw?: string): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const m = s.match(/(\d+)\s+(year|month|week|day|hour|minute|second)s?\s+ago/i);
+  if (m) {
+    const n = toFaDigits(m[1]);
+    const unit = m[2].toLowerCase();
+    const map: Record<string, string> = {
+      year: "سال پیش",
+      month: "ماه پیش",
+      week: "هفته پیش",
+      day: "روز پیش",
+      hour: "ساعت پیش",
+      minute: "دقیقه پیش",
+      second: "ثانیه پیش",
+    };
+    return `${n} ${map[unit] || ""}`.trim();
+  }
+  return s;
 }
 
 export function formatCompactCount(num?: number): string {
@@ -834,7 +857,7 @@ export async function resolveYouTubePlayable(
     try {
       const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
         `${proxy}/api/streams/${encodeURIComponent(videoId)}`,
-        6500
+        10500
       );
       if (d?.videoUrl || d?.audioUrl || d?.hlsUrl) {
         const out: ResolvedYouTubeStream = {
@@ -857,6 +880,7 @@ export async function resolveYouTubePlayable(
           videoUrl: d.videoUrl,
           audioUrl: d.audioUrl,
           hlsUrl: d.hlsUrl,
+          fallbackVideoUrls: Array.isArray(d.fallbackVideoUrls) ? d.fallbackVideoUrls : [],
           qualities: Array.isArray(d.qualities) ? d.qualities : [],
           subtitles: Array.isArray(d.subtitles) ? d.subtitles : [],
           related: Array.isArray(d.related) ? d.related : [],

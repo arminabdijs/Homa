@@ -222,7 +222,7 @@ export const TasksView: React.FC = () => {
         <select
           value={projectId}
           onChange={(e) => setProjectId(e.target.value)}
-          className="h-10 min-w-[180px] rounded-xl bg-surface border border-line px-3 text-xs text-ink-1 focus:outline-none focus:border-accent"
+          className="h-10 min-w-[180px] rounded-xl bg-surface border border-line pr-3.5 pl-9 text-xs text-ink-1 focus:outline-none focus:border-accent"
         >
           <option value="">همه پروژه‌ها</option>
           {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}

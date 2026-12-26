@@ -41,6 +41,7 @@ import {
   fetchYouTubeVideoMeta,
   formatCompactCount,
   formatDuration,
+  formatRelativeTimeFa,
   getEffectiveProxyUrl,
   getThumbnailUrl,
   parseYouTubeInput,
@@ -457,7 +458,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center gap-1.5 text-[11px] text-ink-3 mt-0.5 font-tnum truncate">
               {v.views ? <span>{formatCompactCount(v.views)} بازدید</span> : null}
               {v.views && v.uploadedText ? <span>·</span> : null}
-              {v.uploadedText ? <span className="truncate">{v.uploadedText}</span> : null}
+              {v.uploadedText ? <span className="truncate">{formatRelativeTimeFa(v.uploadedText)}</span> : null}
             </div>
           </div>
         </div>
@@ -583,7 +584,7 @@ export const YouTubeView: React.FC = () => {
                 setRegion(e.target.value);
                 localStorage.setItem("sb_yt_region", e.target.value);
               }}
-              className="h-10 rounded-full bg-surface border border-line px-3 text-xs text-ink-2 hover:border-line-strong focus:outline-none focus:border-accent shrink-0"
+              className="h-10 rounded-full bg-surface border border-line pr-4 pl-9 text-xs text-ink-2 hover:border-line-strong focus:outline-none focus:border-accent shrink-0"
             >
               {YOUTUBE_REGIONS.map((r) => (
                 <option key={r.code} value={r.code}>{r.label}</option>
@@ -613,7 +614,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-ok" />
-                <span>موتور پخش و ریلی بدون فیلتر (Cloudflare Worker v3.0)</span>
+                <span>موتور پخش و ریلی بدون فیلتر (Cloudflare Worker v3.1)</span>
               </span>
               <span className="text-[11px] text-ok font-bold">
                 {effectiveProxy ? "ریلی متصل است" : "ریلی عمومی"}
@@ -963,7 +964,7 @@ export const YouTubeView: React.FC = () => {
                               سنجاق‌شده
                             </span>
                           )}
-                          <span className="text-[11px] text-ink-3">{c.time}</span>
+                          <span className="text-[11px] text-ink-3">{formatRelativeTimeFa(c.time)}</span>
                         </div>
                         <p className="text-xs text-ink-2 leading-6 mt-1 whitespace-pre-wrap break-words">
                           {c.text.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "")}
@@ -1095,7 +1096,7 @@ export const YouTubeView: React.FC = () => {
                         <div className="text-[10.5px] text-ink-3 font-tnum mt-0.5 truncate">
                           {rv.views ? `${formatCompactCount(rv.views)} بازدید` : ""}
                           {rv.views && rv.uploadedText ? " · " : ""}
-                          {rv.uploadedText || ""}
+                          {formatRelativeTimeFa(rv.uploadedText)}
                         </div>
                       </div>
                     </button>

@@ -571,7 +571,7 @@ export const TodayView: React.FC = () => {
                 onChange={(e) => {
                   if (e.target.value) applyTemplateToDay(dateKey, e.target.value);
                 }}
-                className="h-8 rounded-xl bg-app border border-line px-2.5 text-xs text-ink-2 focus:outline-none focus:border-accent"
+                className="h-8 rounded-xl bg-app border border-line pr-3 pl-8 text-xs text-ink-2 focus:outline-none focus:border-accent"
               >
                 <option value="">تغییر قالب...</option>
                 {data.templates.some((t) => !t.isSystem) && (

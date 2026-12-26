@@ -70,6 +70,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [localUrl, setLocalUrl] = useState<string | null>(null);
   const [ytStream, setYtStream] = useState<ResolvedYouTubeStream | null>(null);
   const [selectedQualityUrl, setSelectedQualityUrl] = useState<string>("");
+  const [fallbackIdx, setFallbackIdx] = useState<number>(0);
   const [muted, setMuted] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
 
@@ -82,6 +83,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     let cancelled = false;
     setErrorMsg("");
     setSelectedQualityUrl("");
+    setFallbackIdx(0);
 
     if (item.kind === "local-audio" || item.kind === "local-video") {
       setYtStream(null);
@@ -175,7 +177,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const ytHasNativeAudio = Boolean(isYouTube && ytStream && (ytStream.audioUrl || ytStream.videoUrl));
   const useNativeYtAudio = isYouTube && mp.audioOnly && ytHasNativeAudio;
   const useNativeYtVideo = isYouTube && !mp.audioOnly && ytHasNativeVideo;
-  const useYtIframe = isYouTube && !loading && !useNativeYtAudio && !useNativeYtVideo && Boolean(ytStream?.embedUrl);
+  const useYtIframe = isYouTube && !loading && !useNativeYtAudio && !useNativeYtVideo && Boolean(ytStream?.embedUrl) && (ytMode === "direct" || !effectiveProxy);
+  const showRelayUnavailable = isYouTube && !loading && !useNativeYtAudio && !useNativeYtVideo && !useYtIframe && !errorMsg;
 
   const isNativeElement = isLocalOrDirectAudio || isLocalOrDirectVideo || useNativeYtAudio || useNativeYtVideo;
   const nativeSrc = isLocalOrDirectAudio || isLocalOrDirectVideo
@@ -250,11 +253,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             }}
             onEnded={() => (onEndedOverride ? onEndedOverride() : playNextMedia())}
             onError={() => {
+              const fbList = ytStream?.fallbackVideoUrls || [];
+              if (isYouTube && fallbackIdx < fbList.length) {
+                const nextUrl = fbList[fallbackIdx];
+                setFallbackIdx((i) => i + 1);
+                setSelectedQualityUrl(nextUrl);
+                return;
+              }
               if (isYouTube && ytStream?.audioUrl && !mp.audioOnly) {
-                // If muxed video stream fails, gracefully fall back to audio stream or retry
                 setMediaAudioOnly(true);
               } else {
-                setErrorMsg("پخش استریم با خطا مواجه شد. روی «تلاش مجدد» بزنید یا کد Worker نسخه ۳ را روی کلودفلر به‌روزرسانی کنید.");
+                setErrorMsg("دریافت استریم این ویدیو از سرور ریلی با خطا مواجه شد. روی «تلاش مجدد» بزنید یا حالت «پخش مستقیم» را امتحان کنید.");
               }
             }}
             className={clsx("w-full h-full object-contain bg-black", compact && "max-h-[210px]")}
@@ -326,6 +335,37 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               </div>
             )}
+          </div>
+        ) : showRelayUnavailable ? (
+          <div className="relative z-10 w-full h-full p-6 flex flex-col items-center justify-center text-center gap-3">
+            {posterThumb && (
+              <img src={posterThumb} alt="" className="absolute inset-0 w-full h-full object-cover opacity-25 blur-sm -z-10" />
+            )}
+            <WifiOff className="w-7 h-7 text-warn" />
+            <div className="text-xs font-bold text-white max-w-md leading-6">
+              جریان پخش مستقیم از ریلی برای این ویدیو هنوز آماده نشد.
+            </div>
+            <p className="text-[11px] text-white/70 max-w-md leading-5">
+              اگر کد Worker نسخه 3.1 را روی کلودفلر دیپلوی کرده‌اید، روی «تلاش مجدد» بزنید؛ در صورت داشتن VPN می‌توانید روی «پخش مستقیم» کلیک کنید.
+            </p>
+            <div className="flex items-center justify-center flex-wrap gap-2 mt-1">
+              <button
+                type="button"
+                onClick={() => setReloadTick((t) => t + 1)}
+                className="h-9 px-4 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>تلاش مجدد ریلی</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => updateSettings({ ytMode: "direct" })}
+                className="h-9 px-4 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>پخش مستقیم (با VPN)</span>
+              </button>
+            </div>
           </div>
         ) : null}
       </div>
@@ -475,7 +515,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 aria-label="سرعت پخش"
                 value={mp.playbackRate}
                 onChange={(e) => setMediaPlaybackRate(Number(e.target.value))}
-                className="h-7 rounded-full bg-surface-2 border border-line px-2.5 text-[11px] font-tnum text-ink-1"
+                className="h-7 rounded-full bg-surface-2 border border-line pr-3 pl-8 text-[11px] font-tnum text-ink-1"
               >
                 {SPEEDS.map((sp) => (
                   <option key={sp} value={sp}>{sp}x</option>
@@ -488,7 +528,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 aria-label="کیفیت ویدیو"
                 value={selectedQualityUrl}
                 onChange={(e) => setSelectedQualityUrl(e.target.value)}
-                className="h-7 rounded-full bg-surface-2 border border-line px-2.5 text-[11px] font-tnum text-ink-1"
+                className="h-7 rounded-full bg-surface-2 border border-line pr-3 pl-8 text-[11px] font-tnum text-ink-1"
               >
                 {ytStream.qualities.map((q) => (
                   <option key={q.url} value={q.url}>{q.label}</option>

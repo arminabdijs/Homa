@@ -220,7 +220,7 @@ export const NotesView: React.FC = () => {
                     <select
                       value={activeNote.projectId || ""}
                       onChange={(e) => updateNote(activeNote.id, { projectId: e.target.value || null })}
-                      className="h-8 rounded-lg bg-app border border-line px-2.5 text-xs text-ink-2 focus:outline-none focus:border-accent"
+                      className="h-8 rounded-lg bg-app border border-line pr-3 pl-8 text-xs text-ink-2 focus:outline-none focus:border-accent"
                     >
                       <option value="">پروژه مرتبط: هیچ‌کدام</option>
                       {data.projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
