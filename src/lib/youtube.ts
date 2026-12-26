@@ -291,15 +291,16 @@ export function buildDirectEmbedUrl(
     params.set("origin", window.location.origin);
   }
   if (startSec > 2) params.set("start", String(Math.floor(startSec)));
-  // Use official www.youtube.com/embed (NOT nocookie) so watches natively record in user's YouTube Watch History!
+  // Privacy-Enhanced youtube-nocookie.com skips DoubleClick ad-cookie waterfalls (much faster load & far fewer pre-roll ads!)
+  // while Worker `/api/yt-report-progress` still syncs real-time watch progress to the user's YouTube account!
   if (videoId) {
     if (playlistId) params.set("list", playlistId);
-    return `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
+    return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
   }
   if (playlistId) {
     params.set("listType", "playlist");
     params.set("list", playlistId);
-    return `https://www.youtube.com/embed/videoseries?${params.toString()}`;
+    return `https://www.youtube-nocookie.com/embed/videoseries?${params.toString()}`;
   }
   return "";
 }

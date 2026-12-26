@@ -4,12 +4,7 @@ import { getLocalMediaUrl } from "../../lib/mediaVault";
 import { formatDuration, resolveYouTubePlayable } from "../../lib/youtube";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
-/**
- * Renders a compact floating mini-player when the user leaves YouTube / Focus Room
- * so audio playlists (local MP3, direct audio, or proxied YouTube audio) keep playing cleanly!
- */
-export const GlobalMediaBar: React.FC = () => {
-  const route = usePlannerStore((s) => s.route);
+const GlobalMediaBarInner: React.FC = () => {
   const settings = usePlannerStore((s) => s.data.settings);
   const mp = usePlannerStore((s) => s.mediaPlayer);
   const setRoute = usePlannerStore((s) => s.setRoute);
@@ -21,13 +16,10 @@ export const GlobalMediaBar: React.FC = () => {
 
   const audioRef = useRef<HTMLAudioElement>(null);
   const [bgSrc, setBgSrc] = useState<string>("");
-
   const item = mp.activeItem;
-  // Visible on pages where inline SmartMediaPlayer is NOT mounted
-  const visible = Boolean(item && route !== "youtube" && route !== "focus");
 
   useEffect(() => {
-    if (!visible || !item) {
+    if (!item) {
       setBgSrc("");
       return;
     }
@@ -38,7 +30,7 @@ export const GlobalMediaBar: React.FC = () => {
       });
     } else if (item.kind === "audio-url" || item.kind === "video-url") {
       setBgSrc(item.url || "");
-    } else if (item.kind === "youtube" && item.videoId) {
+    } else if (item.kind === "youtube" && item.videoId && settings.ytMode !== "direct") {
       resolveYouTubePlayable(item.videoId, item.playlistId, settings.ytMode || "direct", settings.ytProxyUrl).then(
         (res) => {
           if (!cancelled && (res.audioUrl || res.videoUrl)) {
@@ -48,7 +40,7 @@ export const GlobalMediaBar: React.FC = () => {
       );
     }
     return () => { cancelled = true; };
-  }, [visible, item?.id, settings.ytMode, settings.ytProxyUrl]);
+  }, [item?.id, settings.ytMode, settings.ytProxyUrl]);
 
   useEffect(() => {
     const el = audioRef.current;
@@ -62,7 +54,7 @@ export const GlobalMediaBar: React.FC = () => {
     else el.pause();
   }, [bgSrc, mp.playing, mp.volume, mp.playbackRate]);
 
-  if (!visible || !item) return null;
+  if (!item) return null;
 
   return (
     <div className="fixed bottom-20 lg:bottom-4 right-4 left-4 lg:left-auto lg:right-[276px] lg:w-[420px] z-40 rounded-2xl elevated-card px-3.5 py-2.5 flex items-center justify-between gap-3 animate-pop">
@@ -89,20 +81,20 @@ export const GlobalMediaBar: React.FC = () => {
         )}
         <div className="min-w-0">
           <div className="text-xs font-bold text-ink-1 truncate">{item.title}</div>
-          <div className="text-[11px] text-ink-3 truncate font-tnum">
+          <div className="text-[11px] text-ink-3 truncate font-en tabular-nums">
             {item.channel || "در حال پخش"} {mp.currentTime > 0 ? `· ${formatDuration(mp.currentTime)}` : ""}
           </div>
         </div>
       </button>
 
-      <div className="flex items-center gap-1 shrink-0">
+      <div className="flex items-center gap-1 shrink-0" dir="ltr">
         <button
           type="button"
           title="قبلی"
           onClick={playPrevMedia}
           className="w-8 h-8 rounded-lg hover:bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"
         >
-          <SkipForward className="w-4 h-4" />
+          <SkipBack className="w-4 h-4" />
         </button>
 
         {bgSrc && (
@@ -122,7 +114,7 @@ export const GlobalMediaBar: React.FC = () => {
           onClick={playNextMedia}
           className="w-8 h-8 rounded-lg hover:bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center"
         >
-          <SkipBack className="w-4 h-4" />
+          <SkipForward className="w-4 h-4" />
         </button>
 
         <button
@@ -145,4 +137,11 @@ export const GlobalMediaBar: React.FC = () => {
       </div>
     </div>
   );
+};
+
+export const GlobalMediaBar: React.FC = () => {
+  const route = usePlannerStore((s) => s.route);
+  const hasActive = usePlannerStore((s) => Boolean(s.mediaPlayer.activeItem));
+  if (!hasActive || route === "youtube" || route === "focus") return null;
+  return <GlobalMediaBarInner />;
 };

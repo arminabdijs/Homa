@@ -55,7 +55,7 @@
         if (start > 1) embedParams.set("start", String(start));
         if (list) embedParams.set("list", list);
 
-        iframe.src = "https://www.youtube.com/embed/" + encodeURIComponent(vid) + "?" + embedParams.toString();
+        iframe.src = "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(vid) + "?" + embedParams.toString();
 
         function handshake() {
           if (!iframe.contentWindow) return;

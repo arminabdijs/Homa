@@ -2940,55 +2940,49 @@ export const YouTubeView: React.FC = () => {
           PAGE 1: PRO CINEMA WATCH PAGE
          ========================================================= */}
       {page === "watch" && watchItem && (
-        <div className="flex flex-col gap-5">
-          {theaterMode && (
-            <div className="w-full">
-              <SmartMediaPlayer
-                item={watchItem}
-                seekRequest={seekRequest}
-                theaterMode={theaterMode}
-                onToggleTheater={() => setTheaterMode((v) => !v)}
-                focusCinema={focusCinema}
-                onToggleFocusCinema={() => setFocusCinema((v) => !v)}
-                autoplayNext={autoplayNext}
-                prevItemTitle={prevCandidateTitle}
-                nextItemTitle={nextCandidateTitle}
-                onPrevOverride={handlePlayPrevVideo}
-                onNextOverride={handlePlayNextVideo}
-                onResolvedStream={(st) => setWatchStreamMeta(st)}
-                onEndedOverride={handlePlayNextVideo}
-                onCaptureTimestamp={(sec) => {
-                  setNoteCapturedSec(Math.floor(sec));
-                  addToast(`زمان ${formatDuration(sec) || "0:00"} برای یادداشت ثبت شد.`);
-                }}
-              />
-            </div>
-          )}
+        <div className={clsx("grid grid-cols-1 gap-5 items-start", !focusCinema && "xl:grid-cols-12")}>
+          {/* PERSISTENT SINGLE-MOUNT PLAYER: Toggling Theater or Focus NEVER unmounts or reloads the video! */}
+          <div
+            className={clsx(
+              "min-w-0",
+              focusCinema
+                ? "max-w-5xl mx-auto w-full"
+                : theaterMode
+                ? "xl:col-span-12"
+                : "xl:col-span-8 xl:col-start-1"
+            )}
+          >
+            <SmartMediaPlayer
+              item={watchItem}
+              seekRequest={seekRequest}
+              theaterMode={theaterMode}
+              onToggleTheater={() => setTheaterMode((v) => !v)}
+              focusCinema={focusCinema}
+              onToggleFocusCinema={() => setFocusCinema((v) => !v)}
+              autoplayNext={autoplayNext}
+              prevItemTitle={prevCandidateTitle}
+              nextItemTitle={nextCandidateTitle}
+              onPrevOverride={handlePlayPrevVideo}
+              onNextOverride={handlePlayNextVideo}
+              onResolvedStream={(st) => setWatchStreamMeta(st)}
+              onEndedOverride={handlePlayNextVideo}
+              onCaptureTimestamp={(sec) => {
+                setNoteCapturedSec(Math.floor(sec));
+                addToast(`زمان ${formatDuration(sec) || "0:00"} برای یادداشت ثبت شد.`);
+              }}
+              onQuickSaveNote={(sec, txt) => {
+                if (watchItem.videoId) addVideoTimestampNote(watchItem.videoId, sec, txt);
+              }}
+            />
+          </div>
 
-          <div className={clsx("grid grid-cols-1 gap-5 items-start", !focusCinema && "xl:grid-cols-12")}>
-            <div className={clsx("flex flex-col gap-4 min-w-0", focusCinema ? "max-w-5xl mx-auto w-full" : "xl:col-span-8")}>
-              {!theaterMode && (
-                <SmartMediaPlayer
-                  item={watchItem}
-                  seekRequest={seekRequest}
-                  theaterMode={theaterMode}
-                  onToggleTheater={() => setTheaterMode((v) => !v)}
-                  focusCinema={focusCinema}
-                  onToggleFocusCinema={() => setFocusCinema((v) => !v)}
-                  autoplayNext={autoplayNext}
-                  prevItemTitle={prevCandidateTitle}
-                nextItemTitle={nextCandidateTitle}
-                  onPrevOverride={handlePlayPrevVideo}
-                  onNextOverride={handlePlayNextVideo}
-                  onResolvedStream={(st) => setWatchStreamMeta(st)}
-                  onEndedOverride={handlePlayNextVideo}
-                  onCaptureTimestamp={(sec) => {
-                    setNoteCapturedSec(Math.floor(sec));
-                    addToast(`زمان ${formatDuration(sec) || "0:00"} برای یادداشت ثبت شد.`);
-                  }}
-                />
-              )}
-
+          {/* Video Details, Chapters, Notes & Comments Column */}
+          <div
+            className={clsx(
+              "flex flex-col gap-4 min-w-0",
+              focusCinema ? "max-w-5xl mx-auto w-full" : "xl:col-span-8 xl:col-start-1"
+            )}
+          >
               {/* Refined Title + Channel + Actions Surface Card */}
               <div className="rounded-2xl surface-card p-4 flex flex-col gap-3.5">
                 <h1
@@ -3288,9 +3282,14 @@ export const YouTubeView: React.FC = () => {
               )}
             </div>
 
-            {/* Right Sidebar: Queue + Related Videos */}
+            {/* Related Videos & Queue Sidebar (CSS Grid stays side-by-side in normal mode & drops below in Theater!) */}
             {!focusCinema && (
-              <aside className="xl:col-span-4 flex flex-col gap-4">
+              <aside
+                className={clsx(
+                  "xl:col-span-4 xl:col-start-9 flex flex-col gap-4",
+                  theaterMode ? "xl:row-start-2" : "xl:row-start-1 xl:row-span-2"
+                )}
+              >
                 {ytQueue && ytQueue.items.length > 0 && (
                   <div className="rounded-2xl surface-card p-3.5 flex flex-col gap-2.5">
                     <div className="flex items-center justify-between gap-2 pb-2 border-b border-line">
@@ -3451,7 +3450,6 @@ export const YouTubeView: React.FC = () => {
                 </div>
               </aside>
             )}
-          </div>
         </div>
       )}
 
