@@ -9,6 +9,8 @@ import type {
   RepeatMode,
   SavedYouTubePlaylist,
   UniversalUser,
+  VideoTimestampNote,
+  VideoWatchProgress,
   YouTubeSubscription,
   PlannerState,
   ProjectStatus,
@@ -317,6 +319,11 @@ interface PlannerStore {
   toggleYouTubeLike: (item: MediaItem) => void;
   toggleYouTubeInterest: (topic: string) => void;
   toggleSavedYouTubePlaylist: (pl: { playlistId: string; title: string; channel?: string; thumbnail?: string; videosCount?: number }) => void;
+  recordVideoWatchProgress: (videoId: string, progressSec: number, durationSec: number) => void;
+  importTakeoutHistory: (entries: Array<{ videoId: string; title: string; channel: string; watchedAt: number }>) => number;
+  addVideoTimestampNote: (videoId: string, timeSec: number, text: string) => void;
+  deleteVideoTimestampNote: (videoId: string, noteId: string) => void;
+  exportVideoNotesToVault: (videoTitle: string, videoId: string) => void;
 
   playMediaItem: (item: MediaItem, playlistId?: string | null, opts?: { audioOnly?: boolean }) => void;
   playNextMedia: () => void;
@@ -1768,6 +1775,135 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       });
       get().addToast(exists ? "پلی‌لیست از کتابخانه شما حذف شد." : "پلی‌لیست در بخش پلی‌لیست‌های شما ذخیره شد.");
     },
+
+    recordVideoWatchProgress(videoId, progressSec, durationSec) {
+      if (!videoId || !Number.isFinite(progressSec)) return;
+      const cur = get().data.youtubeWatchProgress?.[videoId];
+      const cleanProg = Math.max(0, Math.floor(progressSec));
+      const cleanDur = Math.max(0, Math.floor(durationSec || cur?.durationSec || 0));
+      const completed = cleanDur > 20 && cleanProg / cleanDur >= 0.9;
+      // Avoid redundant commits if delta < 3s and not newly completed
+      if (cur && Math.abs(cur.progressSec - cleanProg) < 3 && Boolean(cur.completed) === completed) return;
+
+      commit((d) => {
+        if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
+        const prev = d.youtubeWatchProgress[videoId];
+        const entry: VideoWatchProgress = {
+          videoId,
+          progressSec: cleanProg,
+          durationSec: cleanDur,
+          watchedAt: Date.now(),
+          completed: completed || Boolean(prev?.completed),
+          fromYouTubeImport: prev?.fromYouTubeImport,
+        };
+        d.youtubeWatchProgress[videoId] = entry;
+      }, { skipHistory: true });
+    },
+
+    importTakeoutHistory(entries) {
+      if (!entries.length) return 0;
+      let addedCount = 0;
+      commit((d) => {
+        if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
+        const existingHistIds = new Set(d.youtubeHistory.map((h) => h.videoId));
+        const newHistItems: MediaItem[] = [];
+        for (const e of entries) {
+          if (!d.youtubeWatchProgress[e.videoId]) {
+            d.youtubeWatchProgress[e.videoId] = {
+              videoId: e.videoId,
+              progressSec: 0,
+              durationSec: 0,
+              watchedAt: e.watchedAt,
+              completed: true,
+              fromYouTubeImport: true,
+            };
+            addedCount++;
+          } else {
+            d.youtubeWatchProgress[e.videoId].fromYouTubeImport = true;
+            d.youtubeWatchProgress[e.videoId].completed = true;
+          }
+          if (!existingHistIds.has(e.videoId) && newHistItems.length < 120) {
+            existingHistIds.add(e.videoId);
+            newHistItems.push({
+              id: `yt_${e.videoId}`,
+              kind: "youtube",
+              title: e.title,
+              channel: e.channel,
+              videoId: e.videoId,
+              url: `https://www.youtube.com/watch?v=${e.videoId}`,
+              addedAt: e.watchedAt,
+              updatedAt: e.watchedAt,
+            });
+          }
+        }
+        d.youtubeHistory = [...d.youtubeHistory, ...newHistItems]
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+          .slice(0, 150);
+      });
+      get().addToast(`${addedCount || entries.length} ویدیوی دیده‌شده از تاریخچه یوتیوب شما وارد و همگام‌سازی شد!`);
+      return addedCount || entries.length;
+    },
+
+    addVideoTimestampNote(videoId, timeSec, text) {
+      const clean = text.trim();
+      if (!videoId || !clean) return;
+      const now = Date.now();
+      const note: VideoTimestampNote = {
+        id: `vn_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        videoId,
+        timeSec: Math.max(0, Math.floor(timeSec)),
+        text: clean,
+        createdAt: now,
+      };
+      commit((d) => {
+        if (!d.youtubeVideoNotes) d.youtubeVideoNotes = {};
+        const list = d.youtubeVideoNotes[videoId] || [];
+        d.youtubeVideoNotes[videoId] = [...list, note].sort((a, b) => a.timeSec - b.timeSec);
+      });
+      get().addToast("یادداشت زمانی روی ویدیو ثبت شد.");
+    },
+
+    deleteVideoTimestampNote(videoId, noteId) {
+      commit((d) => {
+        if (!d.youtubeVideoNotes?.[videoId]) return;
+        d.youtubeVideoNotes[videoId] = d.youtubeVideoNotes[videoId].filter((n) => n.id !== noteId);
+      });
+    },
+
+    exportVideoNotesToVault(videoTitle, videoId) {
+      const notes = get().data.youtubeVideoNotes?.[videoId] || [];
+      if (!notes.length) {
+        get().addToast("هنوز یادداشتی برای این ویدیو ثبت نشده است.", { type: "warn" });
+        return;
+      }
+      const fmt = (sec: number) => {
+        const h = Math.floor(sec / 3600);
+        const m = Math.floor((sec % 3600) / 60);
+        const s = sec % 60;
+        const p = (n: number) => String(n).padStart(2, "0");
+        return h > 0 ? `${h}:${p(m)}:${p(s)}` : `${m}:${p(s)}`;
+      };
+      const lines = [
+        `لینک ویدیو: https://www.youtube.com/watch?v=${videoId}`,
+        "",
+        ...notes.map((n) => `- [${fmt(n.timeSec)}] ${n.text}`),
+      ];
+      const now = Date.now();
+      commit((d) => {
+        d.notes.unshift({
+          id: `note_yt_${now.toString(36)}`,
+          title: `یادداشت ویدیو: ${videoTitle || videoId}`,
+          content: lines.join("\n"),
+          tags: ["یوتیوب", "یادگیری"],
+          projectId: null,
+          pinned: false,
+          createdAt: now,
+          updatedAt: now,
+        });
+      });
+      get().addToast("کل یادداشت‌های این ویدیو در بخش «یادداشت‌ها» ذخیره شد!");
+    },
+
 
 
 

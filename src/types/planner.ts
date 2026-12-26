@@ -53,6 +53,24 @@ export interface UniversalUser {
   mode: "cloud" | "local";
 }
 
+
+export interface VideoWatchProgress {
+  videoId: string;
+  progressSec: number;
+  durationSec: number;
+  watchedAt: number;
+  completed?: boolean;
+  fromYouTubeImport?: boolean;
+}
+
+export interface VideoTimestampNote {
+  id: string;
+  videoId: string;
+  timeSec: number;
+  text: string;
+  createdAt: number;
+}
+
 export interface SavedYouTubePlaylist {
   id: string;
   playlistId: string;
@@ -265,6 +283,8 @@ export interface PlannerState {
   youtubeLikedVideos: MediaItem[];
   youtubeInterests: string[];
   youtubeSavedPlaylists: SavedYouTubePlaylist[];
+  youtubeWatchProgress: Record<string, VideoWatchProgress>;
+  youtubeVideoNotes: Record<string, VideoTimestampNote[]>;
   history: Record<string, number>;
   deletedIds?: Record<string, number>;
 }

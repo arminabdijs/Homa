@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v3.7 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v3.8 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -373,6 +373,274 @@ function mapInnerTubePlaylist(originBase, p) {
 // =========================================================================
 // STREAM PARSER WITH DETAILED DIAGNOSTICS
 // =========================================================================
+
+function mapLockupPlaylist(originBase, vm) {
+  const pid = vm?.contentId;
+  if (!pid || typeof pid !== "string") return null;
+  const meta = vm?.metadata?.lockupMetadataViewModel;
+  const title = meta?.title?.content || "";
+  if (!title) return null;
+  const thumbs =
+    vm?.contentImage?.collectionThumbnailViewModel?.primaryThumbnail?.thumbnailViewModel?.image?.sources ||
+    vm?.contentImage?.thumbnailViewModel?.image?.sources ||
+    [];
+  const rawThumb = thumbs[thumbs.length - 1]?.url || "";
+  const badgeNodes = collectRenderers(vm, ["thumbnailBadgeViewModel", "thumbnailOverlayBadgeViewModel"]);
+  let videosCount = 0;
+  for (const bn of badgeNodes) {
+    const txt = bn.data?.text || bn.data?.thumbnailBadges?.[0]?.thumbnailBadgeViewModel?.text || "";
+    const m = String(txt).replace(/,/g, "").match(/(\d+)/);
+    if (m) { videosCount = parseInt(m[1], 10); break; }
+  }
+  const rows = meta?.metadata?.contentMetadataViewModel?.metadataRows || [];
+  const channel = rows[0]?.metadataParts?.[0]?.text?.content || "";
+  return {
+    playlistId: pid,
+    title,
+    channel,
+    videosCount,
+    thumbnail: wrapImg(originBase, rawThumb),
+  };
+}
+
+function mapShortItem(originBase, nodeType, d, fallbackChannel = "", fallbackCid = "", fallbackAvatar = "") {
+  if (nodeType === "shortsLockupViewModel") {
+    const vid = d?.onTap?.innertubeCommand?.reelWatchEndpoint?.videoId || d?.entityId?.replace(/^shorts-shelf-item-/, "");
+    if (!vid || vid.length !== 11) return null;
+    const title = d?.overlayMetadata?.primaryText?.content || d?.accessibilityText || "YouTube Short";
+    const views = parseCompactNum(d?.overlayMetadata?.secondaryText?.content || "");
+    return {
+      type: "video",
+      isShort: true,
+      videoId: vid,
+      title,
+      channel: fallbackChannel,
+      channelId: fallbackCid,
+      channelAvatar: fallbackAvatar,
+      durationSec: 59,
+      isLive: false,
+      thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
+      views,
+      uploadedText: "Shorts",
+    };
+  }
+  if (nodeType === "reelItemRenderer") {
+    const vid = d?.videoId;
+    if (!vid || vid.length !== 11) return null;
+    return {
+      type: "video",
+      isShort: true,
+      videoId: vid,
+      title: textOf(d.headline) || "YouTube Short",
+      channel: fallbackChannel,
+      channelId: fallbackCid,
+      channelAvatar: fallbackAvatar,
+      durationSec: 59,
+      isLive: false,
+      thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
+      views: parseCompactNum(textOf(d.viewCountText)),
+      uploadedText: "Shorts",
+    };
+  }
+  return null;
+}
+
+function parseChaptersFromDescription(desc) {
+  if (!desc) return [];
+  const lines = String(desc).split(/\r?\n/);
+  const chapters = [];
+  const seenSec = new Set();
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.length > 160) continue;
+    const m = line.match(/(?:^|\s|\()((?:\d{1,2}:)?\d{1,2}:\d{2})(?:\)|\s|[-–—:|•]+)(.+)$/);
+    if (!m) continue;
+    const timeStr = m[1];
+    const title = m[2].replace(/^[-–—:|•\s]+/, "").trim();
+    if (!title || title.length < 2) continue;
+    const sec = parseDurationText(timeStr);
+    if (!seenSec.has(sec)) {
+      seenSec.add(sec);
+      chapters.push({ title, timeSec: sec, timeText: timeStr });
+    }
+  }
+  if (chapters.length < 2) return [];
+  chapters.sort((a, b) => a.timeSec - b.timeSec);
+  return chapters.slice(0, 60);
+}
+
+function extractWatchChapters(nextData, description) {
+  const markers = collectRenderers(nextData, ["macroMarkersListItemRenderer"]);
+  const out = [];
+  const seen = new Set();
+  for (const m of markers) {
+    const d = m.data;
+    const title = textOf(d?.title);
+    const timeText = textOf(d?.timeDescription);
+    const startMs = Number(d?.onTap?.watchEndpoint?.startTimeSeconds) * 1000;
+    const sec = Number.isFinite(startMs) && startMs >= 0 ? Math.floor(startMs / 1000) : parseDurationText(timeText);
+    if (title && !seen.has(sec)) {
+      seen.add(sec);
+      out.push({ title, timeSec: sec, timeText: timeText || "" });
+    }
+  }
+  if (out.length >= 2) {
+    out.sort((a, b) => a.timeSec - b.timeSec);
+    return out.slice(0, 60);
+  }
+  return parseChaptersFromDescription(description);
+}
+
+function extractChannelHeaderInfo(data, cid, originBase) {
+  const meta = data?.metadata?.channelMetadataRenderer || {};
+  const c4 = collectRenderers(data, ["c4TabbedHeaderRenderer"])[0]?.data || {};
+  const ph = collectRenderers(data, ["pageHeaderViewModel"])[0]?.data || {};
+
+  // Avatar
+  const phAvatarSources =
+    ph?.image?.decoratedAvatarViewModel?.avatar?.avatarViewModel?.image?.sources || [];
+  const avatarRaw =
+    meta.avatar?.thumbnails?.[meta.avatar.thumbnails.length - 1]?.url ||
+    phAvatarSources[phAvatarSources.length - 1]?.url ||
+    c4.avatar?.thumbnails?.[c4.avatar.thumbnails.length - 1]?.url ||
+    "";
+
+  // Banner
+  const phBannerSources = ph?.banner?.imageBannerViewModel?.image?.sources || [];
+  const bannerRaw =
+    phBannerSources[phBannerSources.length - 1]?.url ||
+    c4.banner?.thumbnails?.[c4.banner.thumbnails.length - 1]?.url ||
+    "";
+
+  // Metadata rows from pageHeaderViewModel (handle, subscribers, videos count)
+  let handle = meta.vanityChannelUrl ? meta.vanityChannelUrl.replace(/^https?:\/\/(www\.)?youtube\.com\/?/i, "") : "";
+  let subscriberCount = parseCompactNum(textOf(c4.subscriberCountText));
+  let videosCountText = textOf(c4.videosCountText);
+
+  const metaRows = ph?.metadata?.contentMetadataViewModel?.metadataRows || [];
+  for (const row of metaRows) {
+    for (const part of row?.metadataParts || []) {
+      const txt = part?.text?.content || "";
+      if (txt.startsWith("@") && !handle) handle = txt;
+      else if (/subscriber/i.test(txt) && !subscriberCount) subscriberCount = parseCompactNum(txt);
+      else if (/video/i.test(txt) && !videosCountText) videosCountText = txt;
+    }
+  }
+
+  const verified = Boolean(
+    c4.badges?.some((b) => /VERIFIED|ARTIST/i.test(b?.metadataBadgeRenderer?.style || "")) ||
+      JSON.stringify(ph?.title || "").includes("CHECK_CIRCLE")
+  );
+
+  return {
+    channelId: cid,
+    name: meta.title || ph?.title?.dynamicTextViewModel?.text?.content || c4.title || "کانال یوتیوب",
+    handle,
+    avatar: wrapImg(originBase, avatarRaw),
+    banner: wrapImg(originBase, bannerRaw),
+    description: meta.description || "",
+    subscriberCount,
+    videosCountText,
+    verified,
+  };
+}
+
+function extractVideosFromBrowse(data, originBase, chInfo) {
+  const nodes = collectRenderers(data, ["videoRenderer", "gridVideoRenderer", "richItemRenderer"]);
+  const seen = new Set();
+  const videos = [];
+  for (const n of nodes) {
+    const raw = n.type === "richItemRenderer" ? n.data?.content?.videoRenderer : n.data;
+    if (!raw) continue;
+    const m = mapInnerTubeVideo(originBase, raw);
+    if (m && !seen.has(m.videoId)) {
+      seen.add(m.videoId);
+      m.channel = m.channel || chInfo.name || "";
+      m.channelId = m.channelId || chInfo.channelId;
+      m.channelAvatar = m.channelAvatar || chInfo.avatar;
+      m.channelVerified = m.channelVerified || chInfo.verified;
+      videos.push(m);
+      if (videos.length >= 40) break;
+    }
+  }
+  return videos;
+}
+
+function extractPlaylistsFromBrowse(data, originBase, chInfo) {
+  const nodes = collectRenderers(data, ["gridPlaylistRenderer", "playlistRenderer", "lockupViewModel"]);
+  const seen = new Set();
+  const playlists = [];
+  for (const n of nodes) {
+    let mapped = null;
+    if (n.type === "lockupViewModel") {
+      if (n.data?.contentType === "LOCKUP_CONTENT_TYPE_PLAYLIST" || n.data?.contentType === "LOCKUP_CONTENT_TYPE_PODCAST") {
+        mapped = mapLockupPlaylist(originBase, n.data);
+      }
+    } else {
+      mapped = mapInnerTubePlaylist(originBase, n.data);
+    }
+    if (mapped && !seen.has(mapped.playlistId)) {
+      seen.add(mapped.playlistId);
+      mapped.channel = mapped.channel || chInfo.name || "";
+      playlists.push(mapped);
+      if (playlists.length >= 40) break;
+    }
+  }
+  return playlists;
+}
+
+function extractShortsFromBrowse(data, originBase, chInfo) {
+  const nodes = collectRenderers(data, ["shortsLockupViewModel", "reelItemRenderer"]);
+  const seen = new Set();
+  const shorts = [];
+  for (const n of nodes) {
+    const mapped = mapShortItem(originBase, n.type, n.data, chInfo.name, chInfo.channelId, chInfo.avatar);
+    if (mapped && !seen.has(mapped.videoId)) {
+      seen.add(mapped.videoId);
+      shorts.push(mapped);
+      if (shorts.length >= 36) break;
+    }
+  }
+  return shorts;
+}
+
+// Build authentic YouTube InnerTube protobuf search filter params (type, uploadDate, duration, sort)
+function buildYouTubeSearchParams(filter, sort, duration, upload) {
+  // Common exact YouTube base64 protobuf params for single filters
+  const typeMap = { videos: 1, channels: 2, playlists: 3, live: 1 };
+  const uploadMap = { hour: 1, today: 2, week: 3, month: 4, year: 5 };
+  const durMap = { short: 1, long: 2, medium: 3 };
+  const sortMap = { relevance: 0, rating: 1, date: 2, views: 3 };
+
+  const filterBytes = [];
+  const pushVarint = (arr, val) => {
+    let v = val >>> 0;
+    while (v >= 0x80) { arr.push((v & 0x7f) | 0x80); v >>>= 7; }
+    arr.push(v);
+  };
+  const pushField = (arr, fieldNum, val) => {
+    pushVarint(arr, (fieldNum << 3) | 0);
+    pushVarint(arr, val);
+  };
+
+  if (uploadMap[upload]) pushField(filterBytes, 1, uploadMap[upload]);
+  if (typeMap[filter]) pushField(filterBytes, 2, typeMap[filter]);
+  if (durMap[duration]) pushField(filterBytes, 3, durMap[duration]);
+  if (filter === "live") pushField(filterBytes, 8, 1);
+
+  const rootBytes = [];
+  if (sortMap[sort]) pushField(rootBytes, 1, sortMap[sort]);
+  if (filterBytes.length) {
+    pushVarint(rootBytes, (2 << 3) | 2); // length-delimited field 2
+    pushVarint(rootBytes, filterBytes.length);
+    rootBytes.push(...filterBytes);
+  }
+  if (!rootBytes.length) return "";
+  let bin = "";
+  for (let i = 0; i < rootBytes.length; i++) bin += String.fromCharCode(rootBytes[i]);
+  return btoa(bin);
+}
+
 function parsePlayerResponse(data, vid, engineName, originBase) {
   const wrapMedia = (u) => `${originBase}/api/media?url=${encodeURIComponent(u)}`;
   const wrapHls = (u) => `${originBase}/api/hls?url=${encodeURIComponent(u)}`;
@@ -883,6 +1151,7 @@ async function fetchWatchMetadata(vid, originBase) {
     views,
     likes,
     uploadDate,
+    chapters: extractWatchChapters(data, description),
     related,
   };
 }
@@ -1040,8 +1309,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "3.7",
-            engine: "hls-verified-bridge-cloudauth-v3.7",
+            version: "3.8",
+            engine: "youtube-pro-fullchannel-v3.8",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -1272,7 +1541,7 @@ export default {
       // Allows logged-in users in filtered regions to fetch their own Subscriptions, Liked Videos & Playlists without VPN!
       if (path.startsWith("/api/yt-oauth/")) {
         const subPath = path.slice("/api/yt-oauth/".length).replace(/^\/+/, "");
-        if (!/^(channels|subscriptions|videos|playlists|playlistItems)$/.test(subPath)) {
+        if (!/^(channels|subscriptions|videos|videos\/rate|playlists|playlistItems)$/.test(subPath)) {
           return jsonResponse({ error: "Unsupported YouTube API endpoint" }, request, 403, 0);
         }
         const authHeader = request.headers.get("Authorization") || "";
@@ -1280,15 +1549,16 @@ export default {
           return jsonResponse({ error: "Missing OAuth Bearer token" }, request, 401, 0);
         }
         const targetUrl = `https://www.googleapis.com/youtube/v3/${subPath}${url.search}`;
+        const method = ["GET", "POST", "DELETE"].includes(request.method) ? request.method : "GET";
+        const upHeaders = { Authorization: authHeader, Accept: "application/json" };
+        let upBody = undefined;
+        if (method === "POST") {
+          upHeaders["Content-Type"] = request.headers.get("Content-Type") || "application/json";
+          upBody = await request.text();
+        }
         const upstream = await fetchWithTimeout(
           targetUrl,
-          {
-            method: "GET",
-            headers: {
-              Authorization: authHeader,
-              Accept: "application/json",
-            },
-          },
+          { method, headers: upHeaders, ...(upBody !== undefined ? { body: upBody } : {}) },
           6000
         );
         const respHeaders = new Headers(corsHeaders(request));
@@ -1381,19 +1651,22 @@ export default {
         });
       }
 
-      // 5. Full Search
+      // 5. Full Advanced Search (filter, sort, duration, upload date + modern playlists)
       if (path === "/api/search") {
         const q = (url.searchParams.get("q") || "").trim();
         const filter = (url.searchParams.get("filter") || "all").trim();
+        const sort = (url.searchParams.get("sort") || "relevance").trim();
+        const duration = (url.searchParams.get("duration") || "any").trim();
+        const upload = (url.searchParams.get("upload") || "any").trim();
         if (!q) return jsonResponse({ items: [], channels: [], playlists: [] }, request);
 
         return cachedGet(request, ctx, 180, async () => {
-          const paramsMap = { videos: "EgIQAQ==", channels: "EgIQAg==", playlists: "EgIQAw==" };
           const body = { query: q, context: WEB_CONTEXT };
-          if (paramsMap[filter]) body.params = paramsMap[filter];
+          const sp = buildYouTubeSearchParams(filter, sort, duration, upload);
+          if (sp) body.params = sp;
 
-          const data = await ytInnerTube("search", body, {}, 4500, true);
-          const nodes = collectRenderers(data, ["videoRenderer", "channelRenderer", "playlistRenderer"]);
+          const data = await ytInnerTube("search", body, {}, 4800, true);
+          const nodes = collectRenderers(data, ["videoRenderer", "channelRenderer", "playlistRenderer", "lockupViewModel"]);
           const seenVid = new Set();
           const seenCh = new Set();
           const seenPl = new Set();
@@ -1411,9 +1684,12 @@ export default {
             } else if (n.type === "playlistRenderer") {
               const m = mapInnerTubePlaylist(originBase, n.data);
               if (m && !seenPl.has(m.playlistId)) { seenPl.add(m.playlistId); playlists.push(m); }
+            } else if (n.type === "lockupViewModel" && n.data?.contentType === "LOCKUP_CONTENT_TYPE_PLAYLIST") {
+              const m = mapLockupPlaylist(originBase, n.data);
+              if (m && !seenPl.has(m.playlistId)) { seenPl.add(m.playlistId); playlists.push(m); }
             }
           }
-          return jsonResponse({ items: items.slice(0, 28), channels: channels.slice(0, 8), playlists: playlists.slice(0, 10), source: "innertube" }, request, 200, 180);
+          return jsonResponse({ items: items.slice(0, 32), channels: channels.slice(0, 10), playlists: playlists.slice(0, 14), source: "innertube" }, request, 200, 180);
         });
       }
 
@@ -1471,46 +1747,103 @@ export default {
         });
       }
 
-      // 9. Channel Page (/api/channel/:channelId)
+      // 9. FULL Multi-Tab YouTube Channel Page (/api/channel/:channelId?tab=all|videos|playlists|shorts|live|search&sort=latest|popular|oldest&q=...)
       const chMatch = path.match(/^\/api\/channel\/([a-zA-Z0-9_-]+)$/);
       if (chMatch) {
         const cid = chMatch[1];
+        const tab = (url.searchParams.get("tab") || "all").toLowerCase();
+        const sort = (url.searchParams.get("sort") || "latest").toLowerCase();
+        const chQuery = (url.searchParams.get("q") || "").trim();
+
         return cachedGet(request, ctx, 240, async () => {
-          const data = await ytInnerTube(
-            "browse",
-            { browseId: cid, params: "EgZ2aWRlb3PyBgQKAjoA", context: WEB_CONTEXT },
-            {},
-            4500,
-            true
-          );
-          const meta = data?.metadata?.channelMetadataRenderer || {};
-          const header = collectRenderers(data, ["c4TabbedHeaderRenderer", "pageHeaderViewModel"])[0]?.data || {};
-          const avatarRaw = meta.avatar?.thumbnails?.[0]?.url || header.avatar?.thumbnails?.[0]?.url || "";
-          const bannerRaw = header.banner?.thumbnails?.[header.banner.thumbnails.length - 1]?.url || "";
-          const nodes = collectRenderers(data, ["videoRenderer", "gridVideoRenderer"]);
-          const seen = new Set();
-          const videos = [];
-          for (const n of nodes) {
-            const m = mapInnerTubeVideo(originBase, n.data);
-            if (m && !seen.has(m.videoId)) {
-              seen.add(m.videoId);
-              m.channel = m.channel || meta.title || "";
-              m.channelId = m.channelId || cid;
-              m.channelAvatar = m.channelAvatar || wrapImg(originBase, avatarRaw);
-              videos.push(m);
-              if (videos.length >= 28) break;
+          const PARAMS_VIDEOS = "EgZ2aWRlb3PyBgQKAjoA";
+          const PARAMS_PLAYLISTS = "EglwbGF5bGlzdHPyBgQKAkIA";
+          const PARAMS_SHORTS = "EgZzaG9ydHPyBgUKA5oBAA==";
+          const PARAMS_LIVE = "EgdzdHJlYW1z8gYECgJ6AA==";
+          const PARAMS_SEARCH = "EgZzZWFyY2jyBgQKAloA";
+
+          // In-Channel Search
+          if (tab === "search" && chQuery) {
+            const data = await ytInnerTube(
+              "browse",
+              { browseId: cid, params: PARAMS_SEARCH, query: chQuery, context: WEB_CONTEXT },
+              {},
+              4800,
+              true
+            );
+            const chInfo = extractChannelHeaderInfo(data, cid, originBase);
+            return jsonResponse(
+              {
+                ...chInfo,
+                videos: extractVideosFromBrowse(data, originBase, chInfo),
+                playlists: extractPlaylistsFromBrowse(data, originBase, chInfo),
+                shorts: [],
+                live: [],
+              },
+              request,
+              200,
+              180
+            );
+          }
+
+          // Specific single-tab requests (shorts, live, playlists)
+          if (tab === "shorts") {
+            const data = await ytInnerTube("browse", { browseId: cid, params: PARAMS_SHORTS, context: WEB_CONTEXT }, {}, 4800, true);
+            const chInfo = extractChannelHeaderInfo(data, cid, originBase);
+            return jsonResponse({ ...chInfo, shorts: extractShortsFromBrowse(data, originBase, chInfo) }, request, 200, 240);
+          }
+          if (tab === "live") {
+            const data = await ytInnerTube("browse", { browseId: cid, params: PARAMS_LIVE, context: WEB_CONTEXT }, {}, 4800, true);
+            const chInfo = extractChannelHeaderInfo(data, cid, originBase);
+            return jsonResponse({ ...chInfo, live: extractVideosFromBrowse(data, originBase, chInfo) }, request, 200, 240);
+          }
+          if (tab === "playlists") {
+            const data = await ytInnerTube("browse", { browseId: cid, params: PARAMS_PLAYLISTS, context: WEB_CONTEXT }, {}, 4800, true);
+            const chInfo = extractChannelHeaderInfo(data, cid, originBase);
+            return jsonResponse({ ...chInfo, playlists: extractPlaylistsFromBrowse(data, originBase, chInfo) }, request, 200, 240);
+          }
+
+          // Default `all` or `videos`: Fetch Videos + Playlists (+ Shorts on `all`) IN PARALLEL for instant complete channel!
+          const fetches = [
+            ytInnerTube("browse", { browseId: cid, params: PARAMS_VIDEOS, context: WEB_CONTEXT }, {}, 4800, true),
+            tab === "all"
+              ? ytInnerTube("browse", { browseId: cid, params: PARAMS_PLAYLISTS, context: WEB_CONTEXT }, {}, 4800, true).catch(() => null)
+              : Promise.resolve(null),
+            tab === "all"
+              ? ytInnerTube("browse", { browseId: cid, params: PARAMS_SHORTS, context: WEB_CONTEXT }, {}, 4500, true).catch(() => null)
+              : Promise.resolve(null),
+          ];
+
+          const [vidData, plData, shData] = await Promise.all(fetches);
+          const chInfo = extractChannelHeaderInfo(vidData, cid, originBase);
+
+          let finalVidData = vidData;
+          // Support Popular / Oldest sort chip continuation directly from YouTube!
+          if (sort === "popular" || sort === "oldest") {
+            const chips = collectRenderers(vidData, ["chipCloudChipRenderer"]);
+            const wantedRegex = sort === "popular" ? /popular/i : /oldest/i;
+            const targetChip = chips.find((c) => wantedRegex.test(textOf(c.data?.text)));
+            const contToken =
+              targetChip?.data?.navigationEndpoint?.continuationCommand?.token ||
+              targetChip?.data?.onTap?.continuationCommand?.token;
+            if (contToken) {
+              try {
+                finalVidData = await ytInnerTube("browse", { continuation: contToken, context: WEB_CONTEXT }, {}, 4800, true);
+              } catch {}
             }
           }
+
+          const videos = extractVideosFromBrowse(finalVidData, originBase, chInfo);
+          const playlists = plData ? extractPlaylistsFromBrowse(plData, originBase, chInfo) : [];
+          const shorts = shData ? extractShortsFromBrowse(shData, originBase, chInfo) : [];
+
           return jsonResponse(
             {
-              channelId: cid,
-              name: meta.title || "کانال یوتیوب",
-              avatar: wrapImg(originBase, avatarRaw),
-              banner: wrapImg(originBase, bannerRaw),
-              description: meta.description || "",
-              subscriberCount: parseCompactNum(textOf(header.subscriberCountText)),
-              verified: false,
+              ...chInfo,
               videos,
+              playlists,
+              shorts,
+              live: [],
             },
             request,
             200,

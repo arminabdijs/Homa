@@ -418,3 +418,13 @@ input[type="range"].sb-range::-webkit-slider-thumb {
     color: var(--text-3);
   }
 }
+
+
+/* Utility: sleek horizontal scrollable tab/chip strips on mobile & desktop */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

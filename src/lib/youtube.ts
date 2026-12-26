@@ -58,15 +58,26 @@ export interface YouTubeComment {
   replyCount?: number;
 }
 
+export interface YouTubeChapter {
+  title: string;
+  timeSec: number;
+  timeText?: string;
+}
+
 export interface YouTubeChannelPage {
   channelId: string;
   name: string;
+  handle?: string;
   avatar?: string;
   banner?: string;
   description?: string;
   subscriberCount: number;
+  videosCountText?: string;
   verified?: boolean;
   videos: YouTubeVideoCard[];
+  playlists?: YouTubePlaylistCard[];
+  shorts?: YouTubeVideoCard[];
+  live?: YouTubeVideoCard[];
 }
 
 export interface YouTubeWatchMetadata {
@@ -81,6 +92,7 @@ export interface YouTubeWatchMetadata {
   views?: number;
   likes?: number;
   uploadDate?: string;
+  chapters?: YouTubeChapter[];
   related: YouTubeVideoCard[];
 }
 
@@ -210,21 +222,33 @@ export function getThumbnailUrl(videoId: string, proxyBaseUrl?: string, highRes 
   return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/${highRes ? "hqdefault" : "mqdefault"}.jpg`;
 }
 
-export function buildDirectEmbedUrl(videoId?: string, playlistId?: string, autoplay = true): string {
+export function buildDirectEmbedUrl(
+  videoId?: string,
+  playlistId?: string,
+  autoplay = true,
+  startSec = 0
+): string {
   const params = new URLSearchParams({
+    enablejsapi: "1",
     rel: "0",
     modestbranding: "1",
+    iv_load_policy: "3",
     playsinline: "1",
     autoplay: autoplay ? "1" : "0",
   });
+  if (typeof window !== "undefined" && window.location?.origin) {
+    params.set("origin", window.location.origin);
+  }
+  if (startSec > 2) params.set("start", String(Math.floor(startSec)));
+  // Use official www.youtube.com/embed (NOT nocookie) so watches natively record in user's YouTube Watch History!
   if (videoId) {
     if (playlistId) params.set("list", playlistId);
-    return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
+    return `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
   }
   if (playlistId) {
     params.set("listType", "playlist");
     params.set("list", playlistId);
-    return `https://www.youtube-nocookie.com/embed/videoseries?${params.toString()}`;
+    return `https://www.youtube.com/embed/videoseries?${params.toString()}`;
   }
   return "";
 }
@@ -457,12 +481,22 @@ export async function fetchSearchSuggestions(query: string, userProxyUrl?: strin
 /* =========================================================================
    3. FULL YOUTUBE SEARCH (Cached 3 min)
    ========================================================================= */
-export type YouTubeSearchFilter = "all" | "videos" | "channels" | "playlists";
+export type YouTubeSearchFilter = "all" | "videos" | "channels" | "playlists" | "live";
+export type YouTubeSearchSort = "relevance" | "date" | "views" | "rating";
+export type YouTubeSearchDuration = "any" | "short" | "medium" | "long";
+export type YouTubeSearchUpload = "any" | "hour" | "today" | "week" | "month" | "year";
+
+export interface YouTubeSearchOptions {
+  sort?: YouTubeSearchSort;
+  duration?: YouTubeSearchDuration;
+  upload?: YouTubeSearchUpload;
+}
 
 export async function searchYouTubeFull(
   query: string,
   filter: YouTubeSearchFilter = "all",
-  userProxyUrl?: string
+  userProxyUrl?: string,
+  opts?: YouTubeSearchOptions
 ): Promise<{
   items: YouTubeVideoCard[];
   channels: YouTubeChannelCard[];
@@ -471,8 +505,11 @@ export async function searchYouTubeFull(
 }> {
   const q = query.trim();
   if (!q) return { items: [], channels: [], playlists: [], via: "none" };
+  const sort = opts?.sort || "relevance";
+  const duration = opts?.duration || "any";
+  const upload = opts?.upload || "any";
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const ck = `search:${filter}:${q.toLowerCase()}:${proxy}`;
+  const ck = `search:${filter}:${sort}:${duration}:${upload}:${q.toLowerCase()}:${proxy}`;
   const cached = cacheGet<{
     items: YouTubeVideoCard[];
     channels: YouTubeChannelCard[];
@@ -483,11 +520,12 @@ export async function searchYouTubeFull(
 
   if (proxy) {
     try {
+      const qs = new URLSearchParams({ q, filter, sort, duration, upload }).toString();
       const d = await fetchJsonTimeout<{
         items?: YouTubeVideoCard[];
         channels?: YouTubeChannelCard[];
         playlists?: YouTubePlaylistCard[];
-      }>(`${proxy}/api/search?q=${encodeURIComponent(q)}&filter=${encodeURIComponent(filter)}`, 6000);
+      }>(`${proxy}/api/search?${qs}`, 6000);
       if (
         (Array.isArray(d?.items) && d.items.length > 0) ||
         (Array.isArray(d?.channels) && d.channels.length > 0) ||
@@ -631,6 +669,69 @@ export async function fetchWatchDetails(
   return null;
 }
 
+
+const prefetchedSet = new Set<string>();
+export function prefetchWatchDetails(videoId: string, userProxyUrl?: string) {
+  if (!videoId || prefetchedSet.has(videoId)) return;
+  prefetchedSet.add(videoId);
+  if (prefetchedSet.size > 120) prefetchedSet.clear();
+  fetchWatchDetails(videoId, userProxyUrl).catch(() => {});
+}
+
+export interface ImportedYouTubeHistoryEntry {
+  videoId: string;
+  title: string;
+  channel: string;
+  watchedAt: number;
+}
+
+/**
+ * Lightning-fast local parser for Google Takeout `watch-history.json` (and plain YouTube URL lists).
+ * Runs 100% in browser memory so user's entire past YouTube watch history is recognized immediately.
+ */
+export function parseGoogleTakeoutWatchHistory(rawText: string): ImportedYouTubeHistoryEntry[] {
+  const seen = new Set<string>();
+  const out: ImportedYouTubeHistoryEntry[] = [];
+  const text = (rawText || "").trim();
+  if (!text) return out;
+
+  try {
+    const parsed = JSON.parse(text);
+    const arr = Array.isArray(parsed) ? parsed : [];
+    for (const row of arr) {
+      const url = String(row?.titleUrl || row?.url || "");
+      const m = url.match(/(?:v=|youtu\.be\/|\/shorts\/)([a-zA-Z0-9_-]{11})/);
+      if (!m) continue;
+      const vid = m[1];
+      if (seen.has(vid)) continue;
+      seen.add(vid);
+      const rawTitle = String(row?.title || "").replace(/^Watched\s+/i, "").replace(/^تماشا کردید\s*/i, "").trim();
+      const channel = String(row?.subtitles?.[0]?.name || row?.channel || "YouTube").trim();
+      const ts = row?.time ? Date.parse(String(row.time)) : Date.now();
+      out.push({
+        videoId: vid,
+        title: rawTitle || `YouTube (${vid})`,
+        channel: channel || "YouTube",
+        watchedAt: Number.isFinite(ts) ? ts : Date.now(),
+      });
+      if (out.length >= 2500) break;
+    }
+    return out;
+  } catch {
+    // Fallback: extract any YouTube links from HTML/text Takeout (`watch-history.html`)
+    const rx = /(?:https?:\/\/(?:www\.)?youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/g;
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(text)) !== null) {
+      const vid = m[1];
+      if (seen.has(vid)) continue;
+      seen.add(vid);
+      out.push({ videoId: vid, title: `YouTube (${vid})`, channel: "YouTube", watchedAt: Date.now() });
+      if (out.length >= 2500) break;
+    }
+    return out;
+  }
+}
+
 export async function fetchYouTubeVideoMeta(
   videoId: string,
   userProxyUrl?: string
@@ -699,22 +800,30 @@ export async function fetchYouTubeComments(
   return { comments: [], disabled: false };
 }
 
+export type YouTubeChannelTab = "all" | "videos" | "playlists" | "shorts" | "live" | "search";
+export type YouTubeChannelSort = "latest" | "popular" | "oldest";
+
 export async function fetchYouTubeChannel(
   channelId: string,
-  userProxyUrl?: string
+  userProxyUrl?: string,
+  opts?: { tab?: YouTubeChannelTab; sort?: YouTubeChannelSort; q?: string }
 ): Promise<YouTubeChannelPage | null> {
+  const tab = opts?.tab || "all";
+  const sort = opts?.sort || "latest";
+  const q = (opts?.q || "").trim();
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const ck = `channel:${channelId}:${proxy}`;
+  const ck = `channel:${channelId}:${tab}:${sort}:${q.toLowerCase()}:${proxy}`;
   const cached = cacheGet<YouTubeChannelPage>(ck);
   if (cached) return cached;
 
   if (proxy) {
     try {
+      const qs = new URLSearchParams({ tab, sort, ...(q ? { q } : {}) }).toString();
       const d = await fetchJsonTimeout<YouTubeChannelPage>(
-        `${proxy}/api/channel/${encodeURIComponent(channelId)}`,
-        6500
+        `${proxy}/api/channel/${encodeURIComponent(channelId)}?${qs}`,
+        7000
       );
-      if (d?.name || Array.isArray(d?.videos)) {
+      if (d?.name || Array.isArray(d?.videos) || Array.isArray(d?.playlists) || Array.isArray(d?.shorts) || Array.isArray(d?.live)) {
         cacheSet(ck, d, 5 * 60 * 1000);
         return d;
       }

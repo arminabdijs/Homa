@@ -173,7 +173,7 @@ export function createDefaultState(): PlannerState {
       showGregorian: true,
       timezone: "auto",
       ytProxyUrl: "",
-      ytMode: "auto",
+      ytMode: "direct",
     },
     projects: [
       {
@@ -296,6 +296,8 @@ export function createDefaultState(): PlannerState {
     youtubeLikedVideos: [],
     youtubeInterests: [],
     youtubeSavedPlaylists: [],
+    youtubeWatchProgress: {},
+    youtubeVideoNotes: {},
     focusSessions: [],
     history: {},
     deletedIds: {},
@@ -541,6 +543,8 @@ export function normalizeState(raw: any): PlannerState {
     youtubeLikedVideos: Array.isArray(raw.youtubeLikedVideos) ? raw.youtubeLikedVideos : [],
     youtubeInterests: Array.isArray(raw.youtubeInterests) ? raw.youtubeInterests.filter((x): x is string => typeof x === "string") : [],
     youtubeSavedPlaylists: Array.isArray(raw.youtubeSavedPlaylists) ? raw.youtubeSavedPlaylists : [],
+    youtubeWatchProgress: raw.youtubeWatchProgress && typeof raw.youtubeWatchProgress === "object" ? raw.youtubeWatchProgress : {},
+    youtubeVideoNotes: raw.youtubeVideoNotes && typeof raw.youtubeVideoNotes === "object" ? raw.youtubeVideoNotes : {},
     focusSessions: Array.isArray(raw.focusSessions) ? raw.focusSessions : [],
     history: raw.history && typeof raw.history === "object" ? raw.history : {},
     deletedIds: raw.deletedIds && typeof raw.deletedIds === "object" ? raw.deletedIds : {},
@@ -642,6 +646,24 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
     youtubeLikedVideos: mergeArrayById(L.youtubeLikedVideos, R.youtubeLikedVideos, deletedIds),
     youtubeInterests: Array.from(new Set([...(L.youtubeInterests || []), ...(R.youtubeInterests || [])])),
     youtubeSavedPlaylists: mergeArrayById(L.youtubeSavedPlaylists, R.youtubeSavedPlaylists, deletedIds),
+    youtubeWatchProgress: (() => {
+      const merged = { ...(R.youtubeWatchProgress || {}), ...(L.youtubeWatchProgress || {}) };
+      for (const [vid, rVal] of Object.entries(R.youtubeWatchProgress || {})) {
+        const lVal = L.youtubeWatchProgress?.[vid];
+        if (!lVal || (rVal.watchedAt || 0) > (lVal.watchedAt || 0)) merged[vid] = rVal;
+      }
+      return merged;
+    })(),
+    youtubeVideoNotes: (() => {
+      const out: Record<string, import("../types/planner").VideoTimestampNote[]> = { ...(R.youtubeVideoNotes || {}) };
+      for (const [vid, lList] of Object.entries(L.youtubeVideoNotes || {})) {
+        const rList = out[vid] || [];
+        const byId = new Map<string, import("../types/planner").VideoTimestampNote>();
+        for (const n of [...rList, ...lList]) byId.set(n.id, n);
+        out[vid] = Array.from(byId.values()).sort((a, b) => a.timeSec - b.timeSec);
+      }
+      return out;
+    })(),
     focusSessions: mergeArrayById(L.focusSessions, R.focusSessions, deletedIds),
     days: mergedDays,
     history: mergedHistory,
