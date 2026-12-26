@@ -282,10 +282,14 @@ export function buildDirectEmbedUrl(
   // Official www.youtube.com/embed with controls=1:
   // - Uses user's logged-in YouTube session (normal ad rate + real Watch History + adblocker support)
   // - Keeps YouTube's native Skip Ad button, 4K Quality selector, CC, and single scrub bar 100% unobstructed!
+  // Official www.youtube.com/embed (keeps logged-in session & normal ad rate!)
+  // Chromeless (`controls=0`, `fs=0`, `disablekb=1`): single unified Cinema progress bar with zero duplicate UI!
   const params = new URLSearchParams({
     enablejsapi: "1",
-    controls: "1",
+    controls: "0",
     fs: "0",
+    disablekb: "1",
+    cc_load_policy: "0",
     rel: "0",
     iv_load_policy: "3",
     playsinline: "1",
