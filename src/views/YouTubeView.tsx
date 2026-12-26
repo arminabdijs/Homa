@@ -49,6 +49,7 @@ import {
 import clsx from "clsx";
 import type { MediaItem, VideoTimestampNote, VideoWatchProgress, YouTubeEngineMode } from "../types/planner";
 import {
+  fetchRealYouTubeHistory,
   fetchSearchSuggestions,
   fetchSubscriptionUpdates,
   fetchTrendingVideos,
@@ -169,6 +170,28 @@ function scrollMainToTop() {
   setMainScrollTop(0, true);
 }
 
+const HOME_INSTANT_KEY = "sb_yt_home_instant_v1";
+
+function loadInstantHomeCache(): YouTubeVideoCard[] {
+  try {
+    const raw = localStorage.getItem(HOME_INSTANT_KEY);
+    if (!raw) return [];
+    const p = JSON.parse(raw) as { items?: YouTubeVideoCard[]; ts?: number };
+    if (Array.isArray(p?.items) && p.items.length > 0 && p.ts && Date.now() - p.ts < 6 * 3600 * 1000) {
+      return p.items;
+    }
+  } catch {}
+  return [];
+}
+
+function saveInstantHomeCache(items: YouTubeVideoCard[]) {
+  if (!items.length) return;
+  try {
+    localStorage.setItem(HOME_INSTANT_KEY, JSON.stringify({ items: items.slice(0, 36), ts: Date.now() }));
+  } catch {}
+}
+
+
 /* =========================================================================
    RICH BILINGUAL TEXT RENDERER (Clickable Timestamps + URLs + Clean BiDi)
    ========================================================================= */
@@ -272,6 +295,18 @@ const InfiniteScrollSentinel: React.FC<{
       if (throttleId !== null) window.clearTimeout(throttleId);
     };
   }, [hasMore]);
+
+  // Re-check immediately after a batch finishes loading (fixes IntersectionObserver staying idle when still in view!)
+  useEffect(() => {
+    if (loading || !hasMore) return;
+    const tid = window.setTimeout(() => {
+      const scrollRoot = document.getElementById("sb-main-scroll");
+      if (!scrollRoot || loadingRef.current) return;
+      const dist = scrollRoot.scrollHeight - scrollRoot.scrollTop - scrollRoot.clientHeight;
+      if (dist < 750) cbRef.current();
+    }, 280);
+    return () => window.clearTimeout(tid);
+  }, [loading, hasMore]);
 
   if (!hasMore) return null;
   return (
@@ -565,6 +600,7 @@ interface VideoCardProps {
   compactShort?: boolean;
   thumbSrc: string;
   watchPct: number;
+  watchedSec: number;
   isWatched: boolean;
   fromYtImport: boolean;
   isNewSubUpload: boolean;
@@ -585,6 +621,7 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
     compactShort = false,
     thumbSrc,
     watchPct,
+    watchedSec,
     isWatched,
     fromYtImport,
     isNewSubUpload,
@@ -636,14 +673,18 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
             </span>
           ) : isWatched ? (
             <span className="pointer-events-none absolute top-2 right-2 px-2 py-0.5 rounded-md bg-black/85 backdrop-blur-xs border border-white/15 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-md">
-              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-              <span>
-                {fromYtImport
-                  ? "دیده شده در YT"
-                  : watchPct >= 90
-                  ? "دیده شده"
-                  : watchPct > 5
-                  ? `${toFaDigits(watchPct)}٪ دیده شده`
+              <CheckCircle2 className={clsx("w-3 h-3 shrink-0", watchPct >= 90 ? "text-emerald-400" : "text-red-400")} />
+              <span className="font-tnum">
+                {watchPct >= 90
+                  ? fromYtImport
+                    ? "۱۰۰٪ دیده شده (YT)"
+                    : "۱۰۰٪ دیده شده"
+                  : watchedSec > 0 && v.durationSec > 0
+                  ? `${formatDuration(watchedSec)} / ${formatDuration(v.durationSec)} (${toFaDigits(watchPct)}٪)`
+                  : watchPct > 0
+                  ? `${toFaDigits(watchPct)}٪ دیده شده${fromYtImport ? " (YT)" : ""}`
+                  : watchedSec > 0
+                  ? `${formatDuration(watchedSec)} دیده شده`
                   : "دیده شده"}
               </span>
             </span>
@@ -734,7 +775,7 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
             <div className="pointer-events-none absolute bottom-0 inset-x-0 h-1.5 bg-black/45">
               <div
                 className="h-full bg-red-600 transition-all"
-                style={{ width: `${Math.max(watchPct, 12)}%` }}
+                style={{ width: `${Math.min(100, Math.max(watchPct, 3))}%` }}
               />
             </div>
           )}
@@ -815,6 +856,7 @@ export const YouTubeView: React.FC = () => {
   const applySubscriptionUpdates = usePlannerStore((s) => s.applySubscriptionUpdates);
   const markSubscriptionSeen = usePlannerStore((s) => s.markSubscriptionSeen);
   const markAllSubscriptionsSeen = usePlannerStore((s) => s.markAllSubscriptionsSeen);
+  const syncYouTubeWatchedCards = usePlannerStore((s) => s.syncYouTubeWatchedCards);
   const importTakeoutHistory = usePlannerStore((s) => s.importTakeoutHistory);
   const addVideoTimestampNote = usePlannerStore((s) => s.addVideoTimestampNote);
   const deleteVideoTimestampNote = usePlannerStore((s) => s.deleteVideoTimestampNote);
@@ -863,7 +905,8 @@ export const YouTubeView: React.FC = () => {
 
   // Feed / Search Results
   const [loadingFeed, setLoadingFeed] = useState(false);
-  const [feedVideos, setFeedVideos] = useState<YouTubeVideoCard[]>([]);
+  const [feedVideos, setFeedVideos] = useState<YouTubeVideoCard[]>(() => loadInstantHomeCache());
+  const [syncingYtHistory, setSyncingYtHistory] = useState(false);
   const [searchChannels, setSearchChannels] = useState<YouTubeChannelCard[]>([]);
   const [searchPlaylists, setSearchPlaylists] = useState<YouTubePlaylistCard[]>([]);
   const [feedError, setFeedError] = useState("");
@@ -877,6 +920,9 @@ export const YouTubeView: React.FC = () => {
   const [watchMeta, setWatchMeta] = useState<YouTubeWatchMetadata | null>(null);
   const [watchStreamMeta, setWatchStreamMeta] = useState<ResolvedYouTubeStream | null>(null);
   const [loadingWatchMeta, setLoadingWatchMeta] = useState(false);
+  const [relatedExtra, setRelatedExtra] = useState<YouTubeVideoCard[]>([]);
+  const [relatedContinuation, setRelatedContinuation] = useState("");
+  const [loadingMoreRelated, setLoadingMoreRelated] = useState(false);
   const [comments, setComments] = useState<YouTubeComment[]>([]);
   const [commentsSort, setCommentsSort] = useState<YouTubeCommentSort>("top");
   const [commentsDisabled, setCommentsDisabled] = useState(false);
@@ -970,30 +1016,97 @@ export const YouTubeView: React.FC = () => {
   );
 
   const isVideoWatched = useCallback(
-    (vid?: string) => {
+    (vid?: string, cardPct = 0) => {
       if (!vid) return false;
-      if (historyIdSet.has(vid)) return true;
+      if (cardPct > 0) return true;
       const prog = watchProgressMap[vid];
-      return Boolean(prog && (prog.completed || prog.progressSec > 0 || prog.fromYouTubeImport));
+      if (prog && (prog.completed || prog.progressSec > 0 || (prog.percentWatched || 0) > 0 || prog.fromYouTubeImport)) {
+        return true;
+      }
+      return historyIdSet.has(vid);
     },
     [watchProgressMap, historyIdSet]
   );
 
   const getWatchPercent = useCallback(
-    (vid?: string): number => {
+    (vid?: string, cardDurationSec = 0, cardYtPct = 0): number => {
       if (!vid) return 0;
       const prog: VideoWatchProgress | undefined = watchProgressMap[vid];
+      let localPct = 0;
       if (prog) {
-        if (prog.completed || prog.fromYouTubeImport) return 100;
-        if (prog.durationSec > 0 && prog.progressSec > 0) {
-          return Math.min(100, Math.max(8, Math.round((prog.progressSec / prog.durationSec) * 100)));
+        if (prog.completed) localPct = 100;
+        else {
+          const dur = prog.durationSec || cardDurationSec || 0;
+          if (dur > 0 && prog.progressSec > 0) {
+            localPct = Math.min(100, Math.max(1, Math.round((prog.progressSec / dur) * 100)));
+          } else if (prog.percentWatched && prog.percentWatched > 0) {
+            localPct = Math.min(100, Math.round(prog.percentWatched));
+          } else if (prog.fromYouTubeImport) {
+            localPct = 100;
+          } else if (prog.progressSec > 0) {
+            localPct = 2;
+          }
         }
-        if (prog.progressSec > 0) return 100;
       }
+      const best = Math.max(localPct, Math.min(100, Math.round(cardYtPct || 0)));
+      if (best > 0) return best;
       return historyIdSet.has(vid) ? 100 : 0;
     },
     [watchProgressMap, historyIdSet]
   );
+
+  const getWatchedSec = useCallback(
+    (vid?: string, cardDurationSec = 0, cardYtSec = 0): number => {
+      if (!vid) return 0;
+      const prog = watchProgressMap[vid];
+      const bestSec = Math.max(prog?.progressSec || 0, cardYtSec || 0);
+      if (bestSec > 0) return bestSec;
+      const pct = prog?.percentWatched || 0;
+      const dur = prog?.durationSec || cardDurationSec || 0;
+      return pct > 0 && dur > 0 ? Math.round((dur * pct) / 100) : 0;
+    },
+    [watchProgressMap]
+  );
+
+  // REAL-TIME YOUTUBE ACCOUNT HISTORY SYNC (runs on mount, every 3 min, and on tab return!)
+  const runLiveYouTubeHistorySync = useCallback(
+    async (showToast = false) => {
+      if (syncingYtHistory) return;
+      setSyncingYtHistory(true);
+      try {
+        const res = await fetchRealYouTubeHistory(data.settings.ytProxyUrl);
+        if (res.ok && res.items.length > 0) {
+          const updated = syncYouTubeWatchedCards(res.items, true);
+          if (showToast) {
+            addToast(`${toFaDigits(res.items.length)} ویدیو از تاریخچه واقعی یوتیوب شما همگام‌سازی شد${updated ? ` (${toFaDigits(updated)} مورد جدید)` : ""}!`);
+          }
+        } else if (showToast) {
+          addToast(
+            res.hasCookie
+              ? "تاریخچه جدیدی از یوتیوب دریافت نشد (در صورت نیاز کوکی YT_COOKIE را در ورکر کلودفلر به‌روز کنید)."
+              : "برای دریافت خودکار تاریخچه واقعی یوتیوب، متغیر YT_COOKIE را در ورکر کلودفلر ثبت کنید.",
+            { type: "warn" }
+          );
+        }
+      } finally {
+        setSyncingYtHistory(false);
+      }
+    },
+    [syncingYtHistory, data.settings.ytProxyUrl, syncYouTubeWatchedCards, addToast]
+  );
+
+  useEffect(() => {
+    runLiveYouTubeHistorySync(false);
+    const intervalId = window.setInterval(() => runLiveYouTubeHistorySync(false), 3 * 60 * 1000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") runLiveYouTubeHistorySync(false);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [data.settings.ytProxyUrl]);
 
   // =========================================================================
   // FULL BACK / FORWARD NAVIGATION ENGINE (Topbar Buttons + Browser History + Alt+Arrows)
@@ -1171,20 +1284,25 @@ export const YouTubeView: React.FC = () => {
     }
   };
 
-  const loadForYouFeed = async (reg = region) => {
+  const loadForYouFeed = async (reg = region, silentIfHasCache = false) => {
     setActiveChipId("for-you");
     setActiveFeedMode({ kind: "for-you" });
     setFeedPageIdx(1);
     setFeedContinuation("");
     setFeedHasMore(true);
     setFeedError("");
-    setLoadingFeed(true);
+    if (!silentIfHasCache || feedVideos.length === 0) setLoadingFeed(true);
     setSearchChannels([]);
     setSearchPlaylists([]);
     try {
       const items = await buildUniversalForYouFeed(tasteInput, reg, data.settings.ytProxyUrl);
-      setFeedVideos(items);
-      if (!items.length) setFeedError("ویدیویی برای نمایش دریافت نشد.");
+      if (items.length > 0) {
+        setFeedVideos(items);
+        saveInstantHomeCache(items);
+        syncYouTubeWatchedCards(items, false);
+      } else if (feedVideos.length === 0) {
+        setFeedError("ویدیویی برای نمایش دریافت نشد.");
+      }
     } finally {
       setLoadingFeed(false);
     }
@@ -1386,6 +1504,7 @@ export const YouTubeView: React.FC = () => {
       }
 
       if (nextItems.length > 0) {
+        syncYouTubeWatchedCards(nextItems, false);
         setFeedVideos((prev) => {
           const seen = new Set(prev.map((x) => x.videoId));
           return [...prev, ...nextItems.filter((x) => !seen.has(x.videoId))];
@@ -1400,7 +1519,7 @@ export const YouTubeView: React.FC = () => {
 
   // Boot Home
   useEffect(() => {
-    if (hasPersonalProfile) loadForYouFeed(region);
+    if (hasPersonalProfile) loadForYouFeed(region, true);
     else loadRandomFeed(region);
   }, [region, data.settings.ytProxyUrl, hasPersonalProfile]);
 
@@ -1412,6 +1531,8 @@ export const YouTubeView: React.FC = () => {
 
     setLoadingWatchMeta(true);
     setWatchMeta(null);
+    setRelatedExtra([]);
+    setRelatedContinuation("");
     setDescExpanded(false);
     setNoteCapturedSec(null);
     setCommentsSort("top");
@@ -1419,6 +1540,8 @@ export const YouTubeView: React.FC = () => {
       .then((meta) => {
         if (!cancelled && meta) {
           setWatchMeta(meta);
+          setRelatedContinuation(meta.relatedContinuation || "");
+          if (meta.related?.length) syncYouTubeWatchedCards(meta.related, false);
           if (meta.channelId && subById.get(meta.channelId)?.hasNewContent) {
             markSubscriptionSeen(meta.channelId, vid);
           }
@@ -1622,6 +1745,7 @@ export const YouTubeView: React.FC = () => {
         const ch = await fetchYouTubeChannel(channelId, data.settings.ytProxyUrl, { tab: "all", sort: "latest" });
         if (ch) {
           setChannelData(ch);
+          syncYouTubeWatchedCards(ch.videos || [], false);
           markSubscriptionSeen(channelId, ch.videos?.[0]?.videoId);
         } else {
           markSubscriptionSeen(channelId);
@@ -1772,6 +1896,27 @@ export const YouTubeView: React.FC = () => {
     }
   }, [searchContinuation, loadingMoreSearch, query, searchFilter, data.settings.ytProxyUrl, searchSort, searchDuration, searchUpload]);
 
+  const loadMoreRelatedVideos = useCallback(async () => {
+    if (!watchItem?.videoId || !relatedContinuation || loadingMoreRelated) return;
+    setLoadingMoreRelated(true);
+    try {
+      const res = await fetchWatchDetails(watchItem.videoId, data.settings.ytProxyUrl, relatedContinuation);
+      if (res?.related?.length) {
+        syncYouTubeWatchedCards(res.related, false);
+        setRelatedExtra((prev) => {
+          const seen = new Set([
+            ...(watchMeta?.related || []).map((x) => x.videoId),
+            ...prev.map((x) => x.videoId),
+          ]);
+          return [...prev, ...res.related.filter((x) => !seen.has(x.videoId))];
+        });
+      }
+      setRelatedContinuation(res?.relatedContinuation || "");
+    } finally {
+      setLoadingMoreRelated(false);
+    }
+  }, [watchItem?.videoId, relatedContinuation, loadingMoreRelated, data.settings.ytProxyUrl, watchMeta?.related, syncYouTubeWatchedCards]);
+
   const loadMoreCommentsList = async () => {
     if (!watchItem?.videoId || !commentsContinuation || loadingMoreComments) return;
     setLoadingMoreComments(true);
@@ -1910,6 +2055,7 @@ export const YouTubeView: React.FC = () => {
         upload: activeUp,
       });
       setFeedVideos(res.items);
+      syncYouTubeWatchedCards(res.items, false);
       setSearchChannels(res.channels);
       setSearchPlaylists(res.playlists);
       setSearchContinuation(res.continuation || "");
@@ -2030,12 +2176,17 @@ export const YouTubeView: React.FC = () => {
   const mergedDate = watchMeta?.uploadDate || watchStreamMeta?.uploadDate || "";
   const mergedDesc = watchMeta?.description || watchStreamMeta?.description || "";
   const mergedChapters: YouTubeChapter[] = watchMeta?.chapters || [];
-  const mergedRelated: YouTubeVideoCard[] =
-    watchMeta?.related && watchMeta.related.length > 0
-      ? watchMeta.related
-      : watchStreamMeta?.related && watchStreamMeta.related.length > 0
-      ? watchStreamMeta.related
-      : feedVideos.filter((v) => v.videoId !== watchItem?.videoId).slice(0, 12);
+  const mergedRelated: YouTubeVideoCard[] = useMemo(() => {
+    const base =
+      watchMeta?.related && watchMeta.related.length > 0
+        ? watchMeta.related
+        : watchStreamMeta?.related && watchStreamMeta.related.length > 0
+        ? watchStreamMeta.related
+        : feedVideos.filter((v) => v.videoId !== watchItem?.videoId).slice(0, 12);
+    if (!relatedExtra.length) return base;
+    const seen = new Set(base.map((x) => x.videoId));
+    return [...base, ...relatedExtra.filter((x) => !seen.has(x.videoId))];
+  }, [watchMeta?.related, watchStreamMeta?.related, feedVideos, watchItem?.videoId, relatedExtra]);
 
   const titleBidi = getBidiTextClasses(mergedTitle);
   const descBidi = getBidiTextClasses(mergedDesc);
@@ -2125,8 +2276,9 @@ export const YouTubeView: React.FC = () => {
   );
 
   const renderCard = (v: YouTubeVideoCard, compactShort = false) => {
-    const watched = isVideoWatched(v.videoId);
-    const pct = getWatchPercent(v.videoId);
+    const watched = isVideoWatched(v.videoId, v.watchedPercent || 0);
+    const pct = getWatchPercent(v.videoId, v.durationSec || 0, v.watchedPercent || 0);
+    const wSec = getWatchedSec(v.videoId, v.durationSec || 0, v.watchedSec || 0);
     const prog = watchProgressMap[v.videoId];
     const thumb = getFastThumbnailUrl(v.videoId, ytMode, data.settings.ytProxyUrl, compactShort) || v.thumbnail;
     return (
@@ -2136,6 +2288,7 @@ export const YouTubeView: React.FC = () => {
         compactShort={compactShort}
         thumbSrc={thumb}
         watchPct={pct}
+        watchedSec={wSec}
         isWatched={watched}
         fromYtImport={Boolean(prog?.fromYouTubeImport)}
         isNewSubUpload={newUploadVideoIdSet.has(v.videoId)}
@@ -2336,7 +2489,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.2)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.3)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -3208,8 +3361,9 @@ export const YouTubeView: React.FC = () => {
                   ) : mergedRelated.length > 0 ? (
                     <div className="flex flex-col gap-2">
                       {mergedRelated.map((rv) => {
-                        const watched = isVideoWatched(rv.videoId);
-                        const pct = getWatchPercent(rv.videoId);
+                        const watched = isVideoWatched(rv.videoId, rv.watchedPercent || 0);
+                        const pct = getWatchPercent(rv.videoId, rv.durationSec || 0, rv.watchedPercent || 0);
+                        const wSec = getWatchedSec(rv.videoId, rv.durationSec || 0, rv.watchedSec || 0);
                         const rb = getBidiTextClasses(rv.title);
                         return (
                           <div
@@ -3231,8 +3385,12 @@ export const YouTubeView: React.FC = () => {
                                   className={clsx("w-full h-full object-cover group-hover:scale-[1.03] transition", watched && "opacity-80")}
                                 />
                                 {watched && (
-                                  <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-black/85 text-emerald-400 text-[9px] font-bold">
-                                    دیده شده ✓
+                                  <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-black/85 text-white text-[9px] font-bold font-tnum">
+                                    {pct >= 90
+                                      ? "۱۰۰٪ ✓"
+                                      : wSec > 0 && rv.durationSec > 0
+                                      ? `${formatDuration(wSec)} (${toFaDigits(pct)}٪)`
+                                      : `${toFaDigits(pct)}٪`}
                                   </span>
                                 )}
                                 {rv.durationSec > 0 && (
@@ -3242,7 +3400,7 @@ export const YouTubeView: React.FC = () => {
                                 )}
                                 {watched && (
                                   <div className="absolute bottom-0 inset-x-0 h-1 bg-black/45">
-                                    <div className="h-full bg-red-600" style={{ width: `${Math.max(pct, 15)}%` }} />
+                                    <div className="h-full bg-red-600" style={{ width: `${Math.min(100, Math.max(pct, 4))}%` }} />
                                   </div>
                                 )}
                               </div>
@@ -3269,6 +3427,12 @@ export const YouTubeView: React.FC = () => {
                           </div>
                         );
                       })}
+                      <InfiniteScrollSentinel
+                        hasMore={Boolean(relatedContinuation)}
+                        loading={loadingMoreRelated}
+                        label="ویدیوهای پیشنهادی بیشتر"
+                        onLoadMore={loadMoreRelatedVideos}
+                      />
                     </div>
                   ) : (
                     <div className="py-6 text-center text-xs text-ink-3">ویدیوی مرتبطی یافت نشد.</div>
@@ -4144,11 +4308,20 @@ export const YouTubeView: React.FC = () => {
               />
               <button
                 type="button"
+                disabled={syncingYtHistory}
+                onClick={() => runLiveYouTubeHistorySync(true)}
+                className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition disabled:opacity-60"
+              >
+                <RefreshCw className={clsx("w-4 h-4", syncingYtHistory && "animate-spin")} />
+                <span>همگام‌سازی زنده از اکانت یوتیوب</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => takeoutInputRef.current?.click()}
-                className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition"
+                className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 text-xs font-bold transition"
               >
                 <Upload className="w-4 h-4" />
-                <span>انتخاب فایل تاریخچه یوتیوب</span>
+                <span>آپلود فایل Takeout</span>
               </button>
             </div>
           </div>

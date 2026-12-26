@@ -1,6 +1,7 @@
 import type { MediaItem, YouTubeSubscription } from "../types/planner";
 import {
   fetchTrendingVideos,
+  fetchTurboHomeFeed,
   fetchYouTubeChannel,
   searchYouTubeFull,
   type YouTubeVideoCard,
@@ -181,18 +182,27 @@ export async function buildUniversalForYouFeed(
   region: string,
   userProxyUrl?: string
 ): Promise<YouTubeVideoCard[]> {
-  const buckets: YouTubeVideoCard[][] = [];
+  const subSample = shuffleArray(input.subscriptions).slice(0, 4);
+  const queries = shuffleArray(extractLearnedQueries(input)).slice(0, 3);
 
-  // 1. Fresh uploads from up to 5 subscribed channels
-  const subSample = shuffleArray(input.subscriptions).slice(0, 5);
+  // TURBO FAST-PATH: 1 single edge-cached Cloudflare Worker call instead of 15+ browser calls!
+  const turboItems = await fetchTurboHomeFeed(
+    subSample.map((s) => s.channelId),
+    queries.map((q) => q.query),
+    region,
+    userProxyUrl
+  );
+  if (turboItems.length >= 12) return turboItems;
+
+  const buckets: YouTubeVideoCard[][] = turboItems.length ? [turboItems] : [];
+
+  // Fallback: videos-only tab (1 call per channel, NOT 3!)
   const subProbes = subSample.map((sub) =>
-    fetchYouTubeChannel(sub.channelId, userProxyUrl)
-      .then((ch) => (ch?.videos || []).slice(0, 5))
+    fetchYouTubeChannel(sub.channelId, userProxyUrl, { tab: "videos" })
+      .then((ch) => (ch?.videos || []).slice(0, 6))
       .catch(() => [] as YouTubeVideoCard[])
   );
 
-  // 2. Fresh videos matching user's explicit interests + learned likes/history
-  const queries = shuffleArray(extractLearnedQueries(input)).slice(0, 4);
   const queryProbes = queries.map((q) =>
     searchYouTubeFull(q.query, "videos", userProxyUrl)
       .then((r) => shuffleArray(r.items.slice(0, 12)).slice(0, 8))

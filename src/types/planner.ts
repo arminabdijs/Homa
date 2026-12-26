@@ -58,6 +58,7 @@ export interface VideoWatchProgress {
   videoId: string;
   progressSec: number;
   durationSec: number;
+  percentWatched?: number;
   watchedAt: number;
   completed?: boolean;
   fromYouTubeImport?: boolean;

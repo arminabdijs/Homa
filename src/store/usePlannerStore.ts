@@ -337,6 +337,18 @@ interface PlannerStore {
   ) => void;
   markSubscriptionSeen: (channelId: string, seenVideoId?: string) => void;
   markAllSubscriptionsSeen: () => void;
+  syncYouTubeWatchedCards: (
+    cards: Array<{
+      videoId: string;
+      title?: string;
+      channel?: string;
+      durationSec?: number;
+      watchedPercent?: number;
+      watchedSec?: number;
+      thumbnail?: string;
+    }>,
+    appendToHistory?: boolean
+  ) => number;
 
   playMediaItem: (item: MediaItem, playlistId?: string | null, opts?: { audioOnly?: boolean }) => void;
   playNextMedia: () => void;
@@ -1794,9 +1806,9 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       const cur = get().data.youtubeWatchProgress?.[videoId];
       const cleanProg = Math.max(0, Math.floor(progressSec));
       const cleanDur = Math.max(0, Math.floor(durationSec || cur?.durationSec || 0));
-      const completed = cleanDur > 20 && cleanProg / cleanDur >= 0.9;
-      // Avoid redundant commits if delta < 3s and not newly completed
-      if (cur && Math.abs(cur.progressSec - cleanProg) < 3 && Boolean(cur.completed) === completed) return;
+      const pct = cleanDur > 0 ? Math.min(100, Math.max(cleanProg > 0 ? 1 : 0, Math.round((cleanProg / cleanDur) * 100))) : cur?.percentWatched || 0;
+      const completed = cleanDur > 20 && pct >= 90;
+      if (cur && Math.abs(cur.progressSec - cleanProg) < 2 && (cur.durationSec || 0) === cleanDur && Boolean(cur.completed) === completed) return;
 
       commit((d) => {
         if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
@@ -1805,6 +1817,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           videoId,
           progressSec: cleanProg,
           durationSec: cleanDur,
+          percentWatched: completed ? 100 : pct,
           watchedAt: Date.now(),
           completed: completed || Boolean(prev?.completed),
           fromYouTubeImport: prev?.fromYouTubeImport,
@@ -2060,6 +2073,80 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       }, { skipHistory: true });
       get().addToast("نشان «جدید» تمام کانال‌های اشتراکی پاک شد.");
     },
+
+    syncYouTubeWatchedCards(cards, appendToHistory = false) {
+      if (!Array.isArray(cards) || !cards.length) return 0;
+      const curMap = get().data.youtubeWatchProgress || {};
+      const relevant = cards.filter((c) => c.videoId && ((c.watchedPercent || 0) > 0 || (c.watchedSec || 0) > 0));
+      if (!relevant.length) return 0;
+
+      let updatedCount = 0;
+      const now = Date.now();
+      commit((d) => {
+        if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
+        const histIds = new Set((d.youtubeHistory || []).map((h) => h.videoId || h.id));
+        const toPrepend: MediaItem[] = [];
+
+        for (const c of relevant) {
+          const vid = c.videoId;
+          const prev = curMap[vid] || d.youtubeWatchProgress[vid];
+          const dur = Math.max(0, Math.floor(c.durationSec || prev?.durationSec || 0));
+          const ytPct = Math.min(100, Math.max(0, Math.round(c.watchedPercent || 0)));
+          const ytSec = Math.max(
+            0,
+            Math.floor(c.watchedSec || (dur > 0 && ytPct > 0 ? Math.round((dur * ytPct) / 100) : 0))
+          );
+          const prevPct =
+            prev?.percentWatched ||
+            (prev?.durationSec && prev.progressSec ? Math.round((prev.progressSec / prev.durationSec) * 100) : 0);
+
+          const bestPct = Math.max(prevPct, ytPct);
+          const bestSec = Math.max(prev?.progressSec || 0, ytSec);
+          const bestDone = Boolean(prev?.completed) || bestPct >= 90;
+
+          if (
+            !prev ||
+            bestPct > prevPct ||
+            bestSec > (prev.progressSec || 0) ||
+            (dur > 0 && dur !== prev.durationSec) ||
+            !prev.fromYouTubeImport
+          ) {
+            d.youtubeWatchProgress[vid] = {
+              videoId: vid,
+              progressSec: bestSec,
+              durationSec: dur,
+              percentWatched: bestDone ? 100 : bestPct,
+              watchedAt: prev?.watchedAt || now,
+              completed: bestDone,
+              fromYouTubeImport: true,
+            };
+            updatedCount++;
+          }
+
+          if (appendToHistory && c.title && !histIds.has(vid)) {
+            histIds.add(vid);
+            toPrepend.push({
+              id: `yt_${vid}`,
+              kind: "youtube",
+              title: c.title,
+              channel: c.channel || "YouTube",
+              durationSec: dur,
+              videoId: vid,
+              url: `https://www.youtube.com/watch?v=${vid}`,
+              thumbnail: c.thumbnail,
+              addedAt: now,
+              updatedAt: now,
+            });
+          }
+        }
+
+        if (appendToHistory && toPrepend.length) {
+          d.youtubeHistory = [...d.youtubeHistory, ...toPrepend].slice(0, 300);
+        }
+      }, { skipHistory: true });
+      return updatedCount;
+    },
+
 
 
 

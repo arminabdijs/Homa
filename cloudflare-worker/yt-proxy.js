@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v4.2 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.3 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -162,6 +162,146 @@ async function ytInnerTube(endpoint, body, clientHeaders = {}, timeoutMs = 4800,
   return await res.json();
 }
 
+
+// Authenticated InnerTube helper: uses YT_COOKIE + SAPISIDHASH when available (returns real YouTube watched %!)
+// with automatic anonymous fallback so browse/search/channel NEVER fail even if cookie expires.
+async function ytInnerTubeSmart(endpoint, body, env, timeoutMs = 4500) {
+  const auth = env?.YT_COOKIE ? await buildYouTubeAuthHeaders(env.YT_COOKIE, "https://www.youtube.com") : null;
+  if (auth) {
+    try {
+      const data = await ytInnerTube(
+        endpoint,
+        body,
+        {
+          ...auth.headers,
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+          "X-YouTube-Client-Name": "1",
+          "X-YouTube-Client-Version": body?.context?.client?.clientVersion || DEFAULT_WEB_VERSION,
+        },
+        timeoutMs,
+        false
+      );
+      if (data && !data.error) return data;
+    } catch {}
+  }
+  return await ytInnerTube(endpoint, body, {}, timeoutMs, true);
+}
+
+// Per-isolate cache for YouTube playbackTracking URLs (used by non-blocking /api/yt-report-progress)
+const trackingCache = new Map();
+
+function randomCpn() {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  let out = "";
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  for (let i = 0; i < 16; i++) out += chars[bytes[i] % chars.length];
+  return out;
+}
+
+async function reportWatchProgressToYouTube(videoId, currentTimeSec, durationSec, state, env) {
+  const auth = env?.YT_COOKIE ? await buildYouTubeAuthHeaders(env.YT_COOKIE, "https://www.youtube.com") : null;
+  if (!auth || !videoId) return { ok: false, reason: "no_cookie" };
+
+  let track = trackingCache.get(videoId);
+  if (!track || track.exp < Date.now()) {
+    const rtCfg = await getYouTubeRuntimeConfig(env.YT_COOKIE);
+    const data = await ytInnerTube(
+      "player",
+      {
+        videoId,
+        playbackContext: {
+          contentPlaybackContext: {
+            html5Preference: "HTML5_PREF_WANTS",
+            signatureTimestamp: rtCfg.sts,
+          },
+        },
+        context: {
+          client: {
+            clientName: "WEB",
+            clientVersion: rtCfg.webVersion,
+            hl: "en",
+            gl: "US",
+          },
+        },
+        contentCheckOk: true,
+        racyCheckOk: true,
+      },
+      {
+        ...auth.headers,
+        "User-Agent": SAFARI_UA,
+        "X-YouTube-Client-Name": "1",
+        "X-YouTube-Client-Version": rtCfg.webVersion,
+      },
+      4500,
+      false
+    ).catch(() => null);
+
+    const pbUrl = data?.playbackTracking?.videostatsPlaybackUrl?.baseUrl || "";
+    const wtUrl = data?.playbackTracking?.videostatsWatchtimeUrl?.baseUrl || "";
+    if (!wtUrl && !pbUrl) return { ok: false, reason: "no_tracking_url" };
+
+    track = {
+      pbUrl,
+      wtUrl,
+      cpn: randomCpn(),
+      len: Number(data?.videoDetails?.lengthSeconds) || durationSec || 0,
+      sentPlayback: false,
+      lastEt: 0,
+      exp: Date.now() + 20 * 60 * 1000,
+    };
+    if (trackingCache.size > 120) trackingCache.delete(trackingCache.keys().next().value);
+    trackingCache.set(videoId, track);
+  }
+
+  const hdrs = {
+    Cookie: auth.headers.Cookie,
+    Origin: "https://www.youtube.com",
+    Referer: `https://www.youtube.com/watch?v=${videoId}`,
+    "User-Agent": SAFARI_UA,
+  };
+
+  // Fire initial playback ping once per video so YouTube creates the watch history entry immediately
+  if (!track.sentPlayback && track.pbUrl) {
+    track.sentPlayback = true;
+    try {
+      const pu = new URL(track.pbUrl);
+      pu.searchParams.set("ver", "2");
+      pu.searchParams.set("cpn", track.cpn);
+      pu.searchParams.set("c", "WEB");
+      pu.searchParams.set("cver", DEFAULT_WEB_VERSION);
+      pu.searchParams.set("hl", "en_US");
+      pu.searchParams.set("cr", "US");
+      await fetchWithTimeout(pu.toString(), { method: "GET", headers: hdrs }, 3500);
+    } catch {}
+  }
+
+  if (track.wtUrl) {
+    const et = Math.max(0, Number(currentTimeSec) || 0);
+    const st = track.lastEt > 0 && et > track.lastEt ? track.lastEt : Math.max(0, et - 5);
+    const len = Math.max(et, Number(durationSec) || track.len || 0);
+    track.lastEt = et;
+    try {
+      const wu = new URL(track.wtUrl);
+      wu.searchParams.set("ver", "2");
+      wu.searchParams.set("cpn", track.cpn);
+      wu.searchParams.set("c", "WEB");
+      wu.searchParams.set("cver", DEFAULT_WEB_VERSION);
+      wu.searchParams.set("cmt", et.toFixed(3));
+      wu.searchParams.set("st", st.toFixed(3));
+      wu.searchParams.set("et", et.toFixed(3));
+      if (len > 0) wu.searchParams.set("len", len.toFixed(3));
+      wu.searchParams.set("state", state === "paused" ? "paused" : "playing");
+      wu.searchParams.set("final", state === "ended" ? "1" : "0");
+      wu.searchParams.set("rt", Math.max(1, Math.round(et)).toString());
+      const res = await fetchWithTimeout(wu.toString(), { method: "GET", headers: hdrs }, 3500);
+      return { ok: res.ok, status: res.status };
+    } catch (e) {
+      return { ok: false, reason: String(e?.message || e) };
+    }
+  }
+  return { ok: true };
+}
+
 // Fetch live STS (signatureTimestamp), clientVersion, and visitorData directly from YouTube (cached 15 min)
 let runtimeCfgCache = { sts: 20130, webVersion: DEFAULT_WEB_VERSION, visitorData: "", exp: 0 };
 
@@ -269,12 +409,24 @@ function wrapImg(originBase, rawUrl) {
   return `${originBase}/api/img?url=${encodeURIComponent(rawUrl)}`;
 }
 
+const SKIP_TRAVERSE_KEYS = new Set([
+  "responseContext",
+  "topbar",
+  "trackingParams",
+  "loggingDirectives",
+  "clickTrackingParams",
+  "adSlots",
+  "playerAds",
+  "accessibility",
+]);
+
 function collectRenderers(root, keys) {
   const wanted = new Set(keys);
+  const needFramework = wanted.has("commentEntityPayload") || wanted.has("commentViewModel");
   const found = [];
   const stack = [root];
   let steps = 0;
-  while (stack.length && steps < 45000) {
+  while (stack.length && steps < 250000) {
     steps++;
     const node = stack.pop();
     if (!node || typeof node !== "object") continue;
@@ -282,11 +434,16 @@ function collectRenderers(root, keys) {
       for (let i = node.length - 1; i >= 0; i--) stack.push(node[i]);
       continue;
     }
-    for (const k of Object.keys(node)) {
+    const objKeys = Object.keys(node);
+    for (let i = objKeys.length - 1; i >= 0; i--) {
+      const k = objKeys[i];
+      if (SKIP_TRAVERSE_KEYS.has(k)) continue;
+      if (k === "frameworkUpdates" && !needFramework) continue;
       const v = node[k];
-      if (wanted.has(k) && v && typeof v === "object") {
+      if (!v || typeof v !== "object") continue;
+      if (wanted.has(k)) {
         found.push({ type: k, data: v });
-      } else if (v && typeof v === "object") {
+      } else {
         stack.push(v);
       }
     }
@@ -324,6 +481,25 @@ function mapInnerTubeVideo(originBase, v) {
     v.ownerBadges?.some((b) => /VERIFIED|ARTIST/i.test(b?.metadataBadgeRenderer?.style || ""))
   );
 
+  // Extract REAL YouTube watch progress bar & resume timestamp if present
+  let watchedPercent = 0;
+  if (Array.isArray(v.thumbnailOverlays)) {
+    for (const ov of v.thumbnailOverlays) {
+      const pct = Number(ov?.thumbnailOverlayResumePlaybackRenderer?.percentDurationWatched);
+      if (Number.isFinite(pct) && pct > 0) {
+        watchedPercent = Math.min(100, Math.round(pct));
+        break;
+      }
+    }
+  }
+  let watchedSec = Number(v.navigationEndpoint?.watchEndpoint?.startTimeSeconds) || 0;
+  if (!watchedSec && watchedPercent > 0 && durationSec > 0) {
+    watchedSec = Math.round((durationSec * watchedPercent) / 100);
+  }
+  if (!watchedPercent && watchedSec > 0 && durationSec > 0) {
+    watchedPercent = Math.min(100, Math.max(1, Math.round((watchedSec / durationSec) * 100)));
+  }
+
   return {
     type: "video",
     videoId: vid,
@@ -337,6 +513,7 @@ function mapInnerTubeVideo(originBase, v) {
     thumbnail: `${originBase}/api/thumb/${vid}`,
     views,
     uploadedText,
+    ...(watchedPercent > 0 ? { watchedPercent, watchedSec } : {}),
   };
 }
 
@@ -468,9 +645,33 @@ function mapLockupVideo(originBase, vm, fallbackCh = null) {
   }
   const durationSec = isLive ? -1 : parseDurationText(durBadge);
 
-  const verified = Boolean(
-    JSON.stringify(rows[0] || "").includes("CHECK_CIRCLE") || fallbackCh?.verified
-  );
+  // Fast verified check without JSON.stringify
+  let verified = Boolean(fallbackCh?.verified);
+  if (!verified && rows[0]?.metadataParts?.[0]?.text?.attachmentRuns?.length) {
+    verified = true;
+  }
+
+  // Extract REAL YouTube watch progress bar from 2026 lockupViewModel overlays
+  let watchedPercent = 0;
+  const progNodes = collectRenderers(vm.contentImage || vm, [
+    "thumbnailOverlayProgressBarViewModel",
+    "thumbnailOverlayResumePlaybackRenderer",
+  ]);
+  for (const pn of progNodes) {
+    const pct = Number(pn.data?.startPercent ?? pn.data?.percentDurationWatched);
+    if (Number.isFinite(pct) && pct > 0) {
+      watchedPercent = Math.min(100, Math.round(pct));
+      break;
+    }
+  }
+  let watchedSec =
+    Number(vm?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint?.startTimeSeconds) || 0;
+  if (!watchedSec && watchedPercent > 0 && durationSec > 0) {
+    watchedSec = Math.round((durationSec * watchedPercent) / 100);
+  }
+  if (!watchedPercent && watchedSec > 0 && durationSec > 0) {
+    watchedPercent = Math.min(100, Math.max(1, Math.round((watchedSec / durationSec) * 100)));
+  }
 
   return {
     type: "video",
@@ -485,6 +686,7 @@ function mapLockupVideo(originBase, vm, fallbackCh = null) {
     thumbnail: `${originBase}/api/thumb/${vid}`,
     views,
     uploadedText,
+    ...(watchedPercent > 0 ? { watchedPercent, watchedSec } : {}),
   };
 }
 
@@ -530,27 +732,67 @@ function mapShortItem(originBase, nodeType, d, fallbackChannel = "", fallbackCid
   return null;
 }
 
-// Extract pagination continuation token across ALL 2026 & legacy InnerTube browse/search/comments responses
-function extractContinuationToken(root) {
-  const nodes = collectRenderers(root, ["continuationItemRenderer", "nextContinuationData"]);
-  for (const n of nodes) {
-    if (n.type === "nextContinuationData" && typeof n.data?.continuation === "string" && n.data.continuation.length > 12) {
-      return n.data.continuation;
+function tokenFromContinuationNode(d) {
+  if (!d || typeof d !== "object") return "";
+  if (typeof d.continuation === "string" && d.continuation.length > 12) return d.continuation;
+  const ep = d.continuationEndpoint || {};
+  let tok =
+    ep?.continuationCommand?.token ||
+    d?.button?.buttonRenderer?.command?.continuationCommand?.token ||
+    d?.button?.buttonViewModel?.onTap?.innertubeCommand?.continuationCommand?.token ||
+    "";
+  if (!tok && Array.isArray(ep?.commandExecutorCommand?.commands)) {
+    for (const cmd of ep.commandExecutorCommand.commands) {
+      if (cmd?.continuationCommand?.token) {
+        tok = cmd.continuationCommand.token;
+        break;
+      }
     }
-    const ep = n.data?.continuationEndpoint || {};
-    let tok =
-      ep?.continuationCommand?.token ||
-      n.data?.button?.buttonRenderer?.command?.continuationCommand?.token ||
-      "";
-    if (!tok && Array.isArray(ep?.commandExecutorCommand?.commands)) {
-      for (const cmd of ep.commandExecutorCommand.commands) {
-        if (cmd?.continuationCommand?.token) {
-          tok = cmd.continuationCommand.token;
-          break;
+  }
+  return tok && typeof tok === "string" && tok.length > 12 ? tok : "";
+}
+
+// Tail-first pagination continuation extractor — finds grid/list continuation in <0.1ms!
+function extractContinuationToken(root) {
+  if (!root || typeof root !== "object") return "";
+
+  // 1. Direct check on continuation response actions (page 2, 3, 4...)
+  const actions = root.onResponseReceivedActions || root.onResponseReceivedEndpoints || root.onResponseReceivedCommands || [];
+  if (Array.isArray(actions)) {
+    for (const act of actions) {
+      const items =
+        act?.appendContinuationItemsAction?.continuationItems ||
+        act?.reloadContinuationItemsCommand?.continuationItems ||
+        [];
+      for (let i = items.length - 1; i >= 0; i--) {
+        const cir = items[i]?.continuationItemRenderer;
+        if (cir) {
+          const tok = tokenFromContinuationNode(cir);
+          if (tok) return tok;
         }
       }
     }
-    if (tok && typeof tok === "string" && tok.length > 12) return tok;
+  }
+
+  // 2. Direct check on active selected tab's richGridRenderer / sectionListRenderer tail
+  const tabs = root?.contents?.twoColumnBrowseResultsRenderer?.tabs;
+  if (Array.isArray(tabs)) {
+    const activeTab = tabs.find((t) => t?.tabRenderer?.selected) || tabs[0];
+    const gridItems = activeTab?.tabRenderer?.content?.richGridRenderer?.contents || [];
+    for (let i = gridItems.length - 1; i >= Math.max(0, gridItems.length - 5); i--) {
+      const cir = gridItems[i]?.continuationItemRenderer;
+      if (cir) {
+        const tok = tokenFromContinuationNode(cir);
+        if (tok) return tok;
+      }
+    }
+  }
+
+  // 3. Full fallback scan across entire tree (with bloat keys skipped & 250k budget)
+  const nodes = collectRenderers(root, ["continuationItemRenderer", "nextContinuationData"]);
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const tok = tokenFromContinuationNode(nodes[i].data);
+    if (tok) return tok;
   }
   return "";
 }
@@ -1328,8 +1570,14 @@ async function resolveBestStream(vid, originBase, env) {
 // =========================================================================
 // FAST WATCH METADATA + RELATED VIDEOS (~220ms via Direct InnerTube `next`)
 // =========================================================================
-async function fetchWatchMetadata(vid, originBase) {
-  const data = await ytInnerTube("next", { videoId: vid, context: WEB_CONTEXT }, {}, 4500, true);
+async function fetchWatchMetadata(vid, originBase, env = null, continuation = "") {
+  const body = continuation ? { continuation, context: WEB_CONTEXT } : { videoId: vid, context: WEB_CONTEXT };
+  const data = await ytInnerTubeSmart("next", body, env, 4500);
+  if (continuation) {
+    const related = extractVideosFromBrowse(data, originBase, null, 24);
+    const relatedContinuation = extractContinuationToken(data);
+    return { videoId: vid, related, relatedContinuation };
+  }
   const primary = collectRenderers(data, ["videoPrimaryInfoRenderer"])[0]?.data || {};
   const secondary = collectRenderers(data, ["videoSecondaryInfoRenderer"])[0]?.data || {};
   const owner = secondary.owner?.videoOwnerRenderer || {};
@@ -1384,6 +1632,9 @@ async function fetchWatchMetadata(vid, originBase) {
     if (related.length >= 20) break;
   }
 
+  const secPanel = collectRenderers(data, ["watchNextSecondaryResultsRenderer"])[0]?.data;
+  const relatedContinuation = secPanel ? extractContinuationToken(secPanel) : "";
+
   return {
     videoId: vid,
     title,
@@ -1398,6 +1649,7 @@ async function fetchWatchMetadata(vid, originBase) {
     uploadDate,
     chapters: extractWatchChapters(data, description),
     related,
+    relatedContinuation,
   };
 }
 
@@ -1554,8 +1806,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "4.2",
-            engine: "youtube-pro-edge-turbo-v4.2",
+            version: "4.3",
+            engine: "youtube-pro-realtime-history-turbo-v4.3",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -1815,6 +2067,129 @@ export default {
         });
       }
 
+
+      // 0.9. REAL-TIME YOUTUBE ACCOUNT WATCH HISTORY SYNC (/api/yt-history)
+      // Fetches user's real YouTube Watch History (FEhistory, 2 pages = ~80-100 videos) with exact watched % & seconds!
+      if (path === "/api/yt-history" && request.method === "GET") {
+        if (!env?.YT_COOKIE) {
+          return jsonResponse({ ok: false, hasCookie: false, items: [], reason: "YT_COOKIE not set" }, request, 200, 0);
+        }
+        try {
+          const page1 = await ytInnerTubeSmart("browse", { browseId: "FEhistory", context: WEB_CONTEXT }, env, 5000);
+          let items = extractVideosFromBrowse(page1, originBase, null, 60);
+          const cont = extractContinuationToken(page1);
+          if (cont && items.length < 75) {
+            try {
+              const page2 = await ytInnerTubeSmart("browse", { continuation: cont, context: WEB_CONTEXT }, env, 4200);
+              const more = extractVideosFromBrowse(page2, originBase, null, 50);
+              const seen = new Set(items.map((x) => x.videoId));
+              for (const m of more) {
+                if (!seen.has(m.videoId)) {
+                  seen.add(m.videoId);
+                  items.push(m);
+                }
+              }
+            } catch {}
+          }
+          // Every video inside FEhistory WAS watched on YouTube (if percent wasn't on overlay, default to 100%)
+          items = items.map((it) => ({
+            ...it,
+            watchedPercent: it.watchedPercent && it.watchedPercent > 0 ? it.watchedPercent : 100,
+            watchedSec:
+              it.watchedSec && it.watchedSec > 0
+                ? it.watchedSec
+                : it.durationSec > 0
+                ? Math.round((it.durationSec * (it.watchedPercent || 100)) / 100)
+                : 0,
+          }));
+          return jsonResponse({ ok: true, hasCookie: true, count: items.length, items }, request, 200, 45);
+        } catch (err) {
+          return jsonResponse({ ok: false, hasCookie: true, items: [], error: String(err?.message || err) }, request, 200, 0);
+        }
+      }
+
+      // 0.95. REAL-TIME NON-BLOCKING WATCH PROGRESS PUSH TO YOUTUBE (/api/yt-report-progress)
+      if (path === "/api/yt-report-progress" && request.method === "POST") {
+        if (!env?.YT_COOKIE) {
+          return jsonResponse({ ok: false, reason: "no_cookie" }, request, 200, 0);
+        }
+        const body = await request.json().catch(() => ({}));
+        const vid = String(body.videoId || "").trim();
+        const curSec = Number(body.currentTime) || 0;
+        const durSec = Number(body.durationSec) || 0;
+        const st = String(body.state || "playing");
+        if (!/^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+          return jsonResponse({ ok: false, reason: "invalid_vid" }, request, 400, 0);
+        }
+        const job = reportWatchProgressToYouTube(vid, curSec, durSec, st, env).catch(() => {});
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(job);
+        else await job;
+        return jsonResponse({ ok: true, queued: true }, request, 200, 0);
+      }
+
+      // 0.98. SINGLE-REQUEST ULTRA-FAST TURBO HOME FEED (/api/home-feed?subs=UC1,UC2&queries=q1|q2&region=US)
+      if (path === "/api/home-feed" && request.method === "GET") {
+        const subsParam = (url.searchParams.get("subs") || "").trim();
+        const queriesParam = (url.searchParams.get("queries") || "").trim();
+        const region = (url.searchParams.get("region") || "US").toUpperCase().slice(0, 2);
+
+        return cachedGet(request, ctx, 120, async () => {
+          const subIds = subsParam
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(s))
+            .slice(0, 4);
+          const queryList = queriesParam
+            .split("|")
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 3);
+
+          const PARAMS_VIDEOS = "EgZ2aWRlb3PyBgQKAjoA";
+          const tasks = [
+            ...subIds.map(async (cid) => {
+              const d = await ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_VIDEOS, context: WEB_CONTEXT }, env, 3200);
+              const chInfo = extractChannelHeaderInfo(d, cid, originBase);
+              return extractVideosFromBrowse(d, originBase, chInfo, 8);
+            }),
+            ...queryList.map(async (q) => {
+              const d = await ytInnerTubeSmart("search", { query: q, params: "EgIQAQ==", context: WEB_CONTEXT }, env, 3200);
+              return extractVideosFromBrowse(d, originBase, null, 12);
+            }),
+          ];
+
+          if (!tasks.length) {
+            const clientCtx = { client: { ...WEB_CONTEXT.client, gl: region } };
+            tasks.push(
+              ytInnerTubeSmart("browse", { browseId: "FEtrending", context: clientCtx }, env, 3200)
+                .then((d) => extractVideosFromBrowse(d, originBase, null, 32))
+            );
+          }
+
+          const settled = await Promise.allSettled(tasks);
+          const buckets = settled
+            .filter((r) => r.status === "fulfilled" && Array.isArray(r.value) && r.value.length > 0)
+            .map((r) => r.value);
+
+          const items = [];
+          const seen = new Set();
+          const maxLen = Math.max(0, ...buckets.map((b) => b.length));
+          for (let i = 0; i < maxLen; i++) {
+            for (const b of buckets) {
+              const v = b[i];
+              if (v && v.videoId && !seen.has(v.videoId)) {
+                seen.add(v.videoId);
+                items.push(v);
+                if (items.length >= 36) break;
+              }
+            }
+            if (items.length >= 36) break;
+          }
+
+          return jsonResponse({ items, source: "turbo-home" }, request, 200, 120);
+        });
+      }
+
       // 1. Edge-Cached 16:9 Thumbnail (/api/thumb/:videoId)
       const thumbMatch = path.match(/^\/api\/thumb\/([a-zA-Z0-9_-]{11})$/);
       if (thumbMatch) {
@@ -1922,7 +2297,7 @@ export default {
             if (sp) body.params = sp;
           }
 
-          const data = await ytInnerTube("search", body, {}, 4800, true);
+          const data = await ytInnerTubeSmart("search", body, env, 4800);
           const nodes = collectRenderers(data, ["videoRenderer", "channelRenderer", "playlistRenderer", "lockupViewModel"]);
           const seenVid = new Set();
           const seenCh = new Set();
@@ -1968,13 +2343,14 @@ export default {
         });
       }
 
-      // 6. FAST Watch Metadata + Chapters + Related Videos (/api/watch/:videoId)
+      // 6. FAST Watch Metadata + Chapters + Related Videos + Continuation (/api/watch/:videoId)
       const watchMatch = path.match(/^\/api\/watch\/([a-zA-Z0-9_-]{11})$/);
       if (watchMatch) {
         const vid = watchMatch[1];
-        return cachedGet(request, ctx, 240, async () => {
-          const meta = await fetchWatchMetadata(vid, originBase);
-          return jsonResponse(meta, request, 200, 240);
+        const cont = (url.searchParams.get("continuation") || "").trim();
+        return cachedGet(request, ctx, 180, async () => {
+          const meta = await fetchWatchMetadata(vid, originBase, env, cont);
+          return jsonResponse(meta, request, 200, 180);
         });
       }
 
@@ -2117,7 +2493,7 @@ export default {
 
           // Continuation pagination for any tab (Load More!)
           if (continuation) {
-            const data = await ytInnerTube("browse", { continuation, context: WEB_CONTEXT }, {}, 4800, true);
+            const data = await ytInnerTubeSmart("browse", { continuation, context: WEB_CONTEXT }, env, 4800);
             const nextCont = extractContinuationToken(data);
             if (tab === "playlists") {
               return jsonResponse({ playlists: extractPlaylistsFromBrowse(data, originBase, null, 48), continuation: nextCont }, request, 200, 240);
@@ -2189,7 +2565,7 @@ export default {
 
           // Default `all` or `videos`: Fetch Videos + Playlists + Shorts IN PARALLEL!
           const [vidData, plData, shData] = await Promise.all([
-            ytInnerTube("browse", { browseId: cid, params: PARAMS_VIDEOS, context: WEB_CONTEXT }, {}, 5000, true),
+            ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_VIDEOS, context: WEB_CONTEXT }, env, 4800),
             tab === "all"
               ? ytInnerTube("browse", { browseId: cid, params: PARAMS_PLAYLISTS, context: WEB_CONTEXT }, {}, 5000, true).catch(() => null)
               : Promise.resolve(null),
@@ -2205,7 +2581,7 @@ export default {
             const sortTok = findSortContinuationToken(vidData, sort);
             if (sortTok) {
               try {
-                finalVidData = await ytInnerTube("browse", { continuation: sortTok, context: WEB_CONTEXT }, {}, 4800, true);
+                finalVidData = await ytInnerTubeSmart("browse", { continuation: sortTok, context: WEB_CONTEXT }, env, 4800);
               } catch {}
             }
           }

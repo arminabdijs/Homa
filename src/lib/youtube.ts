@@ -99,6 +99,7 @@ export interface YouTubeWatchMetadata {
   uploadDate?: string;
   chapters?: YouTubeChapter[];
   related: YouTubeVideoCard[];
+  relatedContinuation?: string;
 }
 
 export interface ResolvedYouTubeStream {
@@ -719,17 +720,20 @@ export async function searchYouTube(query: string, userProxyUrl?: string) {
    ========================================================================= */
 export async function fetchWatchDetails(
   videoId: string,
-  userProxyUrl?: string
+  userProxyUrl?: string,
+  continuation?: string
 ): Promise<YouTubeWatchMetadata | null> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const ck = `watch:${videoId}:${proxy}`;
+  const cont = (continuation || "").trim();
+  const ck = `watch:${videoId}:${cont.slice(-16)}:${proxy}`;
   const cached = cacheGet<YouTubeWatchMetadata>(ck);
   if (cached) return cached;
 
   if (proxy) {
     try {
+      const qs = cont ? `?continuation=${encodeURIComponent(cont)}` : "";
       const d = await fetchJsonTimeout<YouTubeWatchMetadata>(
-        `${proxy}/api/watch/${encodeURIComponent(videoId)}`,
+        `${proxy}/api/watch/${encodeURIComponent(videoId)}${qs}`,
         5500
       );
       if (d && (d.title || (Array.isArray(d.related) && d.related.length > 0))) {
@@ -737,6 +741,7 @@ export async function fetchWatchDetails(
           ...d,
           videoId,
           related: Array.isArray(d.related) ? d.related : [],
+          relatedContinuation: d.relatedContinuation || "",
         };
         cacheSet(ck, normalized, 5 * 60 * 1000);
         return normalized;
@@ -745,6 +750,96 @@ export async function fetchWatchDetails(
   }
 
   return null;
+}
+
+/**
+ * Fetches user's REAL YouTube Watch History (FEhistory) with exact watched percentages & timestamps!
+ */
+export async function fetchRealYouTubeHistory(
+  userProxyUrl?: string
+): Promise<{ ok: boolean; hasCookie: boolean; items: YouTubeVideoCard[] }> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  if (!proxy) return { ok: false, hasCookie: false, items: [] };
+  try {
+    const d = await fetchJsonTimeout<{ ok?: boolean; hasCookie?: boolean; items?: YouTubeVideoCard[] }>(
+      `${proxy}/api/yt-history`,
+      7500
+    );
+    return {
+      ok: Boolean(d?.ok),
+      hasCookie: Boolean(d?.hasCookie),
+      items: Array.isArray(d?.items) ? d.items : [],
+    };
+  } catch {
+    return { ok: false, hasCookie: false, items: [] };
+  }
+}
+
+/**
+ * Non-blocking real-time watch progress reporter back to YouTube account (works even if 3rd-party cookies are blocked or in Relay mode).
+ */
+const lastReportedMap = new Map<string, { sec: number; ts: number }>();
+export function reportYouTubeWatchProgress(
+  videoId: string,
+  currentTime: number,
+  durationSec: number,
+  state: "playing" | "paused" | "ended",
+  userProxyUrl?: string
+): void {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  if (!proxy || !videoId) return;
+  const now = Date.now();
+  const prev = lastReportedMap.get(videoId);
+  if (state === "playing" && prev && now - prev.ts < 11000 && Math.abs(prev.sec - currentTime) < 8) {
+    return;
+  }
+  lastReportedMap.set(videoId, { sec: currentTime, ts: now });
+  if (lastReportedMap.size > 100) lastReportedMap.clear();
+
+  fetch(`${proxy}/api/yt-report-progress`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      videoId,
+      currentTime: Math.max(0, Math.floor(currentTime)),
+      durationSec: Math.max(0, Math.floor(durationSec)),
+      state,
+    }),
+    keepalive: true,
+  }).catch(() => {});
+}
+
+/**
+ * Single-request Turbo Home Feed via Cloudflare Worker (/api/home-feed).
+ */
+export async function fetchTurboHomeFeed(
+  subChannelIds: string[],
+  queries: string[],
+  region: string,
+  userProxyUrl?: string
+): Promise<YouTubeVideoCard[]> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  if (!proxy) return [];
+  const subs = subChannelIds.slice(0, 4).join(",");
+  const qsStr = queries.slice(0, 3).join("|");
+  const ck = `turbohome:${region}:${subs}:${qsStr.toLowerCase()}:${proxy}`;
+  const cached = cacheGet<YouTubeVideoCard[]>(ck);
+  if (cached && cached.length > 0) return cached;
+
+  try {
+    const params = new URLSearchParams({ region });
+    if (subs) params.set("subs", subs);
+    if (qsStr) params.set("queries", qsStr);
+    const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[] }>(
+      `${proxy}/api/home-feed?${params.toString()}`,
+      5500
+    );
+    if (Array.isArray(d?.items) && d.items.length > 0) {
+      cacheSet(ck, d.items, 3 * 60 * 1000);
+      return d.items;
+    }
+  } catch {}
+  return [];
 }
 
 

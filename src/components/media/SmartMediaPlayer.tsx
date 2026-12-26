@@ -37,6 +37,7 @@ import {
   formatDuration,
   getEffectiveProxyUrl,
   getFastThumbnailUrl,
+  reportYouTubeWatchProgress,
   resolveYouTubePlayable,
   type ResolvedYouTubeStream,
 } from "../../lib/youtube";
@@ -60,6 +61,15 @@ export function preloadYouTubeIframeApi(): Promise<boolean> {
   // Kept exported for compatibility; v25 uses a zero-latency native postMessage bridge directly with the embed iframe!
   return Promise.resolve(true);
 }
+
+function buildSameOriginPipUrl(videoId: string, playlistId?: string, startSec = 0): string {
+  const base = new URL("pip-player.html", window.location.href);
+  base.searchParams.set("v", videoId);
+  if (playlistId) base.searchParams.set("list", playlistId);
+  if (startSec > 1) base.searchParams.set("start", String(Math.floor(startSec)));
+  return base.toString();
+}
+
 
 interface Props {
   item: MediaItem;
@@ -450,7 +460,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         } else if (st === 2) {
           setMediaPlaying(false);
           if (item.videoId && curTimeRef.current > 1) {
-            recordVideoWatchProgress(item.videoId, curTimeRef.current, durRef.current || item.durationSec || 0);
+            const d = durRef.current || item.durationSec || 0;
+            recordVideoWatchProgress(item.videoId, curTimeRef.current, d);
+            reportYouTubeWatchProgress(item.videoId, curTimeRef.current, d, "paused", settings.ytProxyUrl);
           }
         } else if (st === 0 && !endedFiredRef.current) {
           endedFiredRef.current = true;
@@ -458,6 +470,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (item.videoId) {
             const d = durRef.current || item.durationSec || curTimeRef.current || 60;
             recordVideoWatchProgress(item.videoId, d, d);
+            reportYouTubeWatchProgress(item.videoId, d, d, "ended", settings.ytProxyUrl);
           }
           triggerNextOrEnd();
         }
@@ -490,9 +503,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
           // Real-time progress persistence every 3.5 seconds
           const now = Date.now();
-          if (item.videoId && info.currentTime > 1.5 && now - lastSaveTs > 3500) {
+          if (item.videoId && info.currentTime > 1.5 && now - lastSaveTs > 3000) {
             lastSaveTs = now;
-            recordVideoWatchProgress(item.videoId, info.currentTime, durRef.current || item.durationSec || 0);
+            const d = durRef.current || item.durationSec || 0;
+            recordVideoWatchProgress(item.videoId, info.currentTime, d);
+            reportYouTubeWatchProgress(item.videoId, info.currentTime, d, "playing", settings.ytProxyUrl);
           }
         }
         if (typeof info.playerState === "number") {
@@ -654,9 +669,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const pipTitle = pipWin.document.getElementById("sb-pip-title");
     if (pipTitle) pipTitle.textContent = item.title || "YouTube Pro";
     if (pipIframe && useOfficialYtPlayer) {
-      pipIframe.src = buildDirectEmbedUrl(item.videoId, item.playlistId, true, 0);
+      pipIframe.src = buildSameOriginPipUrl(item.videoId, item.playlistId, 0);
       // Pause main tab iframe so audio never doubles
-      window.setTimeout(() => sendYtCommand("pauseVideo"), 800);
+      window.setTimeout(() => sendYtCommand("pauseVideo"), 600);
     }
   }, [item.videoId, item.title, useOfficialYtPlayer]);
 
@@ -859,14 +874,45 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         const startSec = Math.floor(getCurrentSec());
 
+        let lastPipSec = startSec;
+        let lastPipDur = getDurationSec();
+
+        const onPipMsg = (ev: MessageEvent) => {
+          const d = ev.data as { type?: string; videoId?: string; currentTime?: number; duration?: number } | null;
+          if (!d || typeof d !== "object") return;
+          if (d.type === "sb-pip-progress" && d.videoId) {
+            if (typeof d.duration === "number" && d.duration > 0) {
+              lastPipDur = d.duration;
+              durRef.current = d.duration;
+            }
+            if (typeof d.currentTime === "number" && Number.isFinite(d.currentTime)) {
+              lastPipSec = d.currentTime;
+              curTimeRef.current = d.currentTime;
+              setMediaProgress(d.currentTime, lastPipDur || item.durationSec || 0);
+              if (d.currentTime > 1.5 && Math.floor(d.currentTime) % 3 === 0) {
+                recordVideoWatchProgress(d.videoId, d.currentTime, lastPipDur || item.durationSec || 0);
+                reportYouTubeWatchProgress(d.videoId, d.currentTime, lastPipDur || item.durationSec || 0, "playing", settings.ytProxyUrl);
+              }
+            }
+          } else if (d.type === "sb-pip-ended" && d.videoId) {
+            const finalD = lastPipDur || item.durationSec || lastPipSec || 60;
+            recordVideoWatchProgress(d.videoId, finalD, finalD);
+            reportYouTubeWatchProgress(d.videoId, finalD, finalD, "ended", settings.ytProxyUrl);
+            if (onNextRef.current) onNextRef.current();
+            else if (onEndedRef.current) onEndedRef.current();
+          }
+        };
+        pipWin.addEventListener("message", onPipMsg);
+
         if (useOfficialYtPlayer && item.videoId) {
           // Pause main tab so audio never doubles!
           sendYtCommand("pauseVideo");
           setMediaPlaying(false);
 
+          // Route through same-origin pip-player.html so browser sends REAL HTTPS Referer (ZERO Error 153!)
           const iframe = doc.createElement("iframe");
           iframe.id = "sb-pip-iframe";
-          iframe.src = buildDirectEmbedUrl(item.videoId, item.playlistId, true, startSec);
+          iframe.src = buildSameOriginPipUrl(item.videoId, item.playlistId, startSec);
           iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
           iframe.allowFullscreen = true;
           iframe.referrerPolicy = "strict-origin-when-cross-origin";
@@ -886,8 +932,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
 
         pipWin.addEventListener("pagehide", () => {
+          pipWin.removeEventListener("message", onPipMsg);
           pipWindowRef.current = null;
           setPipActive(false);
+          if (useOfficialYtPlayer && lastPipSec > 1) {
+            sendYtCommand("seekTo", [Math.floor(lastPipSec), true]);
+          }
         });
         return;
       } catch {
@@ -898,7 +948,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     // 3. Universal Fallback: compact popup window for browsers without Document PiP
     if (item.videoId) {
       sendYtCommand("pauseVideo");
-      const url = buildDirectEmbedUrl(item.videoId, item.playlistId, true, Math.floor(getCurrentSec()));
+      const url = buildSameOriginPipUrl(item.videoId, item.playlistId, Math.floor(getCurrentSec()));
       window.open(url, "sb_yt_floating_pip", "popup=yes,width=480,height=300,resizable=yes");
       addToast("پنجره شناور پخش باز شد (در کروم/بریو حالت Always-On-Top مستقیم فعال است).");
     }
@@ -963,6 +1013,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
     if (item.videoId && cur > 2 && Math.floor(cur) % 4 === 0) {
       recordVideoWatchProgress(item.videoId, cur, dur);
+      reportYouTubeWatchProgress(item.videoId, cur, dur, "playing", settings.ytProxyUrl);
     }
   };
 
@@ -1078,9 +1129,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             : "aspect-video"
         )}
       >
-        {(loading || (useOfficialYtPlayer && !ytIframeLoaded && !embedErrorCode)) && (
+        {/* Crisp instant poster behind iframe so first-frame paints with ZERO artificial spinner delay */}
+        {useOfficialYtPlayer && !ytIframeLoaded && posterThumb && (
+          <img
+            src={posterThumb}
+            alt=""
+            className="pointer-events-none absolute inset-0 z-0 w-full h-full object-cover opacity-50"
+          />
+        )}
+
+        {(loading || (useOfficialYtPlayer && stallWarning && !embedErrorCode)) && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center pointer-events-none">
-            {posterThumb && (
+            {loading && posterThumb && (
               <img
                 src={posterThumb}
                 alt=""
@@ -1090,7 +1150,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             <div className="relative z-10 flex flex-col items-center gap-2.5 pointer-events-auto">
               <div className="px-4 py-2.5 rounded-full bg-black/75 backdrop-blur-md border border-white/10 flex items-center gap-2.5 text-xs text-white font-bold shadow-xl">
                 <Loader2 className="w-4 h-4 animate-spin text-accent" />
-                <span>{stallWarning ? "پاسخ پلیر یوتیوب طولانی شد..." : "در حال آماده‌سازی سریع پخش..."}</span>
+                <span>{stallWarning ? "پاسخ پلیر یوتیوب طولانی شد..." : "در حال اتصال سریع به ریلی..."}</span>
               </div>
               {stallWarning && (
                 <div className="flex items-center gap-2 flex-wrap justify-center">
@@ -1365,7 +1425,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             />
           </div>
         ) : useOfficialYtPlayer && officialEmbedSrc ? (
-          <div className="relative w-full h-full">
+          <div className="relative z-10 w-full h-full">
             <iframe
               ref={ytIframeRef}
               key={`${item.videoId}-${reloadTick}`}
