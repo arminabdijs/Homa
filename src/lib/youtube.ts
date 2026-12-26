@@ -2,6 +2,7 @@ import type { MediaItem, YouTubeEngineMode } from "../types/planner";
 import { PUBLIC_INVIDIOUS_INSTANCES, PUBLIC_PIPED_INSTANCES, SITE_YT_PROXY_URL } from "./ytConfig";
 import { sanitizeUrl } from "./security";
 import { uid } from "./storage";
+import { toFaDigits } from "./jalali";
 
 export interface ParsedYouTubeInput {
   videoId?: string;
@@ -9,25 +10,86 @@ export interface ParsedYouTubeInput {
   canonicalUrl: string;
 }
 
-export interface YouTubeSearchResult {
+export interface YouTubeVideoCard {
   videoId: string;
   title: string;
   channel: string;
+  channelId?: string;
+  channelAvatar?: string;
+  channelVerified?: boolean;
   durationSec: number;
+  isLive?: boolean;
   thumbnail: string;
   views?: number;
   uploadedText?: string;
+  shortDescription?: string;
+}
+
+export type YouTubeSearchResult = YouTubeVideoCard;
+
+export interface YouTubeChannelCard {
+  channelId: string;
+  name: string;
+  avatar?: string;
+  subscribers?: number;
+  videosCount?: number;
+  description?: string;
+  verified?: boolean;
+}
+
+export interface YouTubePlaylistCard {
+  playlistId: string;
+  title: string;
+  channel?: string;
+  videosCount?: number;
+  thumbnail?: string;
+}
+
+export interface YouTubeComment {
+  id: string;
+  author: string;
+  avatar?: string;
+  text: string;
+  likes: number;
+  time: string;
+  hearted?: boolean;
+  pinned?: boolean;
+  verified?: boolean;
+  replyCount?: number;
+}
+
+export interface YouTubeChannelPage {
+  channelId: string;
+  name: string;
+  avatar?: string;
+  banner?: string;
+  description?: string;
+  subscriberCount: number;
+  verified?: boolean;
+  videos: YouTubeVideoCard[];
 }
 
 export interface ResolvedYouTubeStream {
   source: "worker" | "piped" | "invidious" | "direct-embed";
+  videoId?: string;
   title: string;
+  description?: string;
   channel: string;
+  channelId?: string;
+  channelAvatar?: string;
+  channelVerified?: boolean;
+  subscriberCount?: number;
+  views?: number;
+  likes?: number;
+  uploadDate?: string;
   durationSec: number;
+  isLive?: boolean;
   thumbnail: string;
   videoUrl?: string;
   audioUrl?: string;
   qualities: Array<{ label: string; url: string; hasAudio: boolean }>;
+  subtitles?: Array<{ label: string; code: string; url: string }>;
+  related?: YouTubeVideoCard[];
   embedUrl: string;
 }
 
@@ -42,19 +104,14 @@ export function getEffectiveProxyUrl(userSettingUrl?: string): string {
   return normalizeBaseUrl(userSettingUrl) || normalizeBaseUrl(SITE_YT_PROXY_URL);
 }
 
-/**
- * Extracts YouTube videoId & playlistId from any YouTube URL, short link, embed, Shorts, or bare ID
- */
 export function parseYouTubeInput(raw: string): ParsedYouTubeInput | null {
   const input = String(raw || "").trim();
   if (!input) return null;
 
-  // Bare 11-char video ID
   if (/^[a-zA-Z0-9_-]{11}$/.test(input)) {
     return { videoId: input, canonicalUrl: `https://www.youtube.com/watch?v=${input}` };
   }
 
-  // Bare playlist ID (PL..., OLAK..., RD..., UU...)
   if (/^(PL|OLAK5uy_|UU|LL|FL|RD)[a-zA-Z0-9_-]{10,}$/.test(input)) {
     return { playlistId: input, canonicalUrl: `https://www.youtube.com/playlist?list=${input}` };
   }
@@ -70,13 +127,23 @@ export function parseYouTubeInput(raw: string): ParsedYouTubeInput | null {
     if (host === "youtu.be") {
       const seg = u.pathname.split("/").filter(Boolean)[0];
       if (seg && /^[a-zA-Z0-9_-]{11}$/.test(seg)) videoId = seg;
-    } else if (host === "youtube.com" || host === "youtube-nocookie.com" || host.includes("piped") || host.includes("invidious") || host === "yewtu.be") {
+    } else if (
+      host === "youtube.com" ||
+      host === "youtube-nocookie.com" ||
+      host.includes("piped") ||
+      host.includes("invidious") ||
+      host === "yewtu.be"
+    ) {
       const vParam = u.searchParams.get("v");
       if (vParam && /^[a-zA-Z0-9_-]{11}$/.test(vParam)) {
         videoId = vParam;
       } else {
         const segs = u.pathname.split("/").filter(Boolean);
-        if ((segs[0] === "shorts" || segs[0] === "embed" || segs[0] === "live" || segs[0] === "v") && segs[1] && /^[a-zA-Z0-9_-]{11}$/.test(segs[1])) {
+        if (
+          (segs[0] === "shorts" || segs[0] === "embed" || segs[0] === "live" || segs[0] === "v") &&
+          segs[1] &&
+          /^[a-zA-Z0-9_-]{11}$/.test(segs[1])
+        ) {
           videoId = segs[1];
         }
       }
@@ -120,6 +187,7 @@ export function buildDirectEmbedUrl(videoId?: string, playlistId?: string, autop
 }
 
 export function formatDuration(sec?: number): string {
+  if (sec === -1) return "زنده";
   if (!sec || !Number.isFinite(sec) || sec <= 0) return "";
   const s = Math.floor(sec);
   const h = Math.floor(s / 3600);
@@ -129,7 +197,15 @@ export function formatDuration(sec?: number): string {
   return h > 0 ? `${h}:${p(m)}:${p(r)}` : `${m}:${p(r)}`;
 }
 
-async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T> {
+export function formatCompactCount(num?: number): string {
+  if (!num || !Number.isFinite(num) || num <= 0) return "";
+  if (num >= 1_000_000_000) return `${toFaDigits((num / 1_000_000_000).toFixed(1).replace(/\.0$/, ""))} میلیارد`;
+  if (num >= 1_000_000) return `${toFaDigits((num / 1_000_000).toFixed(1).replace(/\.0$/, ""))} میلیون`;
+  if (num >= 1_000) return `${toFaDigits((num / 1_000).toFixed(num >= 100_000 ? 0 : 1).replace(/\.0$/, ""))} هزار`;
+  return toFaDigits(num);
+}
+
+async function fetchJsonTimeout<T>(url: string, timeoutMs = 6000): Promise<T> {
   const ctrl = new AbortController();
   const id = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -147,111 +223,292 @@ function extractVideoIdFromPipedUrl(urlPath?: string): string {
   return m ? m[1] : "";
 }
 
-/**
- * Searches YouTube via:
- * 1. User/Site Cloudflare Worker Proxy (fast, zero-VPN, works in filtered regions!)
- * 2. Parallel race across Piped & Invidious public instances
- */
-export async function searchYouTube(
-  query: string,
+function extractChannelIdFromUrl(urlPath?: string): string {
+  if (!urlPath) return "";
+  const m = urlPath.match(/\/channel\/([a-zA-Z0-9_-]+)/);
+  return m ? m[1] : "";
+}
+
+export function videoCardToMediaItem(v: YouTubeVideoCard, proxyUrl?: string, playlistId?: string): MediaItem {
+  const now = Date.now();
+  return {
+    id: uid("mi"),
+    kind: "youtube",
+    title: v.title,
+    channel: v.channel,
+    durationSec: v.durationSec,
+    videoId: v.videoId,
+    playlistId,
+    url: `https://www.youtube.com/watch?v=${v.videoId}${playlistId ? `&list=${playlistId}` : ""}`,
+    thumbnail: v.thumbnail || getThumbnailUrl(v.videoId, proxyUrl),
+    addedAt: now,
+    updatedAt: now,
+  };
+}
+
+/* =========================================================================
+   1. HOME / TRENDING FEED
+   ========================================================================= */
+export async function fetchTrendingVideos(
+  region = "US",
   userProxyUrl?: string
-): Promise<{ items: YouTubeSearchResult[]; via: "worker" | "public" | "none" }> {
-  const q = query.trim();
-  if (!q) return { items: [], via: "none" };
+): Promise<{ items: YouTubeVideoCard[]; via: "worker" | "public" | "none" }> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
 
-  // 1. Dedicated Worker Proxy first
   if (proxy) {
     try {
-      const data = await fetchJsonTimeout<{ items?: YouTubeSearchResult[] }>(
-        `${proxy}/api/search?q=${encodeURIComponent(q)}`,
-        6500
+      const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[] }>(
+        `${proxy}/api/trending?region=${encodeURIComponent(region)}`,
+        7000
       );
-      if (Array.isArray(data?.items) && data.items.length > 0) {
+      if (Array.isArray(d?.items) && d.items.length > 0) {
+        return { items: d.items, via: "worker" };
+      }
+    } catch {}
+  }
+
+  const probes: Array<Promise<YouTubeVideoCard[]>> = [
+    ...PUBLIC_PIPED_INSTANCES.map(async (base) => {
+      const list = await fetchJsonTimeout<
+        Array<{
+          url?: string;
+          title?: string;
+          uploaderName?: string;
+          uploaderUrl?: string;
+          uploaderAvatar?: string;
+          uploaderVerified?: boolean;
+          duration?: number;
+          thumbnail?: string;
+          views?: number;
+          uploadedDate?: string;
+        }>
+      >(`${base}/trending?region=${encodeURIComponent(region)}`, 5500);
+      const mapped = (Array.isArray(list) ? list : [])
+        .map((x) => {
+          const vid = extractVideoIdFromPipedUrl(x.url);
+          if (!vid) return null;
+          return {
+            videoId: vid,
+            title: x.title || "",
+            channel: x.uploaderName || "",
+            channelId: extractChannelIdFromUrl(x.uploaderUrl),
+            channelAvatar: x.uploaderAvatar || "",
+            channelVerified: Boolean(x.uploaderVerified),
+            durationSec: Number(x.duration) || 0,
+            isLive: x.duration === -1,
+            thumbnail: x.thumbnail || getThumbnailUrl(vid, proxy),
+            views: Number(x.views) || 0,
+            uploadedText: x.uploadedDate || "",
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+      if (!mapped.length) throw new Error("empty");
+      return mapped;
+    }),
+    ...PUBLIC_INVIDIOUS_INSTANCES.map(async (base) => {
+      const list = await fetchJsonTimeout<
+        Array<{
+          videoId?: string;
+          title?: string;
+          author?: string;
+          authorId?: string;
+          lengthSeconds?: number;
+          viewCount?: number;
+          publishedText?: string;
+          liveNow?: boolean;
+        }>
+      >(`${base}/api/v1/trending?region=${encodeURIComponent(region)}`, 5500);
+      const mapped = (Array.isArray(list) ? list : [])
+        .filter((x) => x.videoId)
+        .map((x) => ({
+          videoId: x.videoId!,
+          title: x.title || "",
+          channel: x.author || "",
+          channelId: x.authorId || "",
+          durationSec: x.liveNow ? -1 : Number(x.lengthSeconds) || 0,
+          isLive: Boolean(x.liveNow),
+          thumbnail: getThumbnailUrl(x.videoId!, proxy),
+          views: Number(x.viewCount) || 0,
+          uploadedText: x.publishedText || "",
+        }));
+      if (!mapped.length) throw new Error("empty");
+      return mapped;
+    }),
+  ];
+
+  try {
+    const items = await Promise.any(probes);
+    return { items: items.slice(0, 32), via: "public" };
+  } catch {
+    return { items: [], via: "none" };
+  }
+}
+
+/* =========================================================================
+   2. LIVE AUTOCOMPLETE SUGGESTIONS
+   ========================================================================= */
+export async function fetchSearchSuggestions(query: string, userProxyUrl?: string): Promise<string[]> {
+  const q = query.trim();
+  if (q.length < 2) return [];
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+
+  if (proxy) {
+    try {
+      const d = await fetchJsonTimeout<{ suggestions?: string[] }>(
+        `${proxy}/api/suggestions?q=${encodeURIComponent(q)}`,
+        3000
+      );
+      if (Array.isArray(d?.suggestions)) return d.suggestions.slice(0, 8);
+    } catch {}
+  }
+
+  try {
+    const probes = PUBLIC_PIPED_INSTANCES.slice(0, 2).map((b) =>
+      fetchJsonTimeout<string[]>(`${b}/suggestions?query=${encodeURIComponent(q)}`, 3000)
+    );
+    const list = await Promise.any(probes);
+    return Array.isArray(list) ? list.filter((x) => typeof x === "string").slice(0, 8) : [];
+  } catch {
+    return [];
+  }
+}
+
+/* =========================================================================
+   3. FULL YOUTUBE SEARCH (VIDEOS + CHANNELS + PLAYLISTS)
+   ========================================================================= */
+export type YouTubeSearchFilter = "all" | "videos" | "channels" | "playlists";
+
+export async function searchYouTubeFull(
+  query: string,
+  filter: YouTubeSearchFilter = "all",
+  userProxyUrl?: string
+): Promise<{
+  items: YouTubeVideoCard[];
+  channels: YouTubeChannelCard[];
+  playlists: YouTubePlaylistCard[];
+  via: "worker" | "public" | "none";
+}> {
+  const q = query.trim();
+  if (!q) return { items: [], channels: [], playlists: [], via: "none" };
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+
+  if (proxy) {
+    try {
+      const d = await fetchJsonTimeout<{
+        items?: YouTubeVideoCard[];
+        channels?: YouTubeChannelCard[];
+        playlists?: YouTubePlaylistCard[];
+      }>(`${proxy}/api/search?q=${encodeURIComponent(q)}&filter=${encodeURIComponent(filter)}`, 7000);
+      if (
+        (Array.isArray(d?.items) && d.items.length > 0) ||
+        (Array.isArray(d?.channels) && d.channels.length > 0) ||
+        (Array.isArray(d?.playlists) && d.playlists.length > 0)
+      ) {
         return {
-          items: data.items.map((it) => ({
+          items: (d.items || []).map((it) => ({
             ...it,
             thumbnail: it.thumbnail || getThumbnailUrl(it.videoId, proxy),
           })),
+          channels: d.channels || [],
+          playlists: d.playlists || [],
           via: "worker",
         };
       }
     } catch {}
   }
 
-  // 2. Race public Piped & Invidious APIs in parallel
-  const probes: Array<Promise<YouTubeSearchResult[]>> = [
-    ...PUBLIC_PIPED_INSTANCES.map(async (base) => {
-      const data = await fetchJsonTimeout<{
-        items?: Array<{
-          type?: string;
-          url?: string;
-          title?: string;
-          uploaderName?: string;
-          duration?: number;
-          thumbnail?: string;
-          views?: number;
-          uploadedDate?: string;
-        }>;
-      }>(`${base}/search?q=${encodeURIComponent(q)}&filter=videos`, 5500);
-      const list = (data.items || [])
-        .filter((x) => !x.type || x.type === "stream")
-        .map((x) => {
-          const vid = extractVideoIdFromPipedUrl(x.url);
-          return {
-            videoId: vid,
-            title: x.title || "ویدیو بدون عنوان",
+  // Fallback to public Piped / Invidious
+  const probes = PUBLIC_PIPED_INSTANCES.map(async (base) => {
+    const d = await fetchJsonTimeout<{
+      items?: Array<{
+        type?: string;
+        url?: string;
+        name?: string;
+        title?: string;
+        uploaderName?: string;
+        uploaderUrl?: string;
+        uploaderAvatar?: string;
+        uploaderVerified?: boolean;
+        duration?: number;
+        thumbnail?: string;
+        views?: number;
+        subscribers?: number;
+        videos?: number;
+        uploadedDate?: string;
+        description?: string;
+        verified?: boolean;
+      }>;
+    }>(`${base}/search?q=${encodeURIComponent(q)}&filter=${filter}`, 5500);
+
+    const items: YouTubeVideoCard[] = [];
+    const channels: YouTubeChannelCard[] = [];
+    const playlists: YouTubePlaylistCard[] = [];
+
+    for (const x of d.items || []) {
+      if (x.type === "channel") {
+        const cid = extractChannelIdFromUrl(x.url);
+        if (cid) {
+          channels.push({
+            channelId: cid,
+            name: x.name || "",
+            avatar: x.thumbnail || "",
+            subscribers: Number(x.subscribers) || 0,
+            videosCount: Number(x.videos) || 0,
+            description: x.description || "",
+            verified: Boolean(x.verified),
+          });
+        }
+      } else if (x.type === "playlist") {
+        const pid = (x.url || "").match(/[?&]list=([a-zA-Z0-9_-]+)/)?.[1];
+        if (pid) {
+          playlists.push({
+            playlistId: pid,
+            title: x.name || x.title || "پلی‌لیست یوتیوب",
             channel: x.uploaderName || "",
+            videosCount: Number(x.videos) || 0,
+            thumbnail: x.thumbnail || "",
+          });
+        }
+      } else {
+        const vid = extractVideoIdFromPipedUrl(x.url);
+        if (vid) {
+          items.push({
+            videoId: vid,
+            title: x.title || "",
+            channel: x.uploaderName || "",
+            channelId: extractChannelIdFromUrl(x.uploaderUrl),
+            channelAvatar: x.uploaderAvatar || "",
+            channelVerified: Boolean(x.uploaderVerified),
             durationSec: Number(x.duration) || 0,
+            isLive: x.duration === -1,
             thumbnail: x.thumbnail || getThumbnailUrl(vid, proxy),
-            views: x.views,
-            uploadedText: x.uploadedDate,
-          };
-        })
-        .filter((x) => Boolean(x.videoId));
-      if (!list.length) throw new Error("empty");
-      return list;
-    }),
-    ...PUBLIC_INVIDIOUS_INSTANCES.map(async (base) => {
-      const data = await fetchJsonTimeout<
-        Array<{
-          type?: string;
-          videoId?: string;
-          title?: string;
-          author?: string;
-          lengthSeconds?: number;
-          viewCount?: number;
-          publishedText?: string;
-          videoThumbnails?: Array<{ url?: string; quality?: string }>;
-        }>
-      >(`${base}/api/v1/search?q=${encodeURIComponent(q)}&type=video`, 5500);
-      const list = (Array.isArray(data) ? data : [])
-        .filter((x) => x.videoId)
-        .map((x) => ({
-          videoId: x.videoId!,
-          title: x.title || "ویدیو بدون عنوان",
-          channel: x.author || "",
-          durationSec: Number(x.lengthSeconds) || 0,
-          thumbnail: x.videoThumbnails?.[0]?.url || getThumbnailUrl(x.videoId!, proxy),
-          views: x.viewCount,
-          uploadedText: x.publishedText,
-        }));
-      if (!list.length) throw new Error("empty");
-      return list;
-    }),
-  ];
+            views: Number(x.views) || 0,
+            uploadedText: x.uploadedDate || "",
+          });
+        }
+      }
+    }
+
+    if (!items.length && !channels.length && !playlists.length) throw new Error("empty");
+    return { items, channels, playlists };
+  });
 
   try {
-    const items = await Promise.any(probes);
-    return { items: items.slice(0, 24), via: "public" };
+    const res = await Promise.any(probes);
+    return { ...res, via: "public" };
   } catch {
-    return { items: [], via: "none" };
+    return { items: [], channels: [], playlists: [], via: "none" };
   }
 }
 
-/**
- * Fetches metadata (title, channel, thumbnail) for a single YouTube video
- */
+export async function searchYouTube(query: string, userProxyUrl?: string) {
+  const r = await searchYouTubeFull(query, "videos", userProxyUrl);
+  return { items: r.items, via: r.via };
+}
+
+/* =========================================================================
+   4. METADATA, COMMENTS, CHANNELS & PLAYLISTS
+   ========================================================================= */
 export async function fetchYouTubeVideoMeta(
   videoId: string,
   userProxyUrl?: string
@@ -281,62 +538,167 @@ export async function fetchYouTubeVideoMeta(
     } catch {}
   }
 
-  // Fast lightweight noembed (works reliably without API key) + Piped race
-  const probes: Array<Promise<{ title: string; channel: string; durationSec: number; thumbnail: string }>> = [
-    (async () => {
-      const d = await fetchJsonTimeout<{ title?: string; author_name?: string; thumbnail_url?: string }>(
-        `https://noembed.com/embed?url=https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
-        4000
-      );
-      if (!d?.title) throw new Error("noembed");
+  try {
+    const d = await fetchJsonTimeout<{ title?: string; author_name?: string; thumbnail_url?: string }>(
+      `https://noembed.com/embed?url=https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
+      4000
+    );
+    if (d?.title) {
       return {
         title: d.title,
         channel: d.author_name || "YouTube",
         durationSec: 0,
         thumbnail: d.thumbnail_url || fallback.thumbnail,
       };
-    })(),
-    ...PUBLIC_PIPED_INSTANCES.slice(0, 2).map(async (base) => {
-      const d = await fetchJsonTimeout<{ title?: string; uploader?: string; duration?: number; thumbnailUrl?: string }>(
-        `${base}/streams/${encodeURIComponent(videoId)}`,
-        4500
+    }
+  } catch {}
+  return fallback;
+}
+
+export async function fetchYouTubeComments(
+  videoId: string,
+  userProxyUrl?: string
+): Promise<{ comments: YouTubeComment[]; disabled: boolean }> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+
+  if (proxy) {
+    try {
+      const d = await fetchJsonTimeout<{ comments?: YouTubeComment[]; disabled?: boolean }>(
+        `${proxy}/api/comments/${encodeURIComponent(videoId)}`,
+        6500
       );
-      if (!d?.title) throw new Error("piped");
-      return {
-        title: d.title,
-        channel: d.uploader || "YouTube",
-        durationSec: Number(d.duration) || 0,
-        thumbnail: d.thumbnailUrl || fallback.thumbnail,
-      };
-    }),
-  ];
+      if (Array.isArray(d?.comments)) {
+        return { comments: d.comments, disabled: Boolean(d.disabled) };
+      }
+    } catch {}
+  }
 
   try {
+    const probes = PUBLIC_PIPED_INSTANCES.slice(0, 2).map(async (base) => {
+      const d = await fetchJsonTimeout<{
+        disabled?: boolean;
+        comments?: Array<{
+          commentId?: string;
+          author?: string;
+          thumbnail?: string;
+          commentText?: string;
+          likeCount?: number;
+          commentedTime?: string;
+          hearted?: boolean;
+          pinned?: boolean;
+          verified?: boolean;
+          replyCount?: number;
+        }>;
+      }>(`${base}/comments/${encodeURIComponent(videoId)}`, 5500);
+      return {
+        disabled: Boolean(d.disabled),
+        comments: (d.comments || []).slice(0, 30).map((c) => ({
+          id: c.commentId || uid("cm"),
+          author: c.author || "کاربر یوتیوب",
+          avatar: c.thumbnail || "",
+          text: c.commentText || "",
+          likes: Number(c.likeCount) || 0,
+          time: c.commentedTime || "",
+          hearted: Boolean(c.hearted),
+          pinned: Boolean(c.pinned),
+          verified: Boolean(c.verified),
+          replyCount: Number(c.replyCount) || 0,
+        })),
+      };
+    });
     return await Promise.any(probes);
   } catch {
-    return fallback;
+    return { comments: [], disabled: false };
   }
 }
 
-/**
- * Expands a YouTube Playlist ID into all its videos (title, channel, duration, thumbnail)
- */
+export async function fetchYouTubeChannel(
+  channelId: string,
+  userProxyUrl?: string
+): Promise<YouTubeChannelPage | null> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+
+  if (proxy) {
+    try {
+      const d = await fetchJsonTimeout<YouTubeChannelPage>(
+        `${proxy}/api/channel/${encodeURIComponent(channelId)}`,
+        7000
+      );
+      if (d?.name || Array.isArray(d?.videos)) return d;
+    } catch {}
+  }
+
+  try {
+    const probes = PUBLIC_PIPED_INSTANCES.slice(0, 2).map(async (base) => {
+      const d = await fetchJsonTimeout<{
+        id?: string;
+        name?: string;
+        avatarUrl?: string;
+        bannerUrl?: string;
+        description?: string;
+        subscriberCount?: number;
+        verified?: boolean;
+        relatedStreams?: Array<{
+          url?: string;
+          title?: string;
+          uploaderName?: string;
+          duration?: number;
+          thumbnail?: string;
+          views?: number;
+          uploadedDate?: string;
+        }>;
+      }>(`${base}/channel/${encodeURIComponent(channelId)}`, 6000);
+      return {
+        channelId: d.id || channelId,
+        name: d.name || "کانال یوتیوب",
+        avatar: d.avatarUrl || "",
+        banner: d.bannerUrl || "",
+        description: d.description || "",
+        subscriberCount: Number(d.subscriberCount) || 0,
+        verified: Boolean(d.verified),
+        videos: (d.relatedStreams || [])
+          .map((x) => {
+            const vid = extractVideoIdFromPipedUrl(x.url);
+            if (!vid) return null;
+            return {
+              videoId: vid,
+              title: x.title || "",
+              channel: x.uploaderName || d.name || "",
+              channelId: d.id || channelId,
+              channelAvatar: d.avatarUrl || "",
+              durationSec: Number(x.duration) || 0,
+              isLive: x.duration === -1,
+              thumbnail: x.thumbnail || getThumbnailUrl(vid, proxy),
+              views: Number(x.views) || 0,
+              uploadedText: x.uploadedDate || "",
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x)),
+      };
+    });
+    return await Promise.any(probes);
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchYouTubePlaylistItems(
   playlistId: string,
   userProxyUrl?: string
-): Promise<{ title: string; items: MediaItem[] } | null> {
+): Promise<{ title: string; channel?: string; items: MediaItem[] } | null> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const now = Date.now();
 
   if (proxy) {
     try {
-      const d = await fetchJsonTimeout<{ title?: string; items?: YouTubeSearchResult[] }>(
+      const d = await fetchJsonTimeout<{ title?: string; channel?: string; items?: YouTubeVideoCard[] }>(
         `${proxy}/api/playlists/${encodeURIComponent(playlistId)}`,
-        7000
+        7500
       );
       if (Array.isArray(d?.items) && d.items.length > 0) {
         return {
           title: d.title || "پلی‌لیست یوتیوب",
+          channel: d.channel,
           items: d.items.map((x) => ({
             id: uid("mi"),
             kind: "youtube",
@@ -355,58 +717,33 @@ export async function fetchYouTubePlaylistItems(
     } catch {}
   }
 
-  const probes: Array<Promise<{ title: string; items: MediaItem[] }>> = [
-    ...PUBLIC_PIPED_INSTANCES.map(async (base) => {
-      const d = await fetchJsonTimeout<{
-        name?: string;
-        relatedStreams?: Array<{ url?: string; title?: string; uploaderName?: string; duration?: number; thumbnail?: string }>;
-      }>(`${base}/playlists/${encodeURIComponent(playlistId)}`, 6000);
-      const list = (d.relatedStreams || [])
-        .map((x) => {
-          const vid = extractVideoIdFromPipedUrl(x.url);
-          if (!vid) return null;
-          return {
-            id: uid("mi"),
-            kind: "youtube" as const,
-            title: x.title || "ویدیو",
-            channel: x.uploaderName || "",
-            durationSec: Number(x.duration) || 0,
-            videoId: vid,
-            playlistId,
-            url: `https://www.youtube.com/watch?v=${vid}&list=${playlistId}`,
-            thumbnail: x.thumbnail || getThumbnailUrl(vid, proxy),
-            addedAt: now,
-            updatedAt: now,
-          };
-        })
-        .filter((x): x is NonNullable<typeof x> => Boolean(x));
-      if (!list.length) throw new Error("empty");
-      return { title: d.name || "پلی‌لیست یوتیوب", items: list };
-    }),
-    ...PUBLIC_INVIDIOUS_INSTANCES.map(async (base) => {
-      const d = await fetchJsonTimeout<{
-        title?: string;
-        videos?: Array<{ videoId?: string; title?: string; author?: string; lengthSeconds?: number }>;
-      }>(`${base}/api/v1/playlists/${encodeURIComponent(playlistId)}`, 6000);
-      const list = (d.videos || [])
-        .filter((x) => x.videoId)
-        .map((x) => ({
+  const probes: Array<Promise<{ title: string; items: MediaItem[] }>> = PUBLIC_PIPED_INSTANCES.map(async (base) => {
+    const d = await fetchJsonTimeout<{
+      name?: string;
+      relatedStreams?: Array<{ url?: string; title?: string; uploaderName?: string; duration?: number; thumbnail?: string }>;
+    }>(`${base}/playlists/${encodeURIComponent(playlistId)}`, 6000);
+    const list = (d.relatedStreams || [])
+      .map((x) => {
+        const vid = extractVideoIdFromPipedUrl(x.url);
+        if (!vid) return null;
+        return {
           id: uid("mi"),
           kind: "youtube" as const,
           title: x.title || "ویدیو",
-          channel: x.author || "",
-          durationSec: Number(x.lengthSeconds) || 0,
-          videoId: x.videoId!,
+          channel: x.uploaderName || "",
+          durationSec: Number(x.duration) || 0,
+          videoId: vid,
           playlistId,
-          url: `https://www.youtube.com/watch?v=${x.videoId}&list=${playlistId}`,
-          thumbnail: getThumbnailUrl(x.videoId!, proxy),
+          url: `https://www.youtube.com/watch?v=${vid}&list=${playlistId}`,
+          thumbnail: x.thumbnail || getThumbnailUrl(vid, proxy),
           addedAt: now,
           updatedAt: now,
-        }));
-      if (!list.length) throw new Error("empty");
-      return { title: d.title || "پلی‌لیست یوتیوب", items: list };
-    }),
-  ];
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    if (!list.length) throw new Error("empty");
+    return { title: d.name || "پلی‌لیست یوتیوب", items: list };
+  });
 
   try {
     return await Promise.any(probes);
@@ -415,12 +752,9 @@ export async function fetchYouTubePlaylistItems(
   }
 }
 
-/**
- * Resolves the best playable stream for a YouTube video:
- * - In "direct" mode -> returns privacy-enhanced youtube-nocookie embed immediately
- * - In "proxy" or "auto" mode -> resolves native HTML5 audio/video streams via Worker Proxy (0-VPN!) or Piped/Invidious relay,
- *   and gracefully includes direct embedUrl as instant fallback.
- */
+/* =========================================================================
+   5. WATCH STREAM + FULL DETAILS + RELATED VIDEOS
+   ========================================================================= */
 export async function resolveYouTubePlayable(
   videoId: string,
   playlistId: string | undefined,
@@ -431,108 +765,138 @@ export async function resolveYouTubePlayable(
   const embedUrl = buildDirectEmbedUrl(videoId, playlistId, true);
   const baseFallback: ResolvedYouTubeStream = {
     source: "direct-embed",
+    videoId,
     title: "",
     channel: "",
     durationSec: 0,
     thumbnail: getThumbnailUrl(videoId, proxy),
     qualities: [],
+    related: [],
     embedUrl,
   };
 
   if (mode === "direct") return baseFallback;
 
-  // 1. Dedicated Cloudflare Worker Proxy (best for filtered regions without VPN!)
   if (proxy) {
     try {
-      const d = await fetchJsonTimeout<{
-        title?: string;
-        channel?: string;
-        durationSec?: number;
-        thumbnail?: string;
-        videoUrl?: string;
-        audioUrl?: string;
-        qualities?: Array<{ label: string; url: string; hasAudio: boolean }>;
-      }>(`${proxy}/api/streams/${encodeURIComponent(videoId)}`, 7000);
-      if (d?.videoUrl || d?.audioUrl) {
+      const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
+        `${proxy}/api/streams/${encodeURIComponent(videoId)}`,
+        7500
+      );
+      if (d?.videoUrl || d?.audioUrl || d?.title) {
         return {
           source: "worker",
+          videoId,
           title: d.title || "",
+          description: d.description || "",
           channel: d.channel || "",
+          channelId: d.channelId || "",
+          channelAvatar: d.channelAvatar || "",
+          channelVerified: Boolean(d.channelVerified),
+          subscriberCount: Number(d.subscriberCount) || 0,
+          views: Number(d.views) || 0,
+          likes: Number(d.likes) || 0,
+          uploadDate: d.uploadDate || "",
           durationSec: Number(d.durationSec) || 0,
+          isLive: Boolean(d.isLive),
           thumbnail: d.thumbnail || baseFallback.thumbnail,
           videoUrl: d.videoUrl,
           audioUrl: d.audioUrl,
           qualities: Array.isArray(d.qualities) ? d.qualities : [],
+          subtitles: Array.isArray(d.subtitles) ? d.subtitles : [],
+          related: Array.isArray(d.related) ? d.related : [],
           embedUrl,
         };
       }
     } catch {}
   }
 
-  // 2. Public Piped / Invidious stream resolution (works without VPN when those relays are reachable)
-  const probes: Array<Promise<ResolvedYouTubeStream>> = [
-    ...PUBLIC_PIPED_INSTANCES.map(async (base) => {
-      const d = await fetchJsonTimeout<{
+  const probes: Array<Promise<ResolvedYouTubeStream>> = PUBLIC_PIPED_INSTANCES.map(async (base) => {
+    const d = await fetchJsonTimeout<{
+      title?: string;
+      description?: string;
+      uploader?: string;
+      uploaderUrl?: string;
+      uploaderAvatar?: string;
+      uploaderVerified?: boolean;
+      uploaderSubscriberCount?: number;
+      views?: number;
+      likes?: number;
+      uploadDate?: string;
+      duration?: number;
+      livestream?: boolean;
+      thumbnailUrl?: string;
+      audioStreams?: Array<{ url?: string; bitrate?: number }>;
+      videoStreams?: Array<{ url?: string; quality?: string; videoOnly?: boolean }>;
+      relatedStreams?: Array<{
+        type?: string;
+        url?: string;
         title?: string;
-        uploader?: string;
+        uploaderName?: string;
+        uploaderUrl?: string;
+        uploaderAvatar?: string;
         duration?: number;
-        thumbnailUrl?: string;
-        audioStreams?: Array<{ url?: string; bitrate?: number; mimeType?: string }>;
-        videoStreams?: Array<{ url?: string; quality?: string; videoOnly?: boolean; mimeType?: string }>;
-      }>(`${base}/streams/${encodeURIComponent(videoId)}`, 5500);
+        thumbnail?: string;
+        views?: number;
+        uploadedDate?: string;
+      }>;
+    }>(`${base}/streams/${encodeURIComponent(videoId)}`, 5500);
 
-      const audioStreams = (d.audioStreams || [])
-        .filter((s) => s.url)
-        .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-      const muxedVideos = (d.videoStreams || []).filter((s) => s.url && !s.videoOnly);
+    const audioStreams = (d.audioStreams || [])
+      .filter((s) => s.url)
+      .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+    const muxedVideos = (d.videoStreams || []).filter((s) => s.url && !s.videoOnly);
 
-      if (!audioStreams.length && !muxedVideos.length) throw new Error("no streams");
-      return {
-        source: "piped" as const,
-        title: d.title || "",
-        channel: d.uploader || "",
-        durationSec: Number(d.duration) || 0,
-        thumbnail: d.thumbnailUrl || baseFallback.thumbnail,
-        audioUrl: audioStreams[0]?.url,
-        videoUrl: muxedVideos[0]?.url,
-        qualities: muxedVideos.map((v) => ({
-          label: v.quality || "SD",
-          url: v.url!,
-          hasAudio: true,
-        })),
-        embedUrl,
-      };
-    }),
-    ...PUBLIC_INVIDIOUS_INSTANCES.map(async (base) => {
-      const d = await fetchJsonTimeout<{
-        title?: string;
-        author?: string;
-        lengthSeconds?: number;
-        formatStreams?: Array<{ url?: string; qualityLabel?: string }>;
-        adaptiveFormats?: Array<{ url?: string; type?: string; bitrate?: string }>;
-      }>(`${base}/api/v1/videos/${encodeURIComponent(videoId)}`, 5500);
+    if (!audioStreams.length && !muxedVideos.length) throw new Error("no streams");
 
-      const muxed = (d.formatStreams || []).filter((f) => f.url);
-      const audio = (d.adaptiveFormats || []).filter((f) => f.url && f.type?.startsWith("audio/"));
-      if (!muxed.length && !audio.length) throw new Error("no streams");
+    const related: YouTubeVideoCard[] = (d.relatedStreams || [])
+      .filter((x) => !x.type || x.type === "stream")
+      .map((x) => {
+        const rid = extractVideoIdFromPipedUrl(x.url);
+        if (!rid) return null;
+        return {
+          videoId: rid,
+          title: x.title || "",
+          channel: x.uploaderName || "",
+          channelId: extractChannelIdFromUrl(x.uploaderUrl),
+          channelAvatar: x.uploaderAvatar || "",
+          durationSec: Number(x.duration) || 0,
+          isLive: x.duration === -1,
+          thumbnail: x.thumbnail || getThumbnailUrl(rid, proxy),
+          views: Number(x.views) || 0,
+          uploadedText: x.uploadedDate || "",
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      .slice(0, 18);
 
-      return {
-        source: "invidious" as const,
-        title: d.title || "",
-        channel: d.author || "",
-        durationSec: Number(d.lengthSeconds) || 0,
-        thumbnail: baseFallback.thumbnail,
-        videoUrl: muxed[muxed.length - 1]?.url,
-        audioUrl: audio[0]?.url || muxed[0]?.url,
-        qualities: muxed.map((v) => ({
-          label: v.qualityLabel || "360p",
-          url: v.url!,
-          hasAudio: true,
-        })),
-        embedUrl,
-      };
-    }),
-  ];
+    return {
+      source: "piped" as const,
+      videoId,
+      title: d.title || "",
+      description: d.description || "",
+      channel: d.uploader || "",
+      channelId: extractChannelIdFromUrl(d.uploaderUrl),
+      channelAvatar: d.uploaderAvatar || "",
+      channelVerified: Boolean(d.uploaderVerified),
+      subscriberCount: Number(d.uploaderSubscriberCount) || 0,
+      views: Number(d.views) || 0,
+      likes: Number(d.likes) || 0,
+      uploadDate: d.uploadDate || "",
+      durationSec: Number(d.duration) || 0,
+      isLive: Boolean(d.livestream),
+      thumbnail: d.thumbnailUrl || baseFallback.thumbnail,
+      audioUrl: audioStreams[0]?.url,
+      videoUrl: muxedVideos[0]?.url,
+      qualities: muxedVideos.map((v) => ({
+        label: v.quality || "SD",
+        url: v.url!,
+        hasAudio: true,
+      })),
+      related,
+      embedUrl,
+    };
+  });
 
   try {
     return await Promise.any(probes);
@@ -541,11 +905,27 @@ export async function resolveYouTubePlayable(
   }
 }
 
-export const CURATED_EXPLORE_TOPICS: Array<{ label: string; query: string }> = [
-  { label: "موزیک Lo-Fi تمرکز", query: "lofi hip hop beats to study relax" },
-  { label: "موزیک بی‌کلام پیانو", query: "peaceful piano study music instrumental" },
-  { label: "یادگیری زبان انگلیسی", query: "english listening practice daily conversation" },
-  { label: "جاوااسکریپت و ری‌اکت", query: "javascript react typescript tutorial course" },
-  { label: "هوش مصنوعی و پایتون", query: "machine learning python tutorial" },
-  { label: "صدای باران و طبیعت", query: "rain sounds for studying focus" },
+export const YOUTUBE_CATEGORIES: Array<{ id: string; label: string; query: string | null }> = [
+  { id: "all", label: "همه (داغ‌ترین‌ها)", query: null },
+  { id: "music", label: "موزیک", query: "top music hits official video 2026" },
+  { id: "lofi", label: "موزیک Lo-Fi تمرکز", query: "lofi hip hop beats to study relax" },
+  { id: "piano", label: "موزیک بی‌کلام پیانو", query: "peaceful piano study music instrumental" },
+  { id: "code", label: "جاوااسکریپت و برنامه‌نویسی", query: "javascript react typescript full course tutorial" },
+  { id: "ai", label: "هوش مصنوعی و فناوری", query: "artificial intelligence tech news machine learning" },
+  { id: "english", label: "یادگیری زبان انگلیسی", query: "english listening practice daily conversation" },
+  { id: "gaming", label: "گیمینگ", query: "gaming gameplay walkthrough highlights" },
+  { id: "podcast", label: "پادکست و گفتگو", query: "podcast interview technology science" },
+  { id: "science", label: "علم و مستند", query: "science documentary space physics explained" },
+  { id: "sports", label: "ورزش", query: "football highlights sports moments" },
+  { id: "nature", label: "صدای باران و طبیعت", query: "rain nature sounds 4k ambience" },
+];
+
+export const YOUTUBE_REGIONS: Array<{ code: string; label: string }> = [
+  { code: "US", label: "جهانی (US)" },
+  { code: "GB", label: "بریتانیا (GB)" },
+  { code: "DE", label: "آلمان (DE)" },
+  { code: "TR", label: "ترکیه (TR)" },
+  { code: "AE", label: "امارات (AE)" },
+  { code: "CA", label: "کانادا (CA)" },
+  { code: "JP", label: "ژاپن (JP)" },
 ];

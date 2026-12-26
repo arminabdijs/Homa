@@ -32,12 +32,15 @@ import { usePlannerStore } from "../../store/usePlannerStore";
 interface Props {
   item: MediaItem;
   compact?: boolean;
+  preResolvedStream?: ResolvedYouTubeStream | null;
+  onResolvedStream?: (stream: ResolvedYouTubeStream) => void;
+  onEndedOverride?: () => void;
   onCaptureTimestamp?: (sec: number) => void;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
-export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, onCaptureTimestamp }) => {
+export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, preResolvedStream, onResolvedStream, onEndedOverride, onCaptureTimestamp }) => {
   const settings = usePlannerStore((s) => s.data.settings);
   const updateSettings = usePlannerStore((s) => s.updateSettings);
   const mp = usePlannerStore((s) => s.mediaPlayer);
@@ -95,12 +98,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, onCap
 
     if (item.kind === "youtube" && item.videoId) {
       setLocalUrl(null);
+      if (preResolvedStream && preResolvedStream.videoId === item.videoId && reloadTick === 0) {
+        setYtStream(preResolvedStream);
+        if (preResolvedStream.videoUrl) setSelectedQualityUrl(preResolvedStream.videoUrl);
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       resolveYouTubePlayable(item.videoId, item.playlistId, ytMode, settings.ytProxyUrl)
         .then((resolved) => {
           if (cancelled) return;
           setYtStream(resolved);
           if (resolved.videoUrl) setSelectedQualityUrl(resolved.videoUrl);
+          onResolvedStream?.(resolved);
         })
         .catch(() => {
           if (!cancelled) setErrorMsg("خطا در دریافت جریان پخش ویدیو.");
@@ -110,7 +120,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, onCap
         });
       return () => { cancelled = true; };
     }
-  }, [item.id, item.kind, item.videoId, item.playlistId, item.localBlobKey, item.url, ytMode, settings.ytProxyUrl, reloadTick]);
+  }, [item.id, item.kind, item.videoId, item.playlistId, item.localBlobKey, item.url, ytMode, settings.ytProxyUrl, reloadTick, preResolvedStream]);
 
   const activeMediaEl = (): HTMLMediaElement | null => videoRef.current || audioRef.current;
 
@@ -231,7 +241,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, onCap
               const el = e.currentTarget;
               setMediaProgress(el.currentTime, el.duration || item.durationSec || 0);
             }}
-            onEnded={playNextMedia}
+            onEnded={() => (onEndedOverride ? onEndedOverride() : playNextMedia())}
             onError={() => {
               if (isYouTube && ytStream?.embedUrl && ytMode !== "direct") {
                 // Smooth auto-fallback to iframe embed if stream URL expired
@@ -270,7 +280,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({ item, compact = false, onCap
                 const el = e.currentTarget;
                 setMediaProgress(el.currentTime, el.duration || item.durationSec || 0);
               }}
-              onEnded={playNextMedia}
+              onEnded={() => (onEndedOverride ? onEndedOverride() : playNextMedia())}
               onError={() => {
                 if (isYouTube && ytStream?.embedUrl) {
                   setMediaAudioOnly(false);

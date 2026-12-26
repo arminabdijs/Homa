@@ -7,6 +7,7 @@ import type {
   MediaPlaylist,
   PlannerSettings,
   RepeatMode,
+  YouTubeSubscription,
   PlannerState,
   ProjectStatus,
   RecurrenceType,
@@ -302,6 +303,8 @@ interface PlannerStore {
   updateMediaItemNotes: (playlistId: string | null, itemId: string, notes: string) => void;
   recordYouTubeHistory: (item: MediaItem) => void;
   clearYouTubeHistory: () => void;
+  toggleYouTubeSubscription: (channel: { channelId: string; name: string; avatar?: string; verified?: boolean }) => void;
+  toggleWatchLater: (item: MediaItem) => void;
 
   playMediaItem: (item: MediaItem, playlistId?: string | null, opts?: { audioOnly?: boolean }) => void;
   playNextMedia: () => void;
@@ -1637,6 +1640,46 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       commit((d) => { d.youtubeHistory = []; }, { undoLabel: "پاکسازی تاریخچه پخش" });
       get().addToast("تاریخچه پخش پاک شد.", { canUndo: true });
     },
+    toggleYouTubeSubscription(channel) {
+      if (!channel.channelId) return;
+      const exists = get().data.youtubeSubscriptions.some((c) => c.channelId === channel.channelId);
+      const now = Date.now();
+      commit((d) => {
+        if (exists) {
+          d.youtubeSubscriptions = d.youtubeSubscriptions.filter((c) => c.channelId !== channel.channelId);
+          d.deletedIds = { ...(d.deletedIds || {}), [channel.channelId]: now };
+        } else {
+          const entry: YouTubeSubscription = {
+            id: channel.channelId,
+            channelId: channel.channelId,
+            name: channel.name || "کانال یوتیوب",
+            avatar: channel.avatar,
+            verified: channel.verified,
+            subscribedAt: now,
+            updatedAt: now,
+          };
+          d.youtubeSubscriptions = [entry, ...d.youtubeSubscriptions];
+        }
+      });
+      get().addToast(exists ? `عضویت در «${channel.name}» لغو شد.` : `در کانال «${channel.name}» عضو شدید.`);
+    },
+
+    toggleWatchLater(item) {
+      const key = item.videoId || item.id;
+      const exists = get().data.youtubeWatchLater.some((x) => (x.videoId || x.id) === key);
+      const now = Date.now();
+      commit((d) => {
+        if (exists) {
+          const removed = d.youtubeWatchLater.find((x) => (x.videoId || x.id) === key);
+          d.youtubeWatchLater = d.youtubeWatchLater.filter((x) => (x.videoId || x.id) !== key);
+          if (removed) d.deletedIds = { ...(d.deletedIds || {}), [removed.id]: now };
+        } else {
+          d.youtubeWatchLater = [{ ...item, updatedAt: now }, ...d.youtubeWatchLater];
+        }
+      });
+      get().addToast(exists ? "از فهرست «تماشای بعدی» حذف شد." : "به فهرست «تماشای بعدی» اضافه شد.");
+    },
+
 
     playMediaItem(item, playlistId = null, opts = {}) {
       const isAudioOnly =

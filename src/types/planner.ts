@@ -44,6 +44,17 @@ export interface MediaItem {
   updatedAt: number;
 }
 
+
+export interface YouTubeSubscription {
+  id: string;
+  channelId: string;
+  name: string;
+  avatar?: string;
+  verified?: boolean;
+  subscribedAt: number;
+  updatedAt: number;
+}
+
 export interface MediaPlaylist {
   id: string;
   title: string;
@@ -230,6 +241,8 @@ export interface PlannerState {
   focusSessions: FocusSession[];
   playlists: MediaPlaylist[];
   youtubeHistory: MediaItem[];
+  youtubeWatchLater: MediaItem[];
+  youtubeSubscriptions: YouTubeSubscription[];
   history: Record<string, number>;
   deletedIds?: Record<string, number>;
 }

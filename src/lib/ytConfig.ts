@@ -1,9 +1,11 @@
-
+/**
+ * آدرس Cloudflare Worker اختصاصی برای دسترسی کامل و بدون فیلتر به یوتیوب
+ */
 const FALLBACK_YT_PROXY_URL = "https://second-brain-yt.arminabdijs.workers.dev/";
 
-export const SITE_YT_PROXY_URL =
-  ((import.meta.env?.VITE_YT_PROXY_URL as string | undefined) || "").trim() ||
-  FALLBACK_YT_PROXY_URL.trim();
+const envProxy = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_YT_PROXY_URL;
+
+export const SITE_YT_PROXY_URL = (envProxy || "").trim() || FALLBACK_YT_PROXY_URL;
 
 export const PUBLIC_PIPED_INSTANCES = [
   "https://pipedapi.kavin.rocks",
