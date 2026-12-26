@@ -7,6 +7,7 @@ export type RouteId =
   | "habits"
   | "notes"
   | "analytics"
+  | "youtube"
   | "settings";
 
 export type TaskStatus = "todo" | "doing" | "review" | "done";
@@ -19,7 +20,41 @@ export type ThemeMode = "dark" | "light";
 export type AlarmSoundType = "synth-bell" | "synth-digital" | "synth-zen" | "custom-file";
 export type TimerMode = "pomodoro" | "shortBreak" | "longBreak" | "custom" | "stopwatch";
 export type SyncStatus = "disconnected" | "synced" | "syncing" | "offline" | "error" | "conflict";
-export type AmbienceKind = "rain" | "brown" | "pink" | "drone";
+export type AmbienceKind = "rain" | "ocean" | "fire" | "brown" | "drone" | "custom";
+
+
+export type MediaItemKind = "youtube" | "audio-url" | "video-url" | "local-audio" | "local-video";
+export type YouTubeEngineMode = "auto" | "proxy" | "direct";
+export type RepeatMode = "off" | "all" | "one";
+
+export interface MediaItem {
+  id: string;
+  kind: MediaItemKind;
+  title: string;
+  channel?: string;
+  durationSec?: number;
+  videoId?: string;
+  playlistId?: string;
+  url?: string;
+  localBlobKey?: string;
+  mimeType?: string;
+  thumbnail?: string;
+  notes?: string;
+  addedAt: number;
+  updatedAt: number;
+}
+
+export interface MediaPlaylist {
+  id: string;
+  title: string;
+  category: string;
+  description?: string;
+  color: string;
+  items: MediaItem[];
+  youtubePlaylistId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export interface Subtask {
   id: string;
@@ -175,6 +210,8 @@ export interface PlannerSettings {
   alarmSound: AlarmSoundType;
   showGregorian: boolean;
   timezone: string;
+  ytProxyUrl: string;
+  ytMode: YouTubeEngineMode;
 }
 
 export interface PlannerState {
@@ -191,6 +228,8 @@ export interface PlannerState {
   templates: RoutineTemplate[];
   notes: Note[];
   focusSessions: FocusSession[];
+  playlists: MediaPlaylist[];
+  youtubeHistory: MediaItem[];
   history: Record<string, number>;
   deletedIds?: Record<string, number>;
 }

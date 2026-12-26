@@ -9,6 +9,7 @@ export const ROUTE_META: Record<RouteId, { title: string; subtitle: string }> = 
   habits: { title: "عادات", subtitle: "روتین پایدار و نقشه استمرار" },
   notes: { title: "یادداشت و ژورنال", subtitle: "پایگاه دانش Markdown و بازتاب روزانه" },
   analytics: { title: "تحلیل عملکرد", subtitle: "گزارش‌ها و نمودارهای بهره‌وری" },
+  youtube: { title: "یوتیوب و رسانه", subtitle: "اکسپلور، پلی‌لیست‌های آموزشی و پخش بدون حواس‌پرتی" },
   settings: { title: "تنظیمات", subtitle: "حساب گوگل، ظاهر و همگام‌سازی" },
 };
 

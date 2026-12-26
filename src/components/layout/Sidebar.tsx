@@ -12,6 +12,7 @@ import {
   Settings,
   Sun,
   Timer,
+  Youtube,
 } from "lucide-react";
 import clsx from "clsx";
 import type { RouteId } from "../../types/planner";
@@ -24,6 +25,10 @@ const PRIMARY_NAV: Array<{ id: RouteId; label: string; icon: React.FC<{ classNam
   { id: "tasks", label: "وظایف", icon: CheckCircle2 },
   { id: "calendar", label: "تقویم", icon: CalendarDays },
   { id: "focus", label: "اتاق تمرکز", icon: Timer },
+];
+
+const EXPLORE_NAV: Array<{ id: RouteId; label: string; icon: React.FC<{ className?: string }> }> = [
+  { id: "youtube", label: "یوتیوب", icon: Youtube },
 ];
 
 const GROWTH_NAV: Array<{ id: RouteId; label: string; icon: React.FC<{ className?: string }> }> = [
@@ -163,6 +168,15 @@ export const Sidebar: React.FC = () => {
             </div>
             <nav className="flex flex-col gap-1">
               {GROWTH_NAV.map((item) => renderNavItem(item))}
+            </nav>
+          </div>
+
+          <div>
+            <div className={clsx("px-3 pb-2 text-[11px] font-bold text-ink-3", collapsed && "lg:hidden")}>
+              اکسپلور
+            </div>
+            <nav className="flex flex-col gap-1">
+              {EXPLORE_NAV.map((item) => renderNavItem(item))}
             </nav>
           </div>
 

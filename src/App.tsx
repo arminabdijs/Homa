@@ -14,6 +14,8 @@ import { ProjectsView } from "./views/ProjectsView";
 import { HabitsView } from "./views/HabitsView";
 import { NotesView } from "./views/NotesView";
 import { AnalyticsView } from "./views/AnalyticsView";
+import { YouTubeView } from "./views/YouTubeView";
+import { GlobalMediaBar } from "./components/media/GlobalMediaBar";
 import { SettingsView } from "./views/SettingsView";
 import { syncNetworkTime } from "./lib/clock";
 import { usePlannerStore } from "./store/usePlannerStore";
@@ -147,6 +149,7 @@ export const App: React.FC = () => {
       case "habits": return <HabitsView />;
       case "notes": return <NotesView />;
       case "analytics": return <AnalyticsView />;
+      case "youtube": return <YouTubeView />;
       case "settings": return <SettingsView />;
       default: return <TodayView />;
     }
@@ -175,6 +178,7 @@ export const App: React.FC = () => {
       <TaskInspectorDrawer />
       <GlobalModals />
       <WelcomeOnboarding />
+      <GlobalMediaBar />
       <ToastStack />
     </div>
   );

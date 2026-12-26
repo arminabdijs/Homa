@@ -1,18 +1,23 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   AudioLines,
   Check,
   CloudRain,
+  Flame,
   Headphones,
   History,
+  ListMusic,
   Maximize2,
   Minimize2,
   Minus,
+  Music,
   Pause,
   Play,
   Plus,
   RotateCcw,
   Sparkles,
+  Trash2,
+  Upload,
   Volume2,
   VolumeX,
   Waves,
@@ -20,16 +25,21 @@ import {
 import clsx from "clsx";
 import type { AmbienceKind, TimerMode } from "../types/planner";
 import {
+  applyAmbiencePreset,
   getActiveAmbienceCount,
   getAmbienceVolume,
+  getCustomAmbientMeta,
   isAmbienceActive,
   playChimeOnce,
+  removeCustomAmbientFile,
+  saveCustomAmbientFile,
   setAmbienceVolume,
   stopAllAmbience,
   toggleAmbience,
 } from "../lib/audio";
 import { pad2, todayKey, toFaDigits } from "../lib/jalali";
 import { usePlannerStore } from "../store/usePlannerStore";
+import { PlaylistPanel } from "../components/media/PlaylistPanel";
 
 function formatClock(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
@@ -39,11 +49,18 @@ function formatClock(sec: number): string {
   return h > 0 ? `${pad2(h)}:${pad2(m)}:${pad2(rem)}` : `${pad2(m)}:${pad2(rem)}`;
 }
 
-const SOUNDS: Array<{ id: AmbienceKind; name: string; desc: string; icon: React.FC<{ className?: string }> }> = [
-  { id: "rain", name: "باران ملایم", desc: "ریزش یکنواخت باران", icon: CloudRain },
-  { id: "brown", name: "نویز قهوه‌ای عمیق", desc: "حذف حواس‌پرتی محیط", icon: AudioLines },
-  { id: "pink", name: "نویز صورتی متعادل", desc: "ملایم برای مطالعه", icon: Waves },
-  { id: "drone", name: "فضای آرام ذن", desc: "آکورد هارمونیک آرامش‌بخش", icon: Sparkles },
+const SOUNDS: Array<{ id: Exclude<AmbienceKind, "custom">; name: string; desc: string; icon: React.FC<{ className?: string }> }> = [
+  { id: "rain", name: "باران روی پنجره", desc: "بارش طبیعی و قطرات آب", icon: CloudRain },
+  { id: "ocean", name: "امواج آرام ساحل", desc: "ریتم ملایم موج و جزر و مد", icon: Waves },
+  { id: "fire", name: "شومینه گرم", desc: "شعله آرام و ترق‌تروق چوب", icon: Flame },
+  { id: "brown", name: "نویز قهوه‌ای مخملی", desc: "عمق آرام برای حذف شلوغی محیط", icon: AudioLines },
+  { id: "drone", name: "کاسه تبتی ذن", desc: "ضربات آرامش‌بخش با طنین فضا", icon: Sparkles },
+];
+
+const MIX_PRESETS: Array<{ label: string; mix: Partial<Record<AmbienceKind, number>> }> = [
+  { label: "باران و شومینه", mix: { rain: 0.65, fire: 0.52 } },
+  { label: "تمرکز عمیق", mix: { rain: 0.5, brown: 0.45 } },
+  { label: "ساحل و ذن", mix: { ocean: 0.6, drone: 0.45 } },
 ];
 
 const CUSTOM_PRESETS = [
@@ -65,18 +82,21 @@ export const FocusView: React.FC = () => {
   const resetTimer = usePlannerStore((s) => s.resetTimer);
   const finishStopwatch = usePlannerStore((s) => s.finishStopwatch);
   const toggleZenMode = usePlannerStore((s) => s.toggleZenMode);
+  const addToast = usePlannerStore((s) => s.addToast);
 
   const [, forceSoundTick] = useState(0);
   const bumpSound = () => forceSoundTick((x) => x + 1);
+  const [customMeta, setCustomMeta] = useState(() => getCustomAmbientMeta());
+  const [audioPanelTab, setAudioPanelTab] = useState<"ambient" | "playlist">("playlist");
+  const customFileRef = useRef<HTMLInputElement>(null);
 
-  const today = todayKey();
+  const today = usePlannerStore((s) => s.currentTodayKey) || todayKey();
   const todaySessions = data.focusSessions.filter((s) => s.date === today);
   const totalMinToday = todaySessions.reduce((a, b) => a + (Number(b.durationMin) || 0), 0);
   const openTasks = data.tasks.filter((t) => t.status !== "done");
 
   const activeSoundsCount = getActiveAmbienceCount();
 
-  // Derive H / M / S from timer.totalSec for Custom mode inputs
   const curH = Math.floor(timer.totalSec / 3600);
   const curM = Math.floor((timer.totalSec % 3600) / 60);
   const curS = timer.totalSec % 60;
@@ -85,8 +105,7 @@ export const FocusView: React.FC = () => {
     const h = Math.max(0, Math.min(23, Number.isFinite(nextH) ? nextH : 0));
     const m = Math.max(0, Math.min(59, Number.isFinite(nextM) ? nextM : 0));
     const s = Math.max(0, Math.min(59, Number.isFinite(nextS) ? nextS : 0));
-    const total = h * 3600 + m * 60 + s;
-    setTimerCustomSeconds(Math.max(1, total));
+    setTimerCustomSeconds(Math.max(1, h * 3600 + m * 60 + s));
   };
 
   const displayStr = timer.mode === "stopwatch" ? formatClock(timer.elapsedSec) : formatClock(timer.remainingSec);
@@ -100,6 +119,28 @@ export const FocusView: React.FC = () => {
       : 0;
   const dashOffset = circ * (1 - Math.max(0, Math.min(1, pct)));
   const isBreak = timer.mode === "shortBreak" || timer.mode === "longBreak";
+
+  const handleUploadCustomAmbient = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024) {
+      addToast("حجم فایل صوتی باید کمتر از ۲۵ مگابایت باشد.", { type: "warn" });
+      return;
+    }
+    try {
+      const meta = await saveCustomAmbientFile(file);
+      setCustomMeta(meta);
+      await toggleAmbience("custom");
+      bumpSound();
+      addToast(`فایل صوتی «${meta.name}» ذخیره و پخش شد.`);
+    } catch {
+      addToast("خطا در ذخیره فایل صوتی.", { type: "error" });
+    }
+  };
+
+  const customActive = isAmbienceActive("custom");
+  const customVolPct = Math.round(getAmbienceVolume("custom") * 100);
 
   return (
     <div className="max-w-[1380px] mx-auto grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
@@ -151,24 +192,9 @@ export const FocusView: React.FC = () => {
             <div className="flex items-center justify-center gap-2 sm:gap-3" dir="ltr">
               {(
                 [
-                  {
-                    label: "ساعت",
-                    val: curH,
-                    max: 23,
-                    onChange: (v: number) => updateHMS(v, curM, curS),
-                  },
-                  {
-                    label: "دقیقه",
-                    val: curM,
-                    max: 59,
-                    onChange: (v: number) => updateHMS(curH, v, curS),
-                  },
-                  {
-                    label: "ثانیه",
-                    val: curS,
-                    max: 59,
-                    onChange: (v: number) => updateHMS(curH, curM, v),
-                  },
+                  { label: "ساعت", val: curH, max: 23, onChange: (v: number) => updateHMS(v, curM, curS) },
+                  { label: "دقیقه", val: curM, max: 59, onChange: (v: number) => updateHMS(curH, v, curS) },
+                  { label: "ثانیه", val: curS, max: 59, onChange: (v: number) => updateHMS(curH, curM, v) },
                 ] as const
               ).map((unit, idx) => (
                 <React.Fragment key={unit.label}>
@@ -193,7 +219,7 @@ export const FocusView: React.FC = () => {
                           const parsed = parseInt(e.target.value, 10);
                           unit.onChange(Number.isNaN(parsed) ? 0 : parsed);
                         }}
-                        className="w-11 bg-transparent text-center font-clock text-xl font-bold text-ink-1 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        className="w-11 bg-transparent text-center font-clock text-xl font-bold text-ink-1 focus:outline-none"
                       />
                       <button
                         type="button"
@@ -306,24 +332,54 @@ export const FocusView: React.FC = () => {
         </div>
       </div>
 
-      {/* Soundscape Mixer & Sessions */}
+      {/* Soundscape Mixer, Playlists & Sessions */}
       {!timer.zenMode && (
         <div className="xl:col-span-4 flex flex-col gap-4">
           <div className="rounded-2xl surface-card p-4">
+            {/* Switch between Playlists (YouTube / Local Audio & Video) and Ambient Soundscapes */}
+            <div className="grid grid-cols-2 bg-surface-2 border border-line rounded-xl p-1 gap-1 mb-3.5">
+              <button
+                type="button"
+                onClick={() => setAudioPanelTab("playlist")}
+                className={clsx(
+                  "flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs transition",
+                  audioPanelTab === "playlist" ? "bg-surface text-ink-1 font-bold shadow-xs" : "text-ink-2 hover:text-ink-1"
+                )}
+              >
+                <ListMusic className="w-3.5 h-3.5 text-accent" />
+                <span>پلی‌لیست پخش</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAudioPanelTab("ambient")}
+                className={clsx(
+                  "flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs transition",
+                  audioPanelTab === "ambient" ? "bg-surface text-ink-1 font-bold shadow-xs" : "text-ink-2 hover:text-ink-1"
+                )}
+              >
+                <Headphones className="w-3.5 h-3.5 text-info" />
+                <span>فضای صوتی {activeSoundsCount > 0 ? `(${toFaDigits(activeSoundsCount)})` : ""}</span>
+              </button>
+            </div>
+
+            {audioPanelTab === "playlist" ? (
+              <PlaylistPanel />
+            ) : (
+            <>
             <div className="flex items-start justify-between gap-2 mb-3">
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-bold text-ink-1">
                   <Headphones className="w-4 h-4 text-info" />
-                  <span>میکسر صدای محیطی (آفلاین)</span>
+                  <span>میکسر فضای صوتی</span>
                 </h3>
                 <p className="text-[11px] text-ink-3 mt-0.5">
-                  برای پخش روی هر صدا کلیک کنید یا اسلایدر را حرکت دهید
+                  ترکیب چندلایه طبیعت و تمرکز (هم‌زمان با پلی‌لیست قابل پخش است)
                 </p>
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  title="تست خروجی صدای مرورگر"
+                  title="تست زنگ پایان تایمر"
                   onClick={() => playChimeOnce(data.settings.alarmSound)}
                   className="h-7 px-2 rounded-lg bg-surface-2 hover:bg-elevated border border-line text-[11px] text-ink-2 hover:text-ink-1 inline-flex items-center gap-1"
                 >
@@ -343,6 +399,23 @@ export const FocusView: React.FC = () => {
               </div>
             </div>
 
+            {/* Quick Atmospheric Mix Presets */}
+            <div className="flex items-center flex-wrap gap-1.5 mb-3">
+              {MIX_PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={async () => {
+                    await applyAmbiencePreset(p.mix);
+                    bumpSound();
+                  }}
+                  className="h-7 px-2.5 rounded-lg bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-2 hover:text-ink-1 transition"
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
             <div className="flex flex-col gap-2">
               {SOUNDS.map((s) => {
                 const Icon = s.icon;
@@ -358,8 +431,8 @@ export const FocusView: React.FC = () => {
                   >
                     <button
                       type="button"
-                      onClick={() => {
-                        toggleAmbience(s.id);
+                      onClick={async () => {
+                        await toggleAmbience(s.id);
                         bumpSound();
                       }}
                       className="w-full flex items-center justify-between gap-2.5 text-right"
@@ -383,11 +456,11 @@ export const FocusView: React.FC = () => {
 
                       <span
                         className={clsx(
-                          "px-2 py-0.5 rounded-full text-[10.5px] font-bold shrink-0",
+                          "px-2 py-0.5 rounded-full text-[10.5px] font-bold font-tnum shrink-0",
                           active ? "bg-accent text-accent-fg" : "bg-surface-2 text-ink-3"
                         )}
                       >
-                        {active ? `در حال پخش · ${toFaDigits(volPct)}%` : "خاموش"}
+                        {active ? `پخش · ${toFaDigits(volPct)}%` : "خاموش"}
                       </span>
                     </button>
 
@@ -406,7 +479,100 @@ export const FocusView: React.FC = () => {
                   </div>
                 );
               })}
+
+              {/* Custom Real Audio Track Slot (MP3 / WAV / OGG stored offline in IndexedDB) */}
+              <div
+                className={clsx(
+                  "flex flex-col gap-2 p-3 rounded-xl border transition",
+                  customActive ? "bg-accent-soft border-accent-border" : "bg-app border-line hover:border-line-strong"
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!customMeta) {
+                        customFileRef.current?.click();
+                        return;
+                      }
+                      await toggleAmbience("custom");
+                      bumpSound();
+                    }}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-right"
+                  >
+                    <span
+                      className={clsx(
+                        "w-9 h-9 rounded-xl border inline-flex items-center justify-center shrink-0 transition",
+                        customActive
+                          ? "bg-accent text-accent-fg border-accent"
+                          : "bg-surface border-line text-ink-2"
+                      )}
+                    >
+                      <Music className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-ink-1 truncate">
+                        {customMeta ? customMeta.name : "فایل صوتی دلخواه شما"}
+                      </div>
+                      <div className="text-[11px] text-ink-3 truncate">
+                        {customMeta ? "پخش حلقه‌ای آفلاین (ذخیره دائم)" : "آپلود صدای باران واقعی یا موزیک Lo-Fi"}
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      title="انتخاب فایل صوتی"
+                      onClick={() => customFileRef.current?.click()}
+                      className="h-7 px-2 rounded-lg bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1 inline-flex items-center gap-1"
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>{customMeta ? "تغییر" : "آپلود"}</span>
+                    </button>
+                    {customMeta && (
+                      <button
+                        type="button"
+                        title="حذف فایل"
+                        onClick={async () => {
+                          await removeCustomAmbientFile();
+                          setCustomMeta(null);
+                          bumpSound();
+                          addToast("فایل صوتی دلخواه حذف شد.");
+                        }}
+                        className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-danger hover:bg-danger-soft"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {customMeta && (
+                  <input
+                    type="range"
+                    min={5}
+                    max={100}
+                    value={customVolPct}
+                    onChange={(e) => {
+                      setAmbienceVolume("custom", Number(e.target.value) / 100, true);
+                      bumpSound();
+                    }}
+                    className="sb-range w-full"
+                  />
+                )}
+
+                <input
+                  ref={customFileRef}
+                  type="file"
+                  accept="audio/*"
+                  onChange={handleUploadCustomAmbient}
+                  className="hidden"
+                />
+              </div>
             </div>
+            </>
+            )}
           </div>
 
           <div className="rounded-2xl surface-card p-4">

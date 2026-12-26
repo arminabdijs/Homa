@@ -3,7 +3,10 @@ import type {
   DayData,
   GoogleProfile,
   HabitFrequency,
+  MediaItem,
+  MediaPlaylist,
   PlannerSettings,
+  RepeatMode,
   PlannerState,
   ProjectStatus,
   RecurrenceType,
@@ -36,6 +39,7 @@ import {
 } from "../lib/storage";
 import { getStoredProfile, initGoogleSync, scheduleGooglePush, signInGoogle } from "../lib/googleSync";
 import { playAlarmLoop, stopAlarm } from "../lib/audio";
+import { deleteLocalMediaFile } from "../lib/mediaVault";
 import { decryptPayload, isEncryptedEnvelope, safeJsonParse } from "../lib/security";
 
 const TIMER_STORAGE_KEY = "sb_os_v2_timer";
@@ -79,6 +83,20 @@ function loadTimerSnapshot(fallbackPomoSec: number): Partial<TimerState> | null 
   } catch {
     return null;
   }
+}
+
+
+export interface MediaPlayerState {
+  activePlaylistId: string | null;
+  activeItem: MediaItem | null;
+  playing: boolean;
+  audioOnly: boolean;
+  shuffle: boolean;
+  repeat: RepeatMode;
+  volume: number;
+  playbackRate: number;
+  currentTime: number;
+  duration: number;
 }
 
 export interface TimerState {
@@ -148,6 +166,7 @@ interface PlannerStore {
   googleProfile: GoogleProfile | null;
 
   timer: TimerState;
+  mediaPlayer: MediaPlayerState;
 
   boot: () => Promise<void>;
   setRoute: (r: RouteId) => void;
@@ -272,6 +291,30 @@ interface PlannerStore {
   toggleZenMode: () => void;
   tickTimer: () => void;
   dismissTimerAlarm: (switchNext: boolean) => void;
+
+  // Playlists & Media Player
+  createPlaylist: (input: { title: string; category: string; description?: string; color: string; youtubePlaylistId?: string; items?: MediaItem[] }) => string;
+  updatePlaylist: (playlistId: string, patch: Partial<Pick<MediaPlaylist, "title" | "category" | "description" | "color">>) => void;
+  deletePlaylist: (playlistId: string) => void;
+  addMediaItemsToPlaylist: (playlistId: string, items: MediaItem[]) => void;
+  removeMediaItemFromPlaylist: (playlistId: string, itemId: string) => void;
+  moveMediaItem: (playlistId: string, itemId: string, dir: "up" | "down") => void;
+  updateMediaItemNotes: (playlistId: string | null, itemId: string, notes: string) => void;
+  recordYouTubeHistory: (item: MediaItem) => void;
+  clearYouTubeHistory: () => void;
+
+  playMediaItem: (item: MediaItem, playlistId?: string | null, opts?: { audioOnly?: boolean }) => void;
+  playNextMedia: () => void;
+  playPrevMedia: () => void;
+  setMediaPlaying: (playing: boolean) => void;
+  setMediaAudioOnly: (audioOnly: boolean) => void;
+  toggleMediaShuffle: () => void;
+  cycleMediaRepeat: () => void;
+  setMediaVolume: (volume: number) => void;
+  setMediaPlaybackRate: (rate: number) => void;
+  setMediaProgress: (currentTime: number, duration?: number) => void;
+  stopMediaPlayer: () => void;
+
 }
 
 function applyThemeDom(theme: ThemeMode) {
@@ -393,6 +436,19 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       alarmDurationMin: 25,
     },
 
+    mediaPlayer: {
+      activePlaylistId: null,
+      activeItem: null,
+      playing: false,
+      audioOnly: false,
+      shuffle: false,
+      repeat: "all",
+      volume: 0.85,
+      playbackRate: 1,
+      currentTime: 0,
+      duration: 0,
+    },
+
     async boot() {
       const loaded = await loadInitialState();
       setPreferredTimezone(loaded.settings.timezone || "auto");
@@ -416,7 +472,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
       applyThemeDom(loaded.settings.theme || "dark");
       const hashRoute = window.location.hash.replace(/^#/, "") as RouteId;
-      const validRoutes: RouteId[] = ["today", "tasks", "calendar", "focus", "projects", "habits", "notes", "analytics", "settings"];
+      const validRoutes: RouteId[] = ["today", "tasks", "calendar", "focus", "projects", "habits", "notes", "analytics", "youtube", "settings"];
       const initialRoute = validRoutes.includes(hashRoute) ? hashRoute : "today";
       const pomoSec = (Number(loaded.settings.pomodoroMin) || 25) * 60;
 
@@ -1437,5 +1493,243 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         }
       }
     },
+
+    // --- Playlists & Media Player ---
+    createPlaylist(input) {
+      const id = uid("pl");
+      const now = Date.now();
+      commit((d) => {
+        d.playlists.unshift({
+          id,
+          title: input.title.trim() || "پلی‌لیست جدید",
+          category: input.category.trim() || "عمومی",
+          description: input.description?.trim() || "",
+          color: input.color || "#638cff",
+          items: input.items || [],
+          youtubePlaylistId: input.youtubePlaylistId,
+          createdAt: now,
+          updatedAt: now,
+        });
+      });
+      get().addToast(`پلی‌لیست «${input.title.trim()}» ساخته شد.`);
+      return id;
+    },
+
+    updatePlaylist(playlistId, patch) {
+      commit((d) => {
+        const pl = d.playlists.find((p) => p.id === playlistId);
+        if (!pl) return;
+        Object.assign(pl, patch);
+        pl.updatedAt = Date.now();
+      });
+    },
+
+    deletePlaylist(playlistId) {
+      const pl = get().data.playlists.find((p) => p.id === playlistId);
+      if (pl) {
+        pl.items.forEach((it) => {
+          if (it.localBlobKey) deleteLocalMediaFile(it.localBlobKey);
+        });
+      }
+      if (get().mediaPlayer.activePlaylistId === playlistId) {
+        get().stopMediaPlayer();
+      }
+      commit(
+        (d) => {
+          d.playlists = d.playlists.filter((p) => p.id !== playlistId);
+          d.deletedIds = { ...(d.deletedIds || {}), [playlistId]: Date.now() };
+        },
+        { undoLabel: `حذف پلی‌لیست «${pl?.title || ""}»` }
+      );
+      get().addToast("پلی‌لیست حذف شد.", { canUndo: true });
+    },
+
+    addMediaItemsToPlaylist(playlistId, items) {
+      if (!items.length) return;
+      commit((d) => {
+        let pl = d.playlists.find((p) => p.id === playlistId);
+        if (!pl) {
+          pl = d.playlists[0];
+        }
+        if (!pl) return;
+        const existingVidIds = new Set(pl.items.map((x) => x.videoId).filter(Boolean));
+        const filtered = items.filter((it) => !it.videoId || !existingVidIds.has(it.videoId));
+        if (!filtered.length) return;
+        pl.items.push(...filtered);
+        pl.updatedAt = Date.now();
+      });
+    },
+
+    removeMediaItemFromPlaylist(playlistId, itemId) {
+      const pl = get().data.playlists.find((p) => p.id === playlistId);
+      const target = pl?.items.find((x) => x.id === itemId);
+      if (target?.localBlobKey) {
+        deleteLocalMediaFile(target.localBlobKey);
+      }
+      if (get().mediaPlayer.activeItem?.id === itemId) {
+        get().stopMediaPlayer();
+      }
+      commit(
+        (d) => {
+          const p = d.playlists.find((x) => x.id === playlistId);
+          if (!p) return;
+          p.items = p.items.filter((x) => x.id !== itemId);
+          p.updatedAt = Date.now();
+        },
+        { undoLabel: "حذف مورد از پلی‌لیست" }
+      );
+    },
+
+    moveMediaItem(playlistId, itemId, dir) {
+      commit((d) => {
+        const pl = d.playlists.find((p) => p.id === playlistId);
+        if (!pl) return;
+        const idx = pl.items.findIndex((x) => x.id === itemId);
+        if (idx === -1) return;
+        const targetIdx = dir === "up" ? idx - 1 : idx + 1;
+        if (targetIdx < 0 || targetIdx >= pl.items.length) return;
+        const [item] = pl.items.splice(idx, 1);
+        pl.items.splice(targetIdx, 0, item);
+        pl.updatedAt = Date.now();
+      });
+    },
+
+    updateMediaItemNotes(playlistId, itemId, notes) {
+      commit((d) => {
+        if (playlistId) {
+          const pl = d.playlists.find((p) => p.id === playlistId);
+          const it = pl?.items.find((x) => x.id === itemId);
+          if (it) {
+            it.notes = notes;
+            it.updatedAt = Date.now();
+            pl!.updatedAt = Date.now();
+          }
+        }
+        const hist = d.youtubeHistory.find((x) => x.id === itemId || (x.videoId && x.videoId === get().mediaPlayer.activeItem?.videoId));
+        if (hist) {
+          hist.notes = notes;
+          hist.updatedAt = Date.now();
+        }
+      });
+      const cur = get().mediaPlayer.activeItem;
+      if (cur && cur.id === itemId) {
+        set((s) => ({
+          mediaPlayer: { ...s.mediaPlayer, activeItem: { ...cur, notes } },
+        }));
+      }
+    },
+
+    recordYouTubeHistory(item) {
+      commit((d) => {
+        const keyMatch = (x: MediaItem) =>
+          item.videoId ? x.videoId === item.videoId : x.id === item.id;
+        const existing = d.youtubeHistory.find(keyMatch);
+        const merged: MediaItem = {
+          ...item,
+          notes: item.notes ?? existing?.notes ?? "",
+          updatedAt: Date.now(),
+        };
+        d.youtubeHistory = [merged, ...d.youtubeHistory.filter((x) => !keyMatch(x))].slice(0, 40);
+      });
+    },
+
+    clearYouTubeHistory() {
+      commit((d) => { d.youtubeHistory = []; }, { undoLabel: "پاکسازی تاریخچه پخش" });
+      get().addToast("تاریخچه پخش پاک شد.", { canUndo: true });
+    },
+
+    playMediaItem(item, playlistId = null, opts = {}) {
+      const isAudioOnly =
+        opts.audioOnly !== undefined
+          ? opts.audioOnly
+          : item.kind === "local-audio" || item.kind === "audio-url"
+          ? true
+          : get().mediaPlayer.audioOnly;
+
+      set((s) => ({
+        mediaPlayer: {
+          ...s.mediaPlayer,
+          activePlaylistId: playlistId,
+          activeItem: item,
+          playing: true,
+          audioOnly: isAudioOnly,
+          currentTime: 0,
+          duration: item.durationSec || 0,
+        },
+      }));
+      if (item.kind === "youtube") {
+        get().recordYouTubeHistory(item);
+      }
+    },
+
+    playNextMedia() {
+      const { mediaPlayer, data } = get();
+      if (!mediaPlayer.activePlaylistId || !mediaPlayer.activeItem) return;
+      const pl = data.playlists.find((p) => p.id === mediaPlayer.activePlaylistId);
+      if (!pl || !pl.items.length) return;
+      if (mediaPlayer.repeat === "one") {
+        set((s) => ({ mediaPlayer: { ...s.mediaPlayer, currentTime: 0, playing: true } }));
+        return;
+      }
+      const curIdx = pl.items.findIndex((x) => x.id === mediaPlayer.activeItem?.id);
+      let nextIdx = curIdx + 1;
+      if (mediaPlayer.shuffle && pl.items.length > 1) {
+        do {
+          nextIdx = Math.floor(Math.random() * pl.items.length);
+        } while (nextIdx === curIdx);
+      } else if (nextIdx >= pl.items.length) {
+        if (mediaPlayer.repeat === "all") nextIdx = 0;
+        else {
+          set((s) => ({ mediaPlayer: { ...s.mediaPlayer, playing: false } }));
+          return;
+        }
+      }
+      get().playMediaItem(pl.items[nextIdx], pl.id);
+    },
+
+    playPrevMedia() {
+      const { mediaPlayer, data } = get();
+      if (!mediaPlayer.activePlaylistId || !mediaPlayer.activeItem) return;
+      const pl = data.playlists.find((p) => p.id === mediaPlayer.activePlaylistId);
+      if (!pl || !pl.items.length) return;
+      const curIdx = pl.items.findIndex((x) => x.id === mediaPlayer.activeItem?.id);
+      const prevIdx = curIdx > 0 ? curIdx - 1 : pl.items.length - 1;
+      get().playMediaItem(pl.items[prevIdx], pl.id);
+    },
+
+    setMediaPlaying: (playing) => set((s) => ({ mediaPlayer: { ...s.mediaPlayer, playing } })),
+    setMediaAudioOnly: (audioOnly) => set((s) => ({ mediaPlayer: { ...s.mediaPlayer, audioOnly } })),
+    toggleMediaShuffle: () => set((s) => ({ mediaPlayer: { ...s.mediaPlayer, shuffle: !s.mediaPlayer.shuffle } })),
+    cycleMediaRepeat: () =>
+      set((s) => ({
+        mediaPlayer: {
+          ...s.mediaPlayer,
+          repeat: s.mediaPlayer.repeat === "off" ? "all" : s.mediaPlayer.repeat === "all" ? "one" : "off",
+        },
+      })),
+    setMediaVolume: (volume) =>
+      set((s) => ({ mediaPlayer: { ...s.mediaPlayer, volume: Math.max(0, Math.min(1, volume)) } })),
+    setMediaPlaybackRate: (playbackRate) =>
+      set((s) => ({ mediaPlayer: { ...s.mediaPlayer, playbackRate } })),
+    setMediaProgress: (currentTime, duration) =>
+      set((s) => ({
+        mediaPlayer: {
+          ...s.mediaPlayer,
+          currentTime,
+          duration: duration !== undefined && Number.isFinite(duration) ? duration : s.mediaPlayer.duration,
+        },
+      })),
+    stopMediaPlayer: () =>
+      set((s) => ({
+        mediaPlayer: {
+          ...s.mediaPlayer,
+          activeItem: null,
+          activePlaylistId: null,
+          playing: false,
+          currentTime: 0,
+          duration: 0,
+        },
+      })),
+
   };
 });
