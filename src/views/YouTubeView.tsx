@@ -2385,7 +2385,7 @@ export const YouTubeView: React.FC = () => {
     setDescExpanded(false);
     setNoteCapturedSec(null);
     setCommentsSort("top");
-    fetchWatchDetails(vid, data.settings.ytProxyUrl)
+    fetchWatchDetails(vid, data.settings.ytProxyUrl, "", watchRefreshNonce > 0)
       .then((meta) => {
         if (!cancelled && meta) {
           setWatchMeta(meta);
@@ -2420,7 +2420,7 @@ export const YouTubeView: React.FC = () => {
     setCommentsContinuation("");
 
     const tid = window.setTimeout(() => {
-      fetchYouTubeComments(vid, data.settings.ytProxyUrl, "", commentsSort, preCommentsToken)
+      fetchYouTubeComments(vid, data.settings.ytProxyUrl, "", commentsSort, preCommentsToken, watchRefreshNonce > 0)
         .then((res) => {
           if (cancelled) return;
           setComments(res.comments);
@@ -3421,7 +3421,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v5.0.1)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v5.0.2)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"

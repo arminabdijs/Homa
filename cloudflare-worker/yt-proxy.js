@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v5.0.1 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v5.0.2 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -2849,8 +2849,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "5.0.1",
-            engine: "youtube-pro-threaded-replies-v5.0.1",
+            version: "5.0.2",
+            engine: "youtube-pro-complete-v5.0.2",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -4140,21 +4140,42 @@ export default {
               }
             }
 
-            // Detect pinned comment IDs & map each comment's repliesToken from commentThreadRenderer!
+            // Detect pinned comment IDs & map EVERY comment's repliesToken from commentThreadRenderer!
             const pinnedKeys = new Set();
+            const pinnedIds = new Set();
             const repliesByKey = new Map();
             const repliesById = new Map();
+
+            const extractReplyTokenFromTree = (node) => {
+              if (!node || typeof node !== "object") return "";
+              const t1 = extractContinuationToken(node);
+              if (t1) return t1;
+              const cmds = collectRenderers(node, ["continuationCommand"]);
+              for (const cmd of cmds) {
+                const tok = cmd.data?.token;
+                if (typeof tok === "string" && tok.length > 16) return tok;
+              }
+              return "";
+            };
 
             const threadNodes = collectRenderers(cmData, ["commentThreadRenderer"]);
             for (const tn of threadNodes) {
               const thr = tn.data || {};
-              const cvm = thr.commentViewModel?.commentViewModel || {};
+              // YouTube 2024-2026 uses `thr.comment.commentViewModel` (and occasionally `thr.commentViewModel.commentViewModel`)
+              const cvm =
+                thr.comment?.commentViewModel ||
+                thr.commentViewModel?.commentViewModel ||
+                thr.commentViewModel ||
+                {};
               const legacyCm = thr.comment?.commentRenderer || {};
-              const cKey = cvm.commentKey || "";
-              const cId = cvm.commentId || legacyCm.commentId || "";
-              if (cvm.pinnedText && cKey) pinnedKeys.add(cKey);
+              const cKey = String(cvm.commentKey || "").trim();
+              const cId = String(cvm.commentId || legacyCm.commentId || "").trim();
+              if (cvm.pinnedText) {
+                if (cKey) pinnedKeys.add(cKey);
+                if (cId) pinnedIds.add(cId);
+              }
               if (thr.replies) {
-                const rTok = extractContinuationToken(thr.replies);
+                const rTok = extractReplyTokenFromTree(thr.replies);
                 if (rTok) {
                   if (cKey) repliesByKey.set(cKey, rTok);
                   if (cId) repliesById.set(cId, rTok);
@@ -4164,17 +4185,41 @@ export default {
 
             const vmNodes = collectRenderers(cmData, ["commentViewModel"]);
             for (const vm of vmNodes) {
-              if (vm.data?.pinnedText && vm.data?.commentKey) pinnedKeys.add(vm.data.commentKey);
+              if (vm.data?.pinnedText) {
+                if (vm.data?.commentKey) pinnedKeys.add(vm.data.commentKey);
+                if (vm.data?.commentId) pinnedIds.add(vm.data.commentId);
+              }
             }
 
-            const payloads = collectRenderers(cmData, ["commentEntityPayload"]);
-            let comments = payloads.slice(0, 30).map((p) => {
-              const pr = p.data?.properties || {};
-              const au = p.data?.author || {};
-              const tb = p.data?.toolbar || {};
+            // Read commentEntityPayloads directly from frameworkUpdates mutations when present (preserves entityKey!)
+            const mutationList = cmData?.frameworkUpdates?.entityBatchUpdate?.mutations;
+            const payloadEntries = [];
+            if (Array.isArray(mutationList)) {
+              for (const mut of mutationList) {
+                if (mut?.payload?.commentEntityPayload) {
+                  payloadEntries.push({
+                    entityKey: String(mut.entityKey || mut.payload.commentEntityPayload.key || "").trim(),
+                    data: mut.payload.commentEntityPayload,
+                  });
+                }
+              }
+            }
+            if (!payloadEntries.length) {
+              for (const p of collectRenderers(cmData, ["commentEntityPayload"])) {
+                payloadEntries.push({
+                  entityKey: String(p.data?.key || "").trim(),
+                  data: p.data,
+                });
+              }
+            }
+
+            let comments = payloadEntries.slice(0, 30).map((entry) => {
+              const pr = entry.data?.properties || {};
+              const au = entry.data?.author || {};
+              const tb = entry.data?.toolbar || {};
               const rawText = String(pr.content?.content || "").trim();
-              const cid = pr.commentId || Math.random().toString(36).slice(2);
-              const cKey = p.data?.key || "";
+              const cid = String(pr.commentId || Math.random().toString(36).slice(2));
+              const cKey = String(entry.entityKey || entry.data?.key || "").trim();
               const rTok = (cKey && repliesByKey.get(cKey)) || repliesById.get(cid) || "";
               return {
                 id: cid,
@@ -4184,7 +4229,7 @@ export default {
                 likes: parseCompactNum(tb.likeCountNotliked || tb.likeCountLiked || "0"),
                 time: pr.publishedTime || "",
                 hearted: Boolean(tb.heartActiveTooltip),
-                pinned: Boolean(cKey && pinnedKeys.has(cKey)),
+                pinned: Boolean((cKey && pinnedKeys.has(cKey)) || pinnedIds.has(cid)),
                 verified: Boolean(au.isVerified || au.isCreator),
                 replyCount: parseCompactNum(tb.replyCount || "0"),
                 ...(rTok ? { repliesToken: rTok } : {}),
@@ -4286,7 +4331,12 @@ export default {
                 .slice(0, 40);
             }
 
-            const nextCont = extractContinuationToken(cmData);
+            let nextCont = extractContinuationToken(cmData);
+            if (!nextCont) {
+              const cmds = collectRenderers(cmData, ["continuationCommand"]);
+              const foundTok = cmds.map((x) => x.data?.token).find((t) => typeof t === "string" && t.length > 20 && t !== token);
+              if (foundTok) nextCont = foundTok;
+            }
             return jsonResponse({ replies, continuation: nextCont }, request, 200, 240);
           } catch {
             return jsonResponse({ replies: [], continuation: "" }, request, 200, 60);

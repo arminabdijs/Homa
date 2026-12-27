@@ -285,13 +285,13 @@ export function buildDirectEmbedUrl(
   startSec = 0,
   preferredQuality?: string
 ): string {
-  // Official www.youtube.com/embed with Cinema floating HUD overlay (`-180px` clip hides native chrome during video,
-  // while `controls=1` ensures native Play/Pause & Skip Ad are 100% usable whenever an ad plays!)
+  // Official www.youtube.com/embed (`controls=0` keeps clean Cinema HUD with ZERO `-180px` resize -> ZERO black screen!
+  // YouTube still renders Skip Ad natively at 100% height during ads.)
   const params = new URLSearchParams({
     enablejsapi: "1",
-    controls: "1",
+    controls: "0",
     fs: "0",
-    disablekb: "0",
+    disablekb: "1",
     rel: "0",
     hl: "fa",
     cc_lang_pref: "fa",
@@ -1281,13 +1281,16 @@ export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> 
 export async function fetchWatchDetails(
   videoId: string,
   userProxyUrl?: string,
-  continuation?: string
+  continuation?: string,
+  bypassCache = false
 ): Promise<YouTubeWatchMetadata | null> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const cont = (continuation || "").trim();
   const ck = `watch:${videoId}:${cont.slice(-16)}:${proxy}`;
-  const cached = cacheGet<YouTubeWatchMetadata>(ck);
-  if (cached) return cached;
+  if (!bypassCache) {
+    const cached = cacheGet<YouTubeWatchMetadata>(ck);
+    if (cached) return cached;
+  }
 
   if (proxy) {
     try {
@@ -1742,14 +1745,17 @@ export async function fetchYouTubeComments(
   userProxyUrl?: string,
   continuation?: string,
   sort: YouTubeCommentSort = "top",
-  preToken?: string
+  preToken?: string,
+  bypassCache = false
 ): Promise<{ comments: YouTubeComment[]; disabled: boolean; continuation?: string }> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const cont = (continuation || "").trim();
   const tok = (preToken || "").trim();
   const ck = `comments:${videoId}:${sort}:${cont.slice(-16)}:${proxy}`;
-  const cached = cacheGet<{ comments: YouTubeComment[]; disabled: boolean; continuation?: string }>(ck);
-  if (cached) return cached;
+  if (!bypassCache) {
+    const cached = cacheGet<{ comments: YouTubeComment[]; disabled: boolean; continuation?: string }>(ck);
+    if (cached) return cached;
+  }
 
   if (proxy) {
     try {

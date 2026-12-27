@@ -1147,9 +1147,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
         } else if (st === 2) {
           setMediaPlaying(false);
-          // If paused during an ad or before main video started, YouTube's embed ad player often freezes!
-          // Flag `isAdPaused` so the instant Rescue / Continue button appears cleanly!
-          if (adActiveRef.current || !hasRealStartedLocal || curTimeRef.current < 2) {
+          // If paused during an active ad, flag `isAdPaused` so 1-click Rescue / Space immediately resumes!
+          if (adActiveRef.current) {
             setIsAdPaused(true);
             return;
           }
@@ -1486,6 +1485,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setManualAdMode(false);
     setEmbedErrorCode(null);
     setErrorMsg("");
+    setCaptionsFetched(false);
     setReloadTick((t) => t + 1);
   }, [reloadNonce]);
 
@@ -1660,7 +1660,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         window.clearTimeout(resumeWatchdogRef.current);
         resumeWatchdogRef.current = null;
       }
-      if (isAdPaused) {
+      if (isAdPaused || adActiveRef.current) {
         recoverFromPausedAd(true);
         return;
       }
@@ -1668,8 +1668,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         sendYtCommand("pauseVideo");
         setMediaPlaying(false);
       } else {
+        const beforeSec = curTimeRef.current;
         sendYtCommand("playVideo");
         setMediaPlaying(true);
+        // Smart 850ms Strict-Paused-Ad Watchdog:
+        // - Normal video on slow internet transitions immediately from 2 -> 3 (buffering) -> never triggers!
+        // - Frozen paused YouTube ad IGNORES `playVideo` and stays strictly at state === 2 (paused)!
+        // -> Auto-recovers cleanly at exact saved timestamp so paused ads NEVER stay stuck!
+        resumeWatchdogRef.current = window.setTimeout(() => {
+          resumeWatchdogRef.current = null;
+          if (stateRef.current === 2 && Math.abs(curTimeRef.current - beforeSec) < 0.05) {
+            recoverFromPausedAd(true);
+          }
+        }, 850);
       }
     }
   };
@@ -1976,7 +1987,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   // Sleek Cinema Pause Shield masks YouTube's messy "More videos" pause shelf cleanly!
   const showEmbedPauseShield = Boolean(
-    useOfficialEmbed && hasRealVideoStarted && curTimeRef.current >= 2 && !mpPlaying && !adPassThrough && !pipActive && !embedErrorCode && autoNextCountdown === null
+    useOfficialEmbed && hasRealVideoStarted && !mpPlaying && !adPassThrough && !pipActive && !embedErrorCode && autoNextCountdown === null
   );
 
   const showCinemaHud = Boolean(hasControllablePlayer && !adPassThrough && !pipActive && !embedErrorCode && !errorMsg);
@@ -2308,18 +2319,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   } catch {}
                 }
               }}
-              style={
-                adPassThrough
-                  ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
-                  : {
-                      position: "absolute",
-                      left: 0,
-                      width: "100%",
-                      top: "-180px",
-                      height: "calc(100% + 360px)",
-                      pointerEvents: "none",
-                    }
-              }
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                pointerEvents: adPassThrough ? "auto" : "none",
+              }}
               className="border-0 block"
             />
 
@@ -2380,7 +2386,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               <div
                 onClick={handleStageClick}
                 onMouseMove={bumpHud}
-                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/28 animate-fade"
+                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/48 backdrop-blur-[2px] animate-fade"
               >
                 <button
                   type="button"
@@ -2614,11 +2620,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       type="button"
                       onClick={() => {
                         setSettingsOpen(false);
-                        setManualAdMode(true);
+                        recoverFromPausedAd(true);
                       }}
                       className="w-full px-2.5 py-2 rounded-xl bg-white/8 hover:bg-white/15 text-[11px] font-bold text-white/85 text-center transition"
                     >
-                      تغییر مستقیم از چرخ‌دنده بومی یوتیوب
+                      اعمال فوری کیفیت با رفرش در همین ثانیه
                     </button>
                   </div>
                 </>
