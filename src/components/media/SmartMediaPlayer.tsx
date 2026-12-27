@@ -9,6 +9,7 @@ import {
   FastForward,
   Gauge,
   Headphones,
+  Languages,
   Loader2,
   Maximize,
   Maximize2,
@@ -38,7 +39,9 @@ import type { MediaItem, YouTubeEngineMode } from "../../types/planner";
 import { getLocalMediaUrl } from "../../lib/mediaVault";
 import {
   buildDirectEmbedUrl,
+  buildSubtitleFetchUrl,
   fetchSubtitleCues,
+  SUBTITLE_TRANSLATE_LANGUAGES,
   fetchYouTubeCaptions,
   formatDuration,
   getFastThumbnailUrl,
@@ -76,8 +79,47 @@ function buildSameOriginPipUrl(videoId: string, playlistId?: string, startSec = 
   return base.toString();
 }
 
-type SettingsPanel = "root" | "quality" | "speed" | "subtitles";
+type SettingsPanel = "root" | "quality" | "speed" | "subtitles" | "subtitle-translate";
 type SubtitleSize = "sm" | "md" | "lg";
+type SubtitleBgStyle = "youtube" | "solid" | "outline";
+
+const SUB_TLANG_KEY = "sb_yt_sub_tlang_v1";
+const SUB_ENABLED_KEY = "sb_yt_sub_enabled_v1";
+const SUB_SIZE_KEY = "sb_yt_sub_size_v1";
+const SUB_BG_KEY = "sb_yt_sub_bg_v1";
+
+function loadSavedSubTranslateLang(): string {
+  try {
+    const v = localStorage.getItem(SUB_TLANG_KEY);
+    // Always default to Persian ("fa") unless the user explicitly changed it!
+    if (v && v.trim()) return v.trim();
+  } catch {}
+  return "fa";
+}
+
+function loadSavedSubEnabled(): boolean {
+  try {
+    return localStorage.getItem(SUB_ENABLED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function loadSavedSubSize(): SubtitleSize {
+  try {
+    const v = localStorage.getItem(SUB_SIZE_KEY);
+    if (v === "sm" || v === "md" || v === "lg") return v;
+  } catch {}
+  return "md";
+}
+
+function loadSavedSubBg(): SubtitleBgStyle {
+  try {
+    const v = localStorage.getItem(SUB_BG_KEY);
+    if (v === "youtube" || v === "solid" || v === "outline") return v;
+  } catch {}
+  return "youtube";
+}
 
 /* =========================================================================
    1. UNIFIED YOUTUBE-INSPIRED CINEMA PROGRESS BAR (v30 Signature Design — Polished & Glitch-Free)
@@ -269,43 +311,126 @@ const BilingualSubtitleOverlay: React.FC<{
   cues: SubtitleCue[];
   enabled: boolean;
   size: SubtitleSize;
+  bgStyle: SubtitleBgStyle;
+  isFullscreen: boolean;
   controlsVisible: boolean;
-}> = ({ cues, enabled, size, controlsVisible }) => {
-  const currentTime = usePlannerStore((s) => s.mediaPlayer.currentTime);
+  curTimeRef: React.RefObject<number>;
+  curTimeUpdatedAtRef: React.RefObject<number>;
+  playing: boolean;
+  playbackRate: number;
+  getNativeMediaEl: () => HTMLMediaElement | null;
+  forceRtl?: boolean;
+}> = ({
+  cues,
+  enabled,
+  size,
+  bgStyle,
+  isFullscreen,
+  controlsVisible,
+  curTimeRef,
+  curTimeUpdatedAtRef,
+  playing,
+  playbackRate,
+  getNativeMediaEl,
+  forceRtl,
+}) => {
+  const [liveTime, setLiveTime] = useState<number>(0);
+
+  // Sub-100ms high-precision subtitle clock (interpolates smoothly between YouTube's 250ms infoDelivery ticks!)
+  useEffect(() => {
+    if (!enabled || !cues.length) return;
+    const sample = () => {
+      const el = getNativeMediaEl();
+      if (el && Number.isFinite(el.currentTime)) {
+        setLiveTime(el.currentTime);
+        return;
+      }
+      const base = curTimeRef.current || 0;
+      const updatedAt = curTimeUpdatedAtRef.current || 0;
+      let t = base;
+      if (playing && updatedAt > 0) {
+        const elapsedSec = Math.min(0.45, Math.max(0, (performance.now() - updatedAt) / 1000));
+        t = base + elapsedSec * (playbackRate || 1);
+      }
+      setLiveTime(t);
+    };
+    sample();
+    const tid = window.setInterval(sample, 90);
+    return () => window.clearInterval(tid);
+  }, [enabled, cues.length, playing, playbackRate, curTimeRef, curTimeUpdatedAtRef, getNativeMediaEl]);
+
   if (!enabled || !cues.length) return null;
 
-  const t = currentTime || 0;
-  let activeText = "";
-  for (let i = 0; i < cues.length; i++) {
-    const c = cues[i];
-    if (t >= c.start && t <= c.end) {
-      activeText = c.text;
-      break;
+  // Fast binary search for the exact active YouTube cue
+  const t = liveTime;
+  let lo = 0;
+  let hi = cues.length - 1;
+  let idx = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (cues[mid].start <= t) {
+      idx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
     }
-    if (c.start > t) break;
+  }
+
+  let activeText = "";
+  if (idx >= 0 && t <= cues[idx].end + 0.05) {
+    activeText = cues[idx].text;
   }
   if (!activeText) return null;
 
   const bidi = getBidiTextClasses(activeText);
-  const sizeCls =
-    size === "sm" ? "text-xs sm:text-sm" : size === "lg" ? "text-base sm:text-xl" : "text-sm sm:text-base";
+  const dir = forceRtl ? "rtl" : bidi.dir;
+  const fontCls = dir === "rtl" ? "font-fa" : "font-en";
+  const lines = activeText
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  if (!lines.length) return null;
+
+  // Authentic YouTube responsive caption typography (scales cleanly in Theater & Fullscreen!)
+  const sizeCls = isFullscreen
+    ? size === "sm"
+      ? "text-[16px] sm:text-[18px] leading-[1.55]"
+      : size === "lg"
+      ? "text-[24px] sm:text-[28px] leading-[1.45]"
+      : "text-[20px] sm:text-[23px] leading-[1.5]"
+    : size === "sm"
+    ? "text-[12.5px] sm:text-[14px] leading-[1.55]"
+    : size === "lg"
+    ? "text-[18px] sm:text-[21px] leading-[1.45]"
+    : "text-[14.5px] sm:text-[17px] leading-[1.5]";
+
+  const lineBgCls =
+    bgStyle === "solid"
+      ? "bg-black/95 px-2.5 py-[2px] rounded-[4px]"
+      : bgStyle === "outline"
+      ? "bg-transparent px-1 py-0 [text-shadow:0_2px_4px_rgba(0,0,0,0.95),0_0_8px_rgba(0,0,0,0.95),1px_1px_0_#000,-1px_-1px_0_#000]"
+      : "bg-[#080808]/[0.78] px-2.5 py-[2px] rounded-[4px] [text-shadow:0_1px_2px_rgba(0,0,0,0.8)]";
 
   return (
     <div
       className={clsx(
-        "pointer-events-none absolute inset-x-4 z-30 flex justify-center transition-all duration-200",
-        controlsVisible ? "bottom-[84px] sm:bottom-[92px]" : "bottom-6 sm:bottom-8"
+        "pointer-events-none absolute inset-x-3 sm:inset-x-6 z-30 flex flex-col items-center transition-all duration-200 select-none",
+        controlsVisible ? "bottom-[76px] sm:bottom-[86px]" : "bottom-4 sm:bottom-6"
       )}
     >
-      <div
-        dir={bidi.dir}
-        className={clsx(
-          bidi.className,
-          sizeCls,
-          "px-3.5 py-1.5 rounded-xl bg-black/82 backdrop-blur-xs text-white font-semibold leading-relaxed text-center max-w-[88%] whitespace-pre-line shadow-[0_2px_12px_rgba(0,0,0,0.7)]"
-        )}
-      >
-        {activeText}
+      <div dir={dir} className={clsx(fontCls, sizeCls, "flex flex-col items-center gap-[3px] max-w-[92%] text-center")}>
+        {lines.map((line, i) => (
+          <span
+            key={i}
+            className={clsx(
+              "inline-block text-white font-medium tracking-normal",
+              lineBgCls
+            )}
+          >
+            {line}
+          </span>
+        ))}
       </div>
     </div>
   );
@@ -402,11 +527,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const widgetIdRef = useRef<number>(_ytWidgetCounter++);
 
   const curTimeRef = useRef<number>(0);
+  const curTimeUpdatedAtRef = useRef<number>(0);
   const durRef = useRef<number>(item.durationSec || 0);
   const maxMainDurRef = useRef<number>(item.durationSec || 0);
   const lastSeekAtRef = useRef<number>(0);
   const manualAdTimerRef = useRef<number | null>(null);
   const resumeWatchdogRef = useRef<number | null>(null);
+  const adActiveRef = useRef<boolean>(false);
   const stateRef = useRef<number>(-1);
   const mpPlayingRef = useRef<boolean>(mpPlaying);
   mpPlayingRef.current = mpPlaying;
@@ -465,15 +592,38 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [gestureFlash, setGestureFlash] = useState<"play" | "pause" | "-10" | "+10" | null>(null);
   const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(null);
 
-  // Subtitles State (lazy loaded on CC / Settings click — 0ms startup impact + YouTube native CC fallback!)
+  // Subtitles State — exact YouTube captions + persistent Auto-Translate defaulted ALWAYS to Persian ("fa")!
   const [subtitleTracks, setSubtitleTracks] = useState<YouTubeSubtitleTrack[]>([]);
   const [captionsFetched, setCaptionsFetched] = useState(false);
   const [loadingCaptions, setLoadingCaptions] = useState(false);
   const [selectedSubCode, setSelectedSubCode] = useState<string>("");
-  const [subtitlesEnabled, setSubtitlesEnabled] = useState<boolean>(false);
+  const [subtitlesEnabled, setSubtitlesEnabled] = useState<boolean>(() => loadSavedSubEnabled());
+  const [translateLang, setTranslateLang] = useState<string>(() => loadSavedSubTranslateLang());
   const [ytNativeCcActive, setYtNativeCcActive] = useState<boolean>(false);
-  const [subtitleSize, setSubtitleSize] = useState<SubtitleSize>("md");
+  const [subtitleSize, setSubtitleSize] = useState<SubtitleSize>(() => loadSavedSubSize());
+  const [subtitleBg, setSubtitleBg] = useState<SubtitleBgStyle>(() => loadSavedSubBg());
   const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
+  const [loadingSubCues, setLoadingSubCues] = useState(false);
+
+  const updateSubtitlesEnabled = (next: boolean) => {
+    setSubtitlesEnabled(next);
+    try { localStorage.setItem(SUB_ENABLED_KEY, next ? "1" : "0"); } catch {}
+  };
+
+  const updateTranslateLang = (lang: string) => {
+    setTranslateLang(lang);
+    try { localStorage.setItem(SUB_TLANG_KEY, lang); } catch {}
+  };
+
+  const updateSubtitleSize = (sz: SubtitleSize) => {
+    setSubtitleSize(sz);
+    try { localStorage.setItem(SUB_SIZE_KEY, sz); } catch {}
+  };
+
+  const updateSubtitleBg = (bg: SubtitleBgStyle) => {
+    setSubtitleBg(bg);
+    try { localStorage.setItem(SUB_BG_KEY, bg); } catch {}
+  };
 
   // A-B Segment Loop
   const [loopA, setLoopA] = useState<number | null>(null);
@@ -595,6 +745,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setYtBridgeReady(false);
     setYtIframeLoaded(false);
     setHasRealVideoStarted(false);
+    adActiveRef.current = false;
     setIsAdPlaying(false);
     setManualAdMode(false);
     if (manualAdTimerRef.current) { window.clearTimeout(manualAdTimerRef.current); manualAdTimerRef.current = null; }
@@ -608,8 +759,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setCaptionsFetched(false);
     setSubtitleCues([]);
     setSelectedSubCode("");
-    setSubtitlesEnabled(false);
     setYtNativeCcActive(false);
+    curTimeUpdatedAtRef.current = 0;
     endedFiredRef.current = false;
     reportedStartRef.current = false;
     lastUiTickSecRef.current = -1;
@@ -712,6 +863,25 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   }, [item.id, item.kind, item.videoId, item.playlistId, item.localBlobKey, item.url, wantRelayStream, ytProxyUrl, reloadTick, preResolvedStream]);
 
+  const pickBestSubtitleTrack = (tracks: YouTubeSubtitleTrack[], targetLang: string): YouTubeSubtitleTrack | null => {
+    if (!tracks.length) return null;
+    const tgt = (targetLang || "").toLowerCase();
+    // 1. If a manual track already exists in the exact target language (e.g. native Persian), use it directly!
+    if (tgt && tgt !== "off") {
+      const nativeManual = tracks.find((t) => !t.isAuto && t.code.toLowerCase().startsWith(tgt));
+      if (nativeManual) return nativeManual;
+      const nativeAny = tracks.find((t) => t.code.toLowerCase().startsWith(tgt));
+      if (nativeAny) return nativeAny;
+    }
+    // 2. Otherwise pick the cleanest source track (manual English > any manual > auto English > first track) for YouTube Auto-Translate!
+    return (
+      tracks.find((t) => !t.isAuto && t.code.toLowerCase().startsWith("en")) ||
+      tracks.find((t) => !t.isAuto) ||
+      tracks.find((t) => t.code.toLowerCase().startsWith("en")) ||
+      tracks[0]
+    );
+  };
+
   const ensureCaptionsLoaded = async (): Promise<YouTubeSubtitleTrack[]> => {
     if (captionsFetched) return subtitleTracks;
     if (!item.videoId) return [];
@@ -726,22 +896,65 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
+  // Auto-load captions on video switch whenever the user has CC turned ON (exact YouTube behavior!)
+  useEffect(() => {
+    if (!subtitlesEnabled || !item.videoId || captionsFetched) return;
+    let cancelled = false;
+    setLoadingCaptions(true);
+    fetchYouTubeCaptions(item.videoId, ytProxyUrl)
+      .then((tracks) => {
+        if (cancelled) return;
+        setSubtitleTracks(tracks);
+        setCaptionsFetched(true);
+        if (tracks.length > 0) {
+          const best = pickBestSubtitleTrack(tracks, translateLang);
+          if (best) setSelectedSubCode(best.code);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCaptions(false);
+      });
+    return () => { cancelled = true; };
+  }, [subtitlesEnabled, item.videoId, captionsFetched, ytProxyUrl, translateLang]);
+
   const activeSubtitleTrack = useMemo(
-    () => subtitleTracks.find((t) => t.code === selectedSubCode) || null,
-    [subtitleTracks, selectedSubCode]
+    () => subtitleTracks.find((t) => t.code === selectedSubCode) || pickBestSubtitleTrack(subtitleTracks, translateLang),
+    [subtitleTracks, selectedSubCode, translateLang]
+  );
+
+  const effectiveSubtitleUrl = useMemo(() => {
+    if (!activeSubtitleTrack?.url) return "";
+    return buildSubtitleFetchUrl(activeSubtitleTrack.url, activeSubtitleTrack.code, translateLang);
+  }, [activeSubtitleTrack?.url, activeSubtitleTrack?.code, translateLang]);
+
+  const isSubtitleTranslated = Boolean(
+    activeSubtitleTrack &&
+      translateLang &&
+      translateLang !== "off" &&
+      !activeSubtitleTrack.code.toLowerCase().startsWith(translateLang.toLowerCase())
+  );
+
+  const activeTranslateMeta = useMemo(
+    () => SUBTITLE_TRANSLATE_LANGUAGES.find((l) => l.code === translateLang) || SUBTITLE_TRANSLATE_LANGUAGES[0],
+    [translateLang]
   );
 
   useEffect(() => {
-    if (!subtitlesEnabled || !activeSubtitleTrack?.url) {
+    if (!subtitlesEnabled || !effectiveSubtitleUrl) {
       setSubtitleCues([]);
       return;
     }
     let cancelled = false;
-    fetchSubtitleCues(activeSubtitleTrack.url).then((cues) => {
-      if (!cancelled) setSubtitleCues(cues);
-    });
+    setLoadingSubCues(true);
+    fetchSubtitleCues(effectiveSubtitleUrl)
+      .then((cues) => {
+        if (!cancelled) setSubtitleCues(cues);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSubCues(false);
+      });
     return () => { cancelled = true; };
-  }, [subtitlesEnabled, activeSubtitleTrack?.url]);
+  }, [subtitlesEnabled, effectiveSubtitleUrl]);
 
   const isLocalOrDirectAudio = item.kind === "local-audio" || item.kind === "audio-url";
   const isLocalOrDirectVideo = item.kind === "local-video" || item.kind === "video-url";
@@ -787,7 +1000,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (!useOfficialEmbed || !item.videoId || pipActive) return;
     let lastSaveTs = 0;
     let gotFirstMessage = false;
-    let adActiveLocal = false;
+    adActiveRef.current = false;
     let hasRealStartedLocal = false;
     let confirmedMainVidLocal = false;
 
@@ -840,7 +1053,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
 
       const markRealVideoStarted = () => {
-        if (adActiveLocal) return;
+        if (adActiveRef.current) return;
         if (!hasRealStartedLocal) {
           hasRealStartedLocal = true;
           setHasRealVideoStarted(true);
@@ -857,8 +1070,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const handleState = (st: number) => {
         stateRef.current = st;
         // Mid-roll ad transition: YouTube emits -1 (unstarted) mid-video right before an ad!
-        if (st === -1 && hasRealStartedLocal && !adActiveLocal) {
-          adActiveLocal = true;
+        if (st === -1 && hasRealStartedLocal && !adActiveRef.current) {
+          adActiveRef.current = true;
           setIsAdPlaying(true);
           return;
         }
@@ -871,13 +1084,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setEmbedErrorCode(null);
           setAutoNextCountdown(null);
           setMediaPlaying(true);
-          if (!adActiveLocal && confirmedMainVidLocal && curTimeRef.current > 0.4) {
+          if (!adActiveRef.current && confirmedMainVidLocal && curTimeRef.current > 0.4) {
             markRealVideoStarted();
           }
         } else if (st === 2) {
           setMediaPlaying(false);
           // If paused during an ad or before main video even started (< 2s), keep full YouTube iframe directly clickable!
-          if (adActiveLocal || !hasRealStartedLocal || curTimeRef.current < 2) {
+          if (adActiveRef.current || !hasRealStartedLocal || curTimeRef.current < 2) {
             return;
           }
           if (item.videoId && curTimeRef.current > 1) {
@@ -885,7 +1098,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             recordVideoWatchProgress(item.videoId, curTimeRef.current, d);
             reportYouTubeWatchProgress(item.videoId, curTimeRef.current, d, "paused", ytProxyUrl);
           }
-        } else if (st === 0 && !adActiveLocal && hasRealStartedLocal && !endedFiredRef.current) {
+        } else if (st === 0 && !adActiveRef.current && hasRealStartedLocal && !endedFiredRef.current) {
           endedFiredRef.current = true;
           setMediaPlaying(false);
           if (item.videoId) {
@@ -948,7 +1161,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (
           detectedAd === null &&
           hasRealStartedLocal &&
-          !adActiveLocal &&
+          !adActiveRef.current &&
           curTimeRef.current > 12 &&
           reportedCur >= 0 &&
           reportedCur < 2.2 &&
@@ -957,37 +1170,45 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           detectedAd = true;
         }
 
-        // 4. Confirming main video is genuinely playing (ONLY when playerState === 1 AND duration matches real video!)
+        // 3.5. Pre-roll ad signal: YouTube sends `videoLoadedFraction: 0` while a pre-roll ad plays before main video buffers!
+        const hasLoadFrac = typeof info.videoLoadedFraction === "number";
+        const loadFrac = hasLoadFrac ? (info.videoLoadedFraction as number) : -1;
+        if (detectedAd === null && !hasRealStartedLocal && pState === 1 && hasLoadFrac && loadFrac === 0) {
+          detectedAd = true;
+        }
+
+        // 4. Confirming main video is genuinely playing (ONLY when playerState === 1, buffered > 0, AND duration matches!)
         if (detectedAd === null) {
           const explicitAdEnded = info.videoData?.isAd === false || info.adState === 0;
+          const bufferedOk = !hasLoadFrac || loadFrac > 0.001;
           const durMatchesMain =
             knownMainDur > 70
               ? reportedDur > 65 && Math.abs(reportedDur - knownMainDur) <= Math.max(20, knownMainDur * 0.15)
-              : reportedDur > 65 || (reportedDur > 0 && reportedCur > 2.0 && (info.videoLoadedFraction || 0) > 0);
+              : reportedDur > 65 || (reportedDur > 0 && reportedCur > 2.0 && bufferedOk);
 
-          if (explicitAdEnded && pState === 1) {
+          if (explicitAdEnded && pState === 1 && bufferedOk) {
             confirmedMainVidLocal = true;
             detectedAd = false;
-          } else if (durMatchesMain && pState === 1 && reportedCur > 0.45) {
+          } else if (durMatchesMain && bufferedOk && pState === 1 && reportedCur > 0.65) {
             confirmedMainVidLocal = true;
             detectedAd = false;
           }
         }
 
         // Never drop out of ad mode while paused (prevents paused-ad freeze!)
-        if (detectedAd === false && pState === 2 && adActiveLocal) {
+        if (detectedAd === false && pState === 2 && adActiveRef.current) {
           detectedAd = null;
         }
 
-        if (detectedAd !== null && detectedAd !== adActiveLocal) {
-          adActiveLocal = detectedAd;
+        if (detectedAd !== null && detectedAd !== adActiveRef.current) {
+          adActiveRef.current = detectedAd;
           setIsAdPlaying(detectedAd);
           if (!detectedAd) {
             setManualAdMode(false);
           }
         }
 
-        if (adActiveLocal) {
+        if (adActiveRef.current) {
           // Keep stateRef synced during ad so watchdog knows if ad resumed/paused, without polluting real video progress
           if (typeof info.playerState === "number") stateRef.current = info.playerState;
           return;
@@ -1003,11 +1224,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (reportedCur >= 0) {
           const prevCur = curTimeRef.current;
           curTimeRef.current = reportedCur;
+          curTimeUpdatedAtRef.current = performance.now();
           const mainDurOk =
             knownMainDur > 70
               ? durRef.current > 65
               : durRef.current > 65 || (durRef.current > 0 && reportedCur > 2.0);
-          if (reportedCur > 0.45 && mainDurOk && pState === 1) {
+          if (reportedCur > 0.65 && mainDurOk && pState === 1 && (!hasLoadFrac || loadFrac > 0.001)) {
             confirmedMainVidLocal = true;
             markRealVideoStarted();
           }
@@ -1050,7 +1272,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     return () => {
       window.clearInterval(handshakeTimer);
       window.removeEventListener("message", onMessage);
-      if (!adActiveLocal && item.videoId && curTimeRef.current > 1.5) {
+      if (!adActiveRef.current && item.videoId && curTimeRef.current > 1.5) {
         const d = durRef.current || item.durationSec || 0;
         recordVideoWatchProgress(item.videoId, curTimeRef.current, d);
         reportYouTubeWatchProgress(item.videoId, curTimeRef.current, d, "paused", ytProxyUrl);
@@ -1169,6 +1391,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (useOfficialEmbed) {
       lastSeekAtRef.current = Date.now();
       curTimeRef.current = sec;
+      curTimeUpdatedAtRef.current = performance.now();
       sendYtCommand("seekTo", [sec, true]);
       sendYtCommand("playVideo");
       setMediaProgress(sec, durRef.current || item.durationSec || 0);
@@ -1244,6 +1467,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (el) {
       el.currentTime = clamped;
       curTimeRef.current = clamped;
+      curTimeUpdatedAtRef.current = performance.now();
       lastUiTickSecRef.current = Math.floor(clamped);
       setMediaProgress(clamped, dur);
       return;
@@ -1251,6 +1475,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (useOfficialEmbed) {
       lastSeekAtRef.current = Date.now();
       curTimeRef.current = clamped;
+      curTimeUpdatedAtRef.current = performance.now();
       lastUiTickSecRef.current = Math.floor(clamped);
       sendYtCommand("seekTo", [clamped, true]);
       setMediaProgress(clamped, dur);
@@ -1288,15 +1513,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         const beforeSec = curTimeRef.current;
         sendYtCommand("playVideo");
         setMediaPlaying(true);
-        // 550ms Anti-Freeze Watchdog: YouTube ignores `playVideo` postMessage on paused ads!
-        // If playback didn't actually start within 550ms, instantly unlock full native YouTube controls so user can Play or Skip!
+        // 350ms Anti-Freeze Watchdog: YouTube blocks `playVideo` postMessage on paused ads!
+        // If playback didn't start within 350ms, unlock YouTube's full native `controls=1` Play & Skip Ad UI immediately!
         resumeWatchdogRef.current = window.setTimeout(() => {
           resumeWatchdogRef.current = null;
           if (stateRef.current !== 1 && Math.abs(curTimeRef.current - beforeSec) < 0.08) {
+            adActiveRef.current = true;
             setIsAdPlaying(true);
+            setManualAdMode(true);
             setMediaPlaying(false);
           }
-        }, 550);
+        }, 350);
       }
     }
   };
@@ -1422,10 +1649,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
-  // Subtitles toggle: Custom WebVTT (Vazirmatn/Roboto Flex) first, automatic fallback to YouTube built-in CC!
+  // Subtitles toggle: Exact YouTube captions with Auto-Translate (default Persian) + native YouTube CC fallback!
   const handleToggleCC = async () => {
     if (subtitlesEnabled) {
-      setSubtitlesEnabled(false);
+      updateSubtitlesEnabled(false);
       return;
     }
     if (ytNativeCcActive) {
@@ -1436,16 +1663,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
     const tracks = await ensureCaptionsLoaded();
     if (tracks.length > 0) {
-      if (!selectedSubCode) {
-        const pref = tracks.find((t) => t.code.startsWith("fa")) || tracks.find((t) => t.code.startsWith("en")) || tracks[0];
-        if (pref) setSelectedSubCode(pref.code);
-      }
-      setSubtitlesEnabled(true);
+      const pref =
+        (selectedSubCode ? tracks.find((t) => t.code === selectedSubCode) : null) ||
+        pickBestSubtitleTrack(tracks, translateLang);
+      if (pref) setSelectedSubCode(pref.code);
+      updateSubtitlesEnabled(true);
       return;
     }
 
     if (useOfficialEmbed) {
       sendYtCommand("loadModule", ["captions"]);
+      if (translateLang && translateLang !== "off") {
+        sendYtCommand("setOption", ["captions", "track", { languageCode: translateLang }]);
+      }
       sendYtCommand("setOption", ["captions", "reload", true]);
       setYtNativeCcActive(true);
       return;
@@ -1841,13 +2071,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 useHlsPlayback && mpAudioOnly && "opacity-0 pointer-events-none"
               )}
             >
-              {subtitlesEnabled && activeSubtitleTrack?.url && (
+              {subtitlesEnabled && effectiveSubtitleUrl && activeSubtitleTrack && (
                 <track
-                  key={activeSubtitleTrack.url}
+                  key={effectiveSubtitleUrl}
                   kind="subtitles"
-                  src={activeSubtitleTrack.url}
-                  srcLang={activeSubtitleTrack.code}
-                  label={activeSubtitleTrack.label}
+                  src={effectiveSubtitleUrl}
+                  srcLang={isSubtitleTranslated ? translateLang : activeSubtitleTrack.code}
+                  label={isSubtitleTranslated ? activeTranslateMeta.nativeName : activeSubtitleTrack.label}
                   default={pipActive}
                 />
               )}
@@ -1946,14 +2176,36 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               className="border-0 block"
             />
 
-            {manualAdMode && (
-              <button
-                type="button"
-                onClick={toggleManualAdMode}
-                className="absolute top-3 left-3 z-30 h-8 px-3 rounded-full bg-black/80 hover:bg-accent hover:text-accent-fg border border-white/20 backdrop-blur-md text-white text-[11px] font-bold shadow-lg transition"
-              >
-                بازگشت به کنترل‌های پلیر
-              </button>
+            {(isAdPlaying || manualAdMode) && (
+              <div className="absolute top-2.5 left-2.5 z-30 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    adActiveRef.current = false;
+                    setIsAdPlaying(false);
+                    setManualAdMode(false);
+                    setReloadTick((t) => t + 1);
+                  }}
+                  title="بارگذاری مجدد پلیر در صورت گیر کردن تبلیغ"
+                  className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-white/20 border border-white/20 backdrop-blur-md text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>بارگذاری مجدد</span>
+                </button>
+                {manualAdMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      adActiveRef.current = false;
+                      setIsAdPlaying(false);
+                      setManualAdMode(false);
+                    }}
+                    className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 backdrop-blur-md text-white text-[10.5px] font-bold shadow-lg transition"
+                  >
+                    بازگشت به پلیر
+                  </button>
+                )}
+              </div>
             )}
 
             {/* Full-Stage Gesture Layer while real video plays (prevents stray hover from waking YouTube's internal overlays!) */}
@@ -1997,9 +2249,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
          ========================================================= */}
       <BilingualSubtitleOverlay
         cues={subtitleCues}
-        enabled={subtitlesEnabled && !pipActive && !isAdPlaying}
+        enabled={subtitlesEnabled && !pipActive && !adPassThrough}
         size={subtitleSize}
+        bgStyle={subtitleBg}
+        isFullscreen={isFullscreen}
         controlsVisible={hudVisible}
+        curTimeRef={curTimeRef}
+        curTimeUpdatedAtRef={curTimeUpdatedAtRef}
+        playing={mpPlaying}
+        playbackRate={useOfficialEmbed ? Math.min(2, mpPlaybackRate) : mpPlaybackRate}
+        getNativeMediaEl={activeMediaEl}
+        forceRtl={isSubtitleTranslated ? /^(fa|ar|he|ku|ur)/.test(translateLang) : undefined}
       />
 
 
@@ -2098,10 +2358,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <span className="inline-flex items-center gap-1 text-[11px] text-white/70 truncate max-w-[100px]">
                   <span className="truncate">
                     {subtitlesEnabled && activeSubtitleTrack
-                      ? activeSubtitleTrack.label
+                      ? isSubtitleTranslated
+                        ? `${activeTranslateMeta.nativeName} (ترجمه)`
+                        : activeSubtitleTrack.label
                       : ytNativeCcActive
                       ? "زیرنویس یوتیوب"
-                      : "خاموش"}
+                      : `خاموش · ${activeTranslateMeta.nativeName}`}
                   </span>
                   <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
                 </span>
@@ -2250,34 +2512,27 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <ChevronRight className="w-4 h-4" />
                 <span>زیرنویس (CC)</span>
               </button>
-              <div className="px-3.5 py-2 border-b border-white/10 flex items-center justify-between gap-2">
-                <span className="text-[11px] text-white/70">اندازه فونت:</span>
-                <div className="flex items-center gap-1">
-                  {(
-                    [
-                      ["sm", "کوچک"],
-                      ["md", "متوسط"],
-                      ["lg", "بزرگ"],
-                    ] as Array<[SubtitleSize, string]>
-                  ).map(([sz, lbl]) => (
-                    <button
-                      key={sz}
-                      type="button"
-                      onClick={() => setSubtitleSize(sz)}
-                      className={clsx(
-                        "px-2 py-0.5 rounded-md text-[10.5px] font-bold transition",
-                        subtitleSize === sz ? "bg-accent text-accent-fg" : "bg-white/10 text-white/75 hover:bg-white/20"
-                      )}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-              </div>
+
+              {/* Auto-Translate Row — ALWAYS defaults to Persian ("fa") unless user changes it! */}
+              <button
+                type="button"
+                onClick={() => setSettingsPanel("subtitle-translate")}
+                className="px-3.5 py-2.5 border-b border-white/10 bg-accent/10 hover:bg-accent/20 flex items-center justify-between gap-2 transition"
+              >
+                <span className="inline-flex items-center gap-2 font-bold text-white">
+                  <Languages className="w-4 h-4 text-accent shrink-0" />
+                  <span>ترجمه خودکار</span>
+                </span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-accent">
+                  <span>{activeTranslateMeta.nativeName}</span>
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
-                  setSubtitlesEnabled(false);
+                  updateSubtitlesEnabled(false);
                   if (ytNativeCcActive) {
                     sendYtCommand("unloadModule", ["captions"]);
                     setYtNativeCcActive(false);
@@ -2289,36 +2544,48 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <span>خاموش</span>
                 {!ccAnyActive && <Check className="w-4 h-4 text-accent" />}
               </button>
-              {loadingCaptions ? (
+
+              {loadingCaptions || loadingSubCues ? (
                 <div className="px-3.5 py-3 flex items-center justify-center gap-2 text-[11px] text-white/70">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
-                  <span>در حال دریافت زیرنویس‌ها...</span>
+                  <span>{loadingSubCues ? "در حال ترجمه و بارگذاری زیرنویس..." : "در حال دریافت زیرنویس‌ها..."}</span>
                 </div>
               ) : subtitleTracks.length > 0 ? (
-                subtitleTracks.map((tr) => (
-                  <button
-                    key={`${tr.code}_${tr.isAuto ? "a" : "m"}`}
-                    type="button"
-                    onClick={() => {
-                      if (ytNativeCcActive) {
-                        sendYtCommand("unloadModule", ["captions"]);
-                        setYtNativeCcActive(false);
-                      }
-                      setSelectedSubCode(tr.code);
-                      setSubtitlesEnabled(true);
-                      setSettingsPanel("root");
-                    }}
-                    className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between gap-2"
-                  >
-                    <span className="truncate">{tr.label}</span>
-                    {subtitlesEnabled && selectedSubCode === tr.code && <Check className="w-4 h-4 text-accent shrink-0" />}
-                  </button>
-                ))
+                subtitleTracks.map((tr) => {
+                  const isActiveTr = subtitlesEnabled && activeSubtitleTrack?.code === tr.code;
+                  return (
+                    <button
+                      key={`${tr.code}_${tr.isAuto ? "a" : "m"}`}
+                      type="button"
+                      onClick={() => {
+                        if (ytNativeCcActive) {
+                          sendYtCommand("unloadModule", ["captions"]);
+                          setYtNativeCcActive(false);
+                        }
+                        setSelectedSubCode(tr.code);
+                        updateSubtitlesEnabled(true);
+                        setSettingsPanel("root");
+                      }}
+                      className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between gap-2"
+                    >
+                      <span className="truncate">
+                        {tr.label}
+                        {translateLang && translateLang !== "off" && !tr.code.toLowerCase().startsWith(translateLang.toLowerCase())
+                          ? ` ← ${activeTranslateMeta.nativeName}`
+                          : ""}
+                      </span>
+                      {isActiveTr && <Check className="w-4 h-4 text-accent shrink-0" />}
+                    </button>
+                  );
+                })
               ) : useOfficialEmbed ? (
                 <button
                   type="button"
                   onClick={() => {
                     sendYtCommand("loadModule", ["captions"]);
+                    if (translateLang && translateLang !== "off") {
+                      sendYtCommand("setOption", ["captions", "track", { languageCode: translateLang }]);
+                    }
                     sendYtCommand("setOption", ["captions", "reload", true]);
                     setYtNativeCcActive(true);
                     setSettingsPanel("root");
@@ -2333,6 +2600,92 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   زیرنویسی برای این ویدیو موجود نیست.
                 </div>
               )}
+
+              {/* Font Size & YouTube Background Style Controls */}
+              <div className="px-3.5 py-2 border-t border-white/10 flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-white/70">اندازه فونت:</span>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        ["sm", "کوچک"],
+                        ["md", "متوسط"],
+                        ["lg", "بزرگ"],
+                      ] as Array<[SubtitleSize, string]>
+                    ).map(([sz, lbl]) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => updateSubtitleSize(sz)}
+                        className={clsx(
+                          "px-2 py-0.5 rounded-md text-[10.5px] font-bold transition",
+                          subtitleSize === sz ? "bg-accent text-accent-fg" : "bg-white/10 text-white/75 hover:bg-white/20"
+                        )}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-white/70">ظاهر زیرنویس:</span>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        ["youtube", "یوتیوب"],
+                        ["solid", "تیره"],
+                        ["outline", "ساده"],
+                      ] as Array<[SubtitleBgStyle, string]>
+                    ).map(([bg, lbl]) => (
+                      <button
+                        key={bg}
+                        type="button"
+                        onClick={() => updateSubtitleBg(bg)}
+                        className={clsx(
+                          "px-2 py-0.5 rounded-md text-[10.5px] font-bold transition",
+                          subtitleBg === bg ? "bg-accent text-accent-fg" : "bg-white/10 text-white/75 hover:bg-white/20"
+                        )}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {settingsPanel === "subtitle-translate" && (
+            <div className="flex flex-col text-xs">
+              <button
+                type="button"
+                onClick={() => setSettingsPanel("subtitles")}
+                className="px-3.5 py-2 border-b border-white/10 flex items-center gap-1.5 font-bold"
+              >
+                <ChevronRight className="w-4 h-4" />
+                <span>زبان ترجمه خودکار</span>
+              </button>
+              <div className="max-h-56 overflow-y-auto flex flex-col">
+                {SUBTITLE_TRANSLATE_LANGUAGES.map((lang) => (
+                  <button
+                    key={lang.code}
+                    type="button"
+                    onClick={() => {
+                      updateTranslateLang(lang.code);
+                      if (subtitleTracks.length > 0) {
+                        const best = pickBestSubtitleTrack(subtitleTracks, lang.code);
+                        if (best) setSelectedSubCode(best.code);
+                        updateSubtitlesEnabled(true);
+                      }
+                      setSettingsPanel("subtitles");
+                    }}
+                    className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate">{lang.label}</span>
+                    {translateLang === lang.code && <Check className="w-4 h-4 text-accent shrink-0" />}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -2478,7 +2831,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   title="زیرنویس (کلید C)"
                   className="relative w-8 h-8 rounded-full hover:bg-white/15 text-white/90 hover:text-white inline-flex items-center justify-center transition"
                 >
-                  {loadingCaptions ? <Loader2 className="w-4 h-4 animate-spin" /> : <Subtitles className="w-4 h-4" />}
+                  {loadingCaptions || loadingSubCues ? <Loader2 className="w-4 h-4 animate-spin" /> : <Subtitles className="w-4 h-4" />}
                   {ccAnyActive && <span className="absolute bottom-1 inset-x-2 h-[2.5px] rounded-full bg-[#ff0033]" />}
                 </button>
               )}

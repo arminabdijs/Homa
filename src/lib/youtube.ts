@@ -283,14 +283,15 @@ export function buildDirectEmbedUrl(
   autoplay = true,
   startSec = 0
 ): string {
-  // Official www.youtube.com/embed (keeps logged-in session & normal ad rate)
-  // Chromeless (`controls=0`, `fs=0`, `disablekb=1`): single unified Cinema progress bar with zero duplicate UI
+  // Official www.youtube.com/embed (`controls=1` keeps native Play/Pause & Skip Ad 100% usable during ads,
+  // while our Zero-Crop `-180px` vertical clip hides YouTube's top/bottom bars completely during the main video!)
   const params = new URLSearchParams({
     enablejsapi: "1",
-    controls: "0",
+    controls: "1",
     fs: "0",
-    disablekb: "1",
+    disablekb: "0",
     cc_load_policy: "0",
+    cc_lang_pref: "fa",
     rel: "0",
     iv_load_policy: "3",
     playsinline: "1",
@@ -1121,6 +1122,7 @@ export interface YouTubeSubtitleTrack {
   code: string;
   url: string;
   isAuto?: boolean;
+  isTranslatable?: boolean;
 }
 
 export interface SubtitleCue {
@@ -1129,22 +1131,69 @@ export interface SubtitleCue {
   text: string;
 }
 
+export interface SubtitleTranslateLang {
+  code: string;
+  label: string;
+  nativeName: string;
+}
+
+export const SUBTITLE_TRANSLATE_LANGUAGES: SubtitleTranslateLang[] = [
+  { code: "fa", label: "فارسی (پیش‌فرض)", nativeName: "فارسی" },
+  { code: "off", label: "خاموش (زبان اصلی ویدیو)", nativeName: "اصلی" },
+  { code: "en", label: "انگلیسی (English)", nativeName: "English" },
+  { code: "ar", label: "عربی (العربية)", nativeName: "العربية" },
+  { code: "tr", label: "ترکی (Türkçe)", nativeName: "Türkçe" },
+  { code: "de", label: "آلمانی (Deutsch)", nativeName: "Deutsch" },
+  { code: "fr", label: "فرانسوی (Français)", nativeName: "Français" },
+  { code: "es", label: "اسپانیایی (Español)", nativeName: "Español" },
+  { code: "ru", label: "روسی (Русский)", nativeName: "Русский" },
+  { code: "it", label: "ایتالیایی (Italiano)", nativeName: "Italiano" },
+  { code: "pt", label: "پرتغالی (Português)", nativeName: "Português" },
+  { code: "ja", label: "ژاپنی (日本語)", nativeName: "日本語" },
+  { code: "ko", label: "کره‌ای (한국어)", nativeName: "한국어" },
+  { code: "zh-Hans", label: "چینی (中文)", nativeName: "中文" },
+  { code: "hi", label: "هندی (हिन्दी)", nativeName: "हिन्दी" },
+  { code: "nl", label: "هلندی (Nederlands)", nativeName: "Nederlands" },
+  { code: "ku", label: "کردی (کوردی)", nativeName: "کوردی" },
+];
+
+export function buildSubtitleFetchUrl(
+  baseTrackUrl: string,
+  sourceCode: string,
+  translateLang: string
+): string {
+  if (!baseTrackUrl) return "";
+  const cleanTlang = (translateLang || "").trim();
+  const cleanSrc = (sourceCode || "").trim().toLowerCase();
+  if (!cleanTlang || cleanTlang === "off" || cleanSrc.startsWith(cleanTlang.toLowerCase())) {
+    return baseTrackUrl;
+  }
+  try {
+    const u = new URL(baseTrackUrl);
+    u.searchParams.set("tlang", cleanTlang);
+    return u.toString();
+  } catch {
+    const sep = baseTrackUrl.includes("?") ? "&" : "?";
+    return `${baseTrackUrl}${sep}tlang=${encodeURIComponent(cleanTlang)}`;
+  }
+}
+
 export async function fetchYouTubeCaptions(
   videoId: string,
   userProxyUrl?: string
 ): Promise<YouTubeSubtitleTrack[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
-  const ck = `captions:${videoId}:${proxy}`;
+  const ck = `captions2:${videoId}:${proxy}`;
   const cached = cacheGet<YouTubeSubtitleTrack[]>(ck);
-  if (cached) return cached;
+  if (cached && cached.length > 0) return cached;
   try {
-    const d = await fetchJsonTimeout<{ subtitles?: YouTubeSubtitleTrack[] }>(
+    const d = await fetchJsonWithAuthTimeout<{ subtitles?: YouTubeSubtitleTrack[] }>(
       `${proxy}/api/captions/${encodeURIComponent(videoId)}`,
-      5500
+      7500
     );
     const list = Array.isArray(d?.subtitles) ? d.subtitles : [];
-    cacheSet(ck, list, 10 * 60 * 1000);
+    if (list.length > 0) cacheSet(ck, list, 10 * 60 * 1000);
     return list;
   } catch {
     return [];
@@ -1173,6 +1222,7 @@ export function parseWebVttCues(vttRaw: string): SubtitleCue[] {
     if (!startRaw || !endRaw) continue;
     const start = parseVttTimestamp(startRaw.trim().split(/\s+/)[0]);
     const end = parseVttTimestamp(endRaw.trim().split(/\s+/)[0]);
+    if (end <= start || end - start < 0.04) continue;
     const body = lines
       .slice(timeIdx + 1)
       .join("\n")
@@ -1183,27 +1233,32 @@ export function parseWebVttCues(vttRaw: string): SubtitleCue[] {
       .replace(/&nbsp;/g, " ")
       .replace(/&#39;/g, "'")
       .replace(/&quot;/g, '"')
+      .replace(/[ \t]{2,}/g, " ")
       .trim();
-    if (!body || end <= start) continue;
-    // Deduplicate rolling auto-caption overlaps
+    if (!body) continue;
+
+    // Deduplicate YouTube rolling auto-caption lines & micro-overlaps
     const prev = cues[cues.length - 1];
-    if (prev && prev.text === body && Math.abs(prev.end - start) < 0.35) {
+    if (prev && prev.text === body && start <= prev.end + 0.35) {
       prev.end = Math.max(prev.end, end);
-    } else {
-      cues.push({ start, end, text: body });
+      continue;
     }
+    if (prev && prev.end > start && start > prev.start + 0.05) {
+      prev.end = start;
+    }
+    cues.push({ start, end, text: body });
   }
   return cues;
 }
 
 export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> {
   if (!vttUrl) return [];
-  const ck = `vtt:${vttUrl}`;
+  const ck = `vtt2:${vttUrl}`;
   const cached = cacheGet<SubtitleCue[]>(ck);
-  if (cached) return cached;
+  if (cached && cached.length > 0) return cached;
   try {
     const ctrl = new AbortController();
-    const tid = window.setTimeout(() => ctrl.abort(), 5500);
+    const tid = window.setTimeout(() => ctrl.abort(), 7500);
     try {
       const res = await fetch(vttUrl, { signal: ctrl.signal });
       if (!res.ok) return [];
@@ -1451,19 +1506,24 @@ export async function fetchFullYouTubeAccountSync(
 export async function fetchAutoGeneratedMixes(
   seedVideoIds: string[],
   userProxyUrl?: string,
-  bypassCache = false
+  bypassCache = false,
+  seedChannels: string[] = []
 ): Promise<YouTubePlaylistCard[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const clean = Array.from(new Set(seedVideoIds.filter((v) => /^[a-zA-Z0-9_-]{11}$/.test(v)))).slice(0, 5);
-  if (!proxy || !clean.length) return [];
-  const ck = `automixes2:${clean.join(",")}:${proxy}`;
+  const cleanCh = Array.from(new Set(seedChannels.map((c) => c.trim()).filter((c) => c.length >= 2 && c !== "YouTube"))).slice(0, 2);
+  if (!proxy || (!clean.length && !cleanCh.length)) return [];
+  const ck = `automixes3:${clean.join(",")}:${cleanCh.join("|").toLowerCase()}:${proxy}`;
   if (!bypassCache) {
     const cached = cacheGet<YouTubePlaylistCard[]>(ck);
     if (cached && cached.length > 0) return cached;
   }
   try {
+    const qs = new URLSearchParams();
+    if (clean.length) qs.set("vids", clean.join(","));
+    if (cleanCh.length) qs.set("channels", cleanCh.join("|"));
     const d = await fetchJsonWithAuthTimeout<{ mixes?: YouTubePlaylistCard[] }>(
-      `${proxy}/api/auto-mixes?vids=${encodeURIComponent(clean.join(","))}`,
+      `${proxy}/api/auto-mixes?${qs.toString()}`,
       9500
     );
     const list = Array.isArray(d?.mixes) ? d.mixes : [];

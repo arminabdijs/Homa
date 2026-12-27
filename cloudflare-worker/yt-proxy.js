@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v4.9.6 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.9.8 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -944,13 +944,16 @@ function mapMixOrPlaylist(originBase, nodeType, d) {
 
   if (nodeType === "lockupViewModel") {
     const ctype = String(d.contentType || "");
-    const wep =
-      d?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint ||
-      d?.rendererContext?.commandContext?.onTap?.innertubeCommand?.browseEndpoint ||
-      {};
-    const watchPid = wep?.playlistId || "";
+    const cmd = d?.rendererContext?.commandContext?.onTap?.innertubeCommand || {};
+    const wep = cmd.watchEndpoint || cmd.browseEndpoint || {};
+    const cmdUrl = String(cmd?.commandMetadata?.webCommandMetadata?.url || "");
+    const urlPid = cmdUrl.match(/[?&]list=([a-zA-Z0-9_-]+)/)?.[1] || "";
+    const urlVid = cmdUrl.match(/[?&]v=([a-zA-Z0-9_-]{11})/)?.[1] || "";
+    const isStartRadio = cmdUrl.includes("start_radio=1");
+
+    const watchPid = wep?.playlistId || urlPid || "";
     const pid = isMixPlaylistId(watchPid) ? watchPid : d.contentId || watchPid || "";
-    const startVideoId = wep?.videoId || "";
+    const startVideoId = wep?.videoId || urlVid || "";
 
     const meta = d?.metadata?.lockupMetadataViewModel;
     const title = meta?.title?.content || textOf(meta?.title) || "";
@@ -970,9 +973,11 @@ function mapMixOrPlaylist(originBase, nodeType, d) {
     const looksMix =
       isMixPlaylistId(pid) ||
       isMixPlaylistId(watchPid) ||
+      isStartRadio ||
       ctype === "LOCKUP_CONTENT_TYPE_RADIO" ||
       hasMixBadge ||
-      /^Mix\s*[-–—]/i.test(title);
+      /^(My\s+)?Mix(\s*[-–—]|$)/i.test(title) ||
+      /^میکس/.test(title);
     const looksPlaylist =
       ctype === "LOCKUP_CONTENT_TYPE_PLAYLIST" ||
       ctype === "LOCKUP_CONTENT_TYPE_PODCAST" ||
@@ -1124,6 +1129,61 @@ async function fetchYouTubeMixQueue(playlistId, videoId, originBase, env, timeou
     isMix: isMixPlaylistId(cleanPid),
     items,
   };
+}
+
+async function fetchYouTubeMixAndSidebar(playlistId, videoId, originBase, env, timeoutMs = 3400) {
+  const cleanVid = /^[a-zA-Z0-9_-]{11}$/.test(videoId || "") ? videoId : "";
+  const cleanPid = String(playlistId || (cleanVid ? `RD${cleanVid}` : "")).trim();
+  if (!cleanPid && !cleanVid) return { directMix: null, sidebarMixes: [] };
+
+  const body = {
+    ...(cleanPid ? { playlistId: cleanPid } : {}),
+    ...(cleanVid ? { videoId: cleanVid } : {}),
+    context: WEB_CONTEXT,
+  };
+  const data = await ytInnerTubeSmart("next", body, env, timeoutMs);
+
+  // 1. Direct RD queue (if YouTube generated a playlistPanelRenderer for this seed)
+  let directMix = null;
+  const panel = collectRenderers(data, ["playlistPanelRenderer"])[0]?.data || {};
+  const nodes = collectRenderers(panel.contents ? panel : data, ["playlistPanelVideoRenderer"]);
+  const seen = new Set();
+  const items = [];
+  for (const n of nodes) {
+    const v = n.data;
+    if (!v?.videoId || seen.has(v.videoId)) continue;
+    seen.add(v.videoId);
+    items.push({
+      videoId: v.videoId,
+      title: textOf(v.title) || "ویدیو",
+      channel: textOf(v.shortBylineText) || textOf(v.longBylineText) || "",
+    });
+    if (items.length >= 25) break;
+  }
+  if (items.length >= 3) {
+    const panelTitle = textOf(panel.title) || panel.titleText?.simpleText || "";
+    const artists = Array.from(new Set(items.slice(0, 6).map((x) => x.channel).filter(Boolean))).slice(0, 3);
+    const thumbVid = cleanVid || items[0].videoId;
+    directMix = {
+      playlistId: cleanPid,
+      title:
+        panelTitle && panelTitle !== "میکس یوتیوب"
+          ? panelTitle
+          : `Mix - ${items[0]?.title?.slice(0, 46) || "YouTube"}`,
+      channel: artists.length ? `${artists.join("، ")} و بیشتر` : "میکس خودکار یوتیوب",
+      videosCount: items.length,
+      thumbnail: `${originBase}/api/thumb/${thumbVid}`,
+      isMix: true,
+      startVideoId: thumbVid,
+      _sig: items.slice(0, 3).map((x) => x.videoId).sort().join(","),
+    };
+  }
+
+  // 2. ALWAYS harvest YouTube's own sidebar auto-generated Mixes (`watchNextSecondaryResultsRenderer`) from the SAME response!
+  const secPanel = collectRenderers(data, ["watchNextSecondaryResultsRenderer"])[0]?.data || data;
+  const sidebarMixes = extractMixesFromBrowse(secPanel, originBase, 6);
+
+  return { directMix, sidebarMixes };
 }
 
 // Authenticated InnerTube WRITE helper (Like, Subscribe, Watch Later, Add/Remove Playlist, Create Playlist)
@@ -1734,16 +1794,86 @@ function extractCaptionTracks(data, originBase) {
       code,
       label: isAuto ? `${name} (خودکار)` : name,
       isAuto,
+      isTranslatable: t?.isTranslatable !== false,
       url: `${originBase}/api/subtitles?url=${encodeURIComponent(baseUrl)}`,
     });
   }
   // Prefer manual subtitles over auto-generated, Persian & English first
   out.sort((a, b) => {
     const score = (x) =>
-      (x.code.startsWith("fa") ? 40 : x.code.startsWith("en") ? 30 : 10) + (x.isAuto ? 0 : 15);
+      (x.code.startsWith("fa") ? 45 : x.code.startsWith("en") ? 32 : 10) + (x.isAuto ? 0 : 18);
     return score(b) - score(a);
   });
-  return out.slice(0, 20);
+  return out.slice(0, 24);
+}
+
+function fmtVttMs(ms) {
+  const safe = Math.max(0, Math.round(Number(ms) || 0));
+  const h = Math.floor(safe / 3600000);
+  const m = Math.floor((safe % 3600000) / 60000);
+  const s = Math.floor((safe % 60000) / 1000);
+  const mil = safe % 1000;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(mil).padStart(3, "0")}`;
+}
+
+// Convert YouTube's official `fmt=json3` timedtext into exact, flicker-free WebVTT (supports `tlang=fa`!)
+function convertYouTubeJson3ToVtt(jsonObj) {
+  const events = Array.isArray(jsonObj?.events) ? jsonObj.events : [];
+  if (!events.length) return "";
+  const rawCues = [];
+
+  for (const ev of events) {
+    if (typeof ev?.tStartMs !== "number" || !Array.isArray(ev?.segs)) continue;
+    const joined = ev.segs
+      .map((s) => (typeof s?.utf8 === "string" ? s.utf8 : ""))
+      .join("")
+      .replace(/\r\n/g, "\n")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n[ \t]+/g, "\n")
+      .replace(/[ \t]{2,}/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    if (!joined) continue;
+
+    const startMs = Math.max(0, ev.tStartMs);
+    const durMs = typeof ev.dDurationMs === "number" && ev.dDurationMs > 0 ? ev.dDurationMs : 0;
+    const prev = rawCues[rawCues.length - 1];
+
+    // Merge YouTube append fragments or consecutive identical lines cleanly
+    if (ev.aAppend === 1 && prev && startMs - prev.startMs < 3500 && prev.text.length < 90) {
+      prev.text = `${prev.text}\n${joined}`.trim();
+      if (durMs > 0) prev.endMs = Math.max(prev.endMs, startMs + durMs);
+      continue;
+    }
+    if (prev && prev.text === joined && startMs <= prev.endMs + 250) {
+      if (durMs > 0) prev.endMs = Math.max(prev.endMs, startMs + durMs);
+      continue;
+    }
+
+    rawCues.push({
+      startMs,
+      endMs: durMs > 0 ? startMs + durMs : startMs + 4200,
+      text: joined,
+    });
+  }
+
+  if (!rawCues.length) return "";
+
+  // Clamp overlaps cleanly to next cue's start so subtitles match YouTube's exact crisp cadence
+  const lines = ["WEBVTT", ""];
+  for (let i = 0; i < rawCues.length; i++) {
+    const cur = rawCues[i];
+    const nxt = rawCues[i + 1];
+    let endMs = cur.endMs;
+    if (nxt && nxt.startMs > cur.startMs + 80 && endMs > nxt.startMs) {
+      endMs = nxt.startMs;
+    }
+    if (endMs <= cur.startMs + 40) endMs = cur.startMs + 500;
+    lines.push(`${fmtVttMs(cur.startMs)} --> ${fmtVttMs(endMs)}`);
+    lines.push(cur.text);
+    lines.push("");
+  }
+  return lines.join("\n");
 }
 
 function parsePlayerResponse(data, vid, engineName, originBase) {
@@ -2456,8 +2586,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "4.9.6",
-            engine: "youtube-pro-real-mixes-v4.9.6",
+            version: "4.9.8",
+            engine: "youtube-pro-exact-subtitles-v4.9.8",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -2953,11 +3083,13 @@ export default {
         }
       }
 
-      // 0.965. YOUTUBE'S OWN AUTO-GENERATED MIX PLAYLISTS FOR USER (/api/auto-mixes?vids=id1,id2,...)
+      // 0.965. YOUTUBE'S OWN AUTO-GENERATED MIX PLAYLISTS FOR USER (/api/auto-mixes?vids=id1,id2,...&channels=c1|c2)
       // Priority 1: Real Mixes from user's YouTube Home + "Mixes" chip (when YT_COOKIE active)
-      // Priority 2: Real YouTube-generated RD{videoId} & RDMM Mixes directly from YouTube InnerTube `next`!
+      // Priority 2: Direct RD{vid} queues + YouTube's sidebar auto-Mixes from the SAME `next` calls
+      // Priority 3: Real YouTube `Mix - {channel}` search mixes if seed videos weren't music!
       if ((path === "/api/auto-mixes" || path === "/api/yt-mixes") && request.method === "GET") {
         const rawVids = (url.searchParams.get("vids") || "").trim();
+        const rawChannels = (url.searchParams.get("channels") || "").trim();
         const vids = Array.from(
           new Set(
             rawVids
@@ -2966,10 +3098,28 @@ export default {
               .filter((s) => /^[a-zA-Z0-9_-]{11}$/.test(s))
           )
         ).slice(0, 5);
+        const channels = Array.from(
+          new Set(
+            rawChannels
+              .split("|")
+              .map((s) => s.trim())
+              .filter((s) => s.length >= 2)
+          )
+        ).slice(0, 2);
+
         return cachedGet(request, ctx, reqCookie ? 0 : 240, async () => {
           const seenPid = new Set();
           const seenSig = new Set();
           const mixes = [];
+
+          const pushMix = (m) => {
+            if (!m || !m.playlistId || seenPid.has(m.playlistId)) return;
+            if (m._sig && seenSig.has(m._sig)) return;
+            seenPid.add(m.playlistId);
+            if (m._sig) seenSig.add(m._sig);
+            const { _sig, ...clean } = m;
+            mixes.push(clean);
+          };
 
           // Step 1: If user has YT_COOKIE, pull YouTube's EXACT Home + "Mixes" chip playlists first!
           if (effEnv?.YT_COOKIE) {
@@ -2978,80 +3128,57 @@ export default {
               if (cfg.loggedIn) {
                 let homeData = cfg.initialHomeData;
                 if (!homeData) {
-                  const r = await ytInnerTubeAuthStrict("browse", { browseId: "FEwhat_to_watch" }, effEnv, 4000);
+                  const r = await ytInnerTubeAuthStrict("browse", { browseId: "FEwhat_to_watch" }, effEnv, 3800);
                   homeData = r.data;
                 }
                 const official = await fetchOfficialYouTubeHomeMixes(homeData, originBase, effEnv, 16);
-                for (const m of official) {
-                  if (!seenPid.has(m.playlistId)) {
-                    seenPid.add(m.playlistId);
-                    mixes.push(m);
-                  }
-                }
+                for (const m of official) pushMix(m);
               }
             } catch {}
           }
 
-          // Step 2: If fewer than 6 mixes (e.g., OAuth-only without cookie), build genuine YouTube RD{videoId} Mixes!
-          if (mixes.length < 6 && vids.length > 0) {
+          // Step 2: Parallel InnerTube `next` calls (strictly <= 5) harvesting BOTH direct RD{vid} AND sidebar YouTube Mixes!
+          if (mixes.length < 8 && vids.length > 0) {
             const hasAuthMix = Boolean(effEnv?.YT_COOKIE && authCfgCache.exp > Date.now() && authCfgCache.loggedIn);
             const seedSlice = hasAuthMix ? vids.slice(0, 4) : vids.slice(0, 5);
-            const jobs = seedSlice.map(async (vid) => {
-              const mix = await fetchYouTubeMixQueue(`RD${vid}`, vid, originBase, effEnv, 3400);
-              if (!mix.items || mix.items.length < 3) return null;
-              const artists = Array.from(new Set(mix.items.slice(0, 6).map((x) => x.channel).filter(Boolean))).slice(0, 3);
-              const firstTitle = mix.items[0]?.title || "";
-              const cleanTitle =
-                mix.title && mix.title !== "میکس یوتیوب"
-                  ? mix.title
-                  : `Mix - ${firstTitle.slice(0, 46) || "YouTube"}`;
-              return {
-                playlistId: mix.playlistId,
-                title: cleanTitle,
-                channel: artists.length ? `${artists.join("، ")} و بیشتر` : "میکس خودکار یوتیوب",
-                videosCount: mix.items.length,
-                thumbnail: `${originBase}/api/thumb/${vid}`,
-                isMix: true,
-                startVideoId: vid,
-                _sig: mix.items.slice(0, 3).map((x) => x.videoId).sort().join(","),
-              };
-            });
-
+            const jobs = seedSlice.map((vid) =>
+              fetchYouTubeMixAndSidebar(`RD${vid}`, vid, originBase, effEnv, 3400).catch(() => ({
+                directMix: null,
+                sidebarMixes: [],
+              }))
+            );
             if (hasAuthMix && !seenPid.has("RDMM")) {
               jobs.unshift(
-                fetchYouTubeMixQueue("RDMM", vids[0], originBase, effEnv, 3400)
-                  .then((mix) => {
-                    if (!mix.items || mix.items.length < 3) return null;
-                    const artists = Array.from(new Set(mix.items.slice(0, 6).map((x) => x.channel).filter(Boolean))).slice(0, 3);
-                    return {
-                      playlistId: "RDMM",
-                      title: mix.title && mix.title !== "میکس یوتیوب" ? mix.title : "My Mix",
-                      channel: artists.length ? `${artists.join("، ")} و بیشتر` : "میکس اختصاصی یوتیوب",
-                      videosCount: mix.items.length,
-                      thumbnail: `${originBase}/api/thumb/${mix.items[0].videoId}`,
-                      isMix: true,
-                      startVideoId: mix.items[0].videoId,
-                      _sig: "RDMM",
-                    };
-                  })
-                  .catch(() => null)
+                fetchYouTubeMixAndSidebar("RDMM", vids[0], originBase, effEnv, 3400).catch(() => ({
+                  directMix: null,
+                  sidebarMixes: [],
+                }))
               );
             }
 
-            const settled = await Promise.allSettled(jobs);
-            for (const r of settled) {
-              if (r.status !== "fulfilled" || !r.value) continue;
-              const m = r.value;
-              if (seenPid.has(m.playlistId) || (m._sig && seenSig.has(m._sig))) continue;
-              seenPid.add(m.playlistId);
-              if (m._sig) seenSig.add(m._sig);
-              const { _sig, ...clean } = m;
-              mixes.push(clean);
+            const settled = await Promise.all(jobs);
+            for (const res of settled) {
+              if (res.directMix) pushMix(res.directMix);
+              for (const sm of res.sidebarMixes || []) pushMix(sm);
+              if (mixes.length >= 14) break;
+            }
+          }
+
+          // Step 3: If seed videos were non-music and still < 4 mixes, harvest real YouTube Mixes via channel/artist search!
+          if (mixes.length < 4 && channels.length > 0) {
+            const searchJobs = channels.slice(0, 2).map((ch) =>
+              ytInnerTubeSmart("search", { query: `Mix ${ch}`, context: WEB_CONTEXT }, effEnv, 3200)
+                .then((d) => extractMixesFromBrowse(d, originBase, 6))
+                .catch(() => [])
+            );
+            const foundLists = await Promise.all(searchJobs);
+            for (const list of foundLists) {
+              for (const m of list) pushMix(m);
               if (mixes.length >= 12) break;
             }
           }
 
-          return jsonResponse({ mixes }, request, 200, mixes.length ? 240 : 0);
+          return jsonResponse({ mixes: mixes.slice(0, 14) }, request, 200, mixes.length ? 240 : 0);
         });
       }
 
@@ -3512,78 +3639,197 @@ export default {
       }
 
 
-      // 7.5. Real YouTube Caption Tracks Discovery (/api/captions/:videoId)
+      // 7.5. Real YouTube Caption Tracks Discovery with Multi-Client Fallback (/api/captions/:videoId)
       const capMatch = path.match(/^\/api\/captions\/([a-zA-Z0-9_-]{11})$/);
       if (capMatch) {
         const vid = capMatch[1];
         return cachedGet(request, ctx, 600, async () => {
-          try {
-            const rtCfg = await getYouTubeRuntimeConfig(effEnv?.YT_COOKIE || "");
-            const data = await ytInnerTubeSmart(
-              "player",
-              {
-                videoId: vid,
-                playbackContext: {
-                  contentPlaybackContext: {
-                    html5Preference: "HTML5_PREF_WANTS",
-                    signatureTimestamp: rtCfg.sts,
+          const tryExtract = async () => {
+            // 1. ANDROID_VR (fastest & least restricted on Cloudflare IPs for captionTracks!)
+            try {
+              const vrData = await ytInnerTube(
+                "player",
+                {
+                  videoId: vid,
+                  context: {
+                    client: {
+                      clientName: "ANDROID_VR",
+                      clientVersion: "1.61.48",
+                      deviceMake: "Oculus",
+                      deviceModel: "Quest 3",
+                      osName: "Android",
+                      osVersion: "12L",
+                      androidSdkVersion: 32,
+                      hl: "en",
+                      gl: "US",
+                    },
+                  },
+                  contentCheckOk: true,
+                  racyCheckOk: true,
+                },
+                {
+                  "User-Agent": "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                  "X-YouTube-Client-Name": "28",
+                  "X-YouTube-Client-Version": "1.61.48",
+                },
+                3800,
+                false
+              );
+              const t1 = extractCaptionTracks(vrData, originBase);
+              if (t1.length) return t1;
+            } catch {}
+
+            // 2. WEB player with live STS
+            try {
+              const rtCfg = await getYouTubeRuntimeConfig(effEnv?.YT_COOKIE || "");
+              const webData = await ytInnerTubeSmart(
+                "player",
+                {
+                  videoId: vid,
+                  playbackContext: {
+                    contentPlaybackContext: {
+                      html5Preference: "HTML5_PREF_WANTS",
+                      signatureTimestamp: rtCfg.sts,
+                    },
+                  },
+                  context: {
+                    client: {
+                      clientName: "WEB",
+                      clientVersion: rtCfg.webVersion,
+                      hl: "en",
+                      gl: "US",
+                    },
+                  },
+                  contentCheckOk: true,
+                  racyCheckOk: true,
+                },
+                effEnv,
+                4000
+              );
+              const t2 = extractCaptionTracks(webData, originBase);
+              if (t2.length) return t2;
+            } catch {}
+
+            // 3. Direct Watch HTML `ytInitialPlayerResponse` fallback
+            try {
+              const res = await fetchWithTimeout(
+                `https://www.youtube.com/watch?v=${vid}&hl=en`,
+                {
+                  headers: {
+                    Cookie: sanitizeCookieString(effEnv?.YT_COOKIE) || YT_CONSENT_COOKIE,
+                    "Accept-Language": "en-US,en;q=0.9",
+                    "User-Agent": SAFARI_UA,
                   },
                 },
-                context: {
-                  client: {
-                    clientName: "WEB",
-                    clientVersion: rtCfg.webVersion,
-                    hl: "en",
-                    gl: "US",
-                  },
-                },
-                contentCheckOk: true,
-                racyCheckOk: true,
-              },
-              effEnv,
-              4500
-            );
-            const subtitles = extractCaptionTracks(data, originBase);
-            return jsonResponse({ videoId: vid, subtitles }, request, 200, 600);
-          } catch {
-            return jsonResponse({ videoId: vid, subtitles: [] }, request, 200, 120);
-          }
+                4500
+              );
+              if (res.ok) {
+                const html = await res.text();
+                const pr =
+                  extractJsonAfter(html, "var ytInitialPlayerResponse =") ||
+                  extractJsonAfter(html, "ytInitialPlayerResponse =");
+                const t3 = extractCaptionTracks(pr, originBase);
+                if (t3.length) return t3;
+              }
+            } catch {}
+
+            return [];
+          };
+
+          const subtitles = await tryExtract();
+          return jsonResponse({ videoId: vid, subtitles }, request, 200, subtitles.length ? 600 : 0);
         });
       }
 
-      // 7.6. Clean WebVTT Subtitle Proxy (/api/subtitles?url=...)
+      // 7.6. Exact YouTube Subtitle + Official Auto-Translate Proxy (/api/subtitles?url=...&tlang=fa)
       if (path === "/api/subtitles") {
         const rawTarget = url.searchParams.get("url") || "";
+        const rawTlang = (url.searchParams.get("tlang") || "").trim();
+        const tlang = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,4})?$/.test(rawTlang) ? rawTlang : "";
         if (!isAllowedHost(rawTarget)) {
           return jsonResponse({ error: "Subtitle host not allowed" }, request, 403, 0);
         }
         return cachedGet(request, ctx, 86400, async () => {
-          const u = new URL(rawTarget);
-          u.searchParams.set("fmt", "vtt");
-          const upstream = await fetchWithTimeout(
-            u.toString(),
-            {
-              headers: {
-                "User-Agent": SAFARI_UA,
-                Referer: "https://www.youtube.com/",
-                "Accept-Language": "en-US,en;q=0.9",
-              },
-            },
-            5000
-          );
-          if (!upstream.ok) {
+          const baseU = new URL(rawTarget);
+          const srcLang = (baseU.searchParams.get("lang") || "").toLowerCase();
+          const applyTlang = Boolean(tlang && !srcLang.startsWith(tlang.toLowerCase()));
+          const subHeaders = {
+            "User-Agent": SAFARI_UA,
+            Referer: "https://www.youtube.com/",
+            "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7",
+          };
+
+          const fetchTimedText = async (fmt, useTlang) => {
+            const u = new URL(rawTarget);
+            u.searchParams.set("fmt", fmt);
+            if (useTlang && tlang) u.searchParams.set("tlang", tlang);
+            else u.searchParams.delete("tlang");
+            const res = await fetchWithTimeout(u.toString(), { headers: subHeaders }, 5500);
+            if (!res.ok) return "";
+            return await res.text();
+          };
+
+          let finalVtt = "";
+          let didTranslate = false;
+
+          // 1. Try YouTube's official `json3` format first (exact timings + clean YouTube Auto-Translate!)
+          try {
+            const jTxt = await fetchTimedText("json3", applyTlang);
+            if (jTxt && jTxt.trim().startsWith("{")) {
+              const parsed = JSON.parse(jTxt);
+              const converted = convertYouTubeJson3ToVtt(parsed);
+              if (converted) {
+                finalVtt = converted;
+                didTranslate = applyTlang;
+              }
+            }
+          } catch {}
+
+          // 2. Fallback to YouTube `vtt` format (with tlang if requested)
+          if (!finalVtt) {
+            try {
+              const vTxt = await fetchTimedText("vtt", applyTlang);
+              if (vTxt && vTxt.includes("-->")) {
+                finalVtt = vTxt.trim().startsWith("WEBVTT") ? vTxt : `WEBVTT\n\n${vTxt}`;
+                didTranslate = applyTlang;
+              }
+            } catch {}
+          }
+
+          // 3. Last-resort fallback: if `tlang` produced empty on a non-translatable track, return original captions
+          if (!finalVtt && applyTlang) {
+            try {
+              const jOrig = await fetchTimedText("json3", false);
+              if (jOrig && jOrig.trim().startsWith("{")) {
+                finalVtt = convertYouTubeJson3ToVtt(JSON.parse(jOrig));
+              }
+              if (!finalVtt) {
+                const vOrig = await fetchTimedText("vtt", false);
+                if (vOrig && vOrig.includes("-->")) {
+                  finalVtt = vOrig.trim().startsWith("WEBVTT") ? vOrig : `WEBVTT\n\n${vOrig}`;
+                }
+              }
+            } catch {}
+          }
+
+          if (!finalVtt) {
             return new Response("WEBVTT\n\n", {
               status: 200,
-              headers: { "Content-Type": "text/vtt; charset=utf-8", ...corsHeaders(request) },
+              headers: {
+                "Content-Type": "text/vtt; charset=utf-8",
+                "Cache-Control": "no-store",
+                "X-SB-Sub-Translated": "0",
+                ...corsHeaders(request),
+              },
             });
           }
-          const txt = await upstream.text();
-          const vtt = txt.trim().startsWith("WEBVTT") ? txt : `WEBVTT\n\n${txt}`;
-          return new Response(vtt, {
+
+          return new Response(finalVtt, {
             status: 200,
             headers: {
               "Content-Type": "text/vtt; charset=utf-8",
               "Cache-Control": "public, max-age=86400",
+              "X-SB-Sub-Translated": didTranslate ? "1" : "0",
               ...corsHeaders(request),
             },
           });
