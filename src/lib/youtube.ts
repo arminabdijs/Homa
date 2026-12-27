@@ -520,40 +520,50 @@ export async function fetchYouTubeOAuthSync(
     }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
-  // 3. Fetch User's Liked Videos (50 most recent)
+  // 3. Fetch User's Liked Videos (up to 3 pages = 150 videos, marked as watched since user liked them on YouTube!)
   try {
-    const qs = new URLSearchParams({
-      part: "snippet,contentDetails,statistics",
-      myRating: "like",
-      maxResults: "50",
-    });
-    const d = await ytOAuthFetch<{
-      items?: Array<{
-        id?: string;
-        snippet?: {
-          title?: string;
-          channelTitle?: string;
-          channelId?: string;
-          publishedAt?: string;
-        };
-        contentDetails?: { duration?: string };
-        statistics?: { viewCount?: string };
-      }>;
-    }>(`videos?${qs.toString()}`, accessToken, userProxyUrl);
-
-    for (const it of d.items || []) {
-      if (!it.id || it.id.length !== 11) continue;
-      likedVideos.push({
-        type: "video",
-        videoId: it.id,
-        title: it.snippet?.title || "ویدیو",
-        channel: it.snippet?.channelTitle || "",
-        channelId: it.snippet?.channelId || "",
-        durationSec: parseIsoDurationSec(it.contentDetails?.duration),
-        thumbnail: getThumbnailUrl(it.id, proxy, false),
-        views: parseInt(it.statistics?.viewCount || "0", 10) || 0,
-        uploadedText: it.snippet?.publishedAt ? it.snippet.publishedAt.slice(0, 10) : "",
+    let pageToken = "";
+    for (let page = 0; page < 3; page++) {
+      const qs = new URLSearchParams({
+        part: "snippet,contentDetails,statistics",
+        myRating: "like",
+        maxResults: "50",
+        ...(pageToken ? { pageToken } : {}),
       });
+      const d = await ytOAuthFetch<{
+        nextPageToken?: string;
+        items?: Array<{
+          id?: string;
+          snippet?: {
+            title?: string;
+            channelTitle?: string;
+            channelId?: string;
+            publishedAt?: string;
+          };
+          contentDetails?: { duration?: string };
+          statistics?: { viewCount?: string };
+        }>;
+      }>(`videos?${qs.toString()}`, accessToken, userProxyUrl);
+
+      for (const it of d.items || []) {
+        if (!it.id || it.id.length !== 11) continue;
+        const durSec = parseIsoDurationSec(it.contentDetails?.duration);
+        likedVideos.push({
+          type: "video",
+          videoId: it.id,
+          title: it.snippet?.title || "ویدیو",
+          channel: it.snippet?.channelTitle || "",
+          channelId: it.snippet?.channelId || "",
+          durationSec: durSec,
+          thumbnail: getThumbnailUrl(it.id, proxy, false),
+          views: parseInt(it.statistics?.viewCount || "0", 10) || 0,
+          uploadedText: it.snippet?.publishedAt ? it.snippet.publishedAt.slice(0, 10) : "",
+          watchedPercent: 100,
+          watchedSec: durSec,
+        });
+      }
+      if (!d.nextPageToken) break;
+      pageToken = d.nextPageToken;
     }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
@@ -1766,6 +1776,67 @@ export async function fetchYouTubePlaylistItems(
   if (cached) return cached;
 
   const now = Date.now();
+  // 1. If user is connected via Google YouTube OAuth and playlist is not an RD Mix, try Official YouTube API v3
+  //    so PRIVATE and UNLISTED personal playlists load 100% accurately!
+  if (!playlistId.startsWith("RD")) {
+    try {
+      const oauthTok = await getYouTubeAccessToken(false).catch(() => null);
+      if (oauthTok) {
+        const oauthItems: MediaItem[] = [];
+        let pageToken = "";
+        for (let pg = 0; pg < 2; pg++) {
+          const qs = new URLSearchParams({
+            part: "snippet,contentDetails",
+            playlistId,
+            maxResults: "50",
+            ...(pageToken ? { pageToken } : {}),
+          });
+          const d = await ytOAuthFetch<{
+            nextPageToken?: string;
+            items?: Array<{
+              snippet?: {
+                title?: string;
+                videoOwnerChannelTitle?: string;
+                channelTitle?: string;
+                resourceId?: { videoId?: string };
+              };
+              contentDetails?: { videoId?: string };
+            }>;
+          }>(`playlistItems?${qs.toString()}`, oauthTok, userProxyUrl);
+
+          for (const it of d.items || []) {
+            const vid = it.contentDetails?.videoId || it.snippet?.resourceId?.videoId || "";
+            const title = it.snippet?.title || "";
+            if (!vid || vid.length !== 11 || title === "Deleted video" || title === "Private video") continue;
+            oauthItems.push({
+              id: uid("mi"),
+              kind: "youtube",
+              title: title || "ویدیو",
+              channel: it.snippet?.videoOwnerChannelTitle || it.snippet?.channelTitle || "",
+              videoId: vid,
+              playlistId,
+              url: `https://www.youtube.com/watch?v=${vid}&list=${playlistId}`,
+              thumbnail: getThumbnailUrl(vid, proxy),
+              addedAt: now,
+              updatedAt: now,
+            });
+          }
+          if (!d.nextPageToken) break;
+          pageToken = d.nextPageToken;
+        }
+        if (oauthItems.length > 0) {
+          const res = {
+            title: "پلی‌لیست یوتیوب",
+            isMix: false,
+            items: oauthItems,
+          };
+          cacheSet(ck, res, 4 * 60 * 1000);
+          return res;
+        }
+      }
+    } catch {}
+  }
+
   if (proxy) {
     try {
       const qs = sv ? `?v=${encodeURIComponent(sv)}` : "";

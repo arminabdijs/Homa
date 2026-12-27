@@ -1,7 +1,7 @@
 {
   "name": "madar-workspace",
   "private": true,
-  "version": "10.0.0",
+  "version": "10.1.0",
   "type": "module",
   "description": "مدار — فضای هوشمند مدیریت زمان، تایم‌باکسینگ، اتاق تمرکز و یوتیوب یکپارچه",
   "scripts": {

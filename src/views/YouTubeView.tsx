@@ -1287,9 +1287,6 @@ export const YouTubeView: React.FC = () => {
   const [feedVideos, setFeedVideos] = useState<YouTubeVideoCard[]>(() => loadInstantHomeCache());
   const [syncingFullAccount, setSyncingFullAccount] = useState(false);
   const [oauthConnected, setOauthConnected] = useState<boolean>(() => hasYouTubeAccess());
-  const [connectingOAuth, setConnectingOAuth] = useState(false);
-  const [showConnectModal, setShowConnectModal] = useState(false);
-  const [lastSyncSummary, setLastSyncSummary] = useState<string>("");
   const [homeMixes, setHomeMixes] = useState<YouTubePlaylistCard[]>(() => loadInstantMixesCache());
   const [loadingMix, setLoadingMix] = useState(false);
   const [loadingAutoMixes, setLoadingAutoMixes] = useState(false);
@@ -1480,17 +1477,16 @@ export const YouTubeView: React.FC = () => {
     [watchProgressMap]
   );
 
-  // Official Per-User YouTube Data API v3 Sync (Subscriptions, Private/Public Playlists & Liked Videos)
+  // Official Per-User YouTube Data API v3 Sync (Runs automatically after unified Google Sign-In!)
   const runFullYouTubeAccountSync = useCallback(
-    async (showToast = false, openModalOnFail = false) => {
+    async (showToast = false) => {
       if (syncingFullAccount) return null;
       setSyncingFullAccount(true);
       try {
         const oauthTok = await getYouTubeAccessToken(false).catch(() => null);
         if (!oauthTok) {
-          if (openModalOnFail) setShowConnectModal(true);
           if (showToast) {
-            addToast("برای همگام‌سازی اشتراک‌ها و پلی‌لیست‌ها از پنجره «اتصال اکانت یوتیوب» به YouTube API متصل شوید.", { type: "warn" });
+            addToast("برای تازه‌سازی مستقیم از یوتیوب، از پایین منو وارد حساب گوگل شوید.", { type: "warn" });
           }
           return null;
         }
@@ -1500,12 +1496,9 @@ export const YouTubeView: React.FC = () => {
           mergeFullYouTubeAccountSync(oauthRes);
           const freshSeeds = (oauthRes.likedVideos || []).slice(0, 6).map((v) => v.videoId).filter(Boolean);
           if (freshSeeds.length) refreshAutoYouTubeMixes(freshSeeds, false).catch(() => {});
-          const summary = `${toFaDigits(oauthRes.subscriptions.length)} اشتراک · ${toFaDigits(oauthRes.playlists.length)} پلی‌لیست · ${toFaDigits(oauthRes.likedVideos.length)} لایک`;
-          setLastSyncSummary(summary);
-          if (showToast) addToast(`همگام‌سازی رسمی یوتیوب انجام شد: ${summary}`);
+          if (showToast) addToast(`همگام‌سازی یوتیوب انجام شد: ${toFaDigits(oauthRes.subscriptions.length)} اشتراک · ${toFaDigits(oauthRes.playlists.length)} پلی‌لیست · ${toFaDigits(oauthRes.likedVideos.length)} لایک`);
           return { ok: true };
         }
-        if (openModalOnFail) setShowConnectModal(true);
         if (showToast) {
           addToast(oauthRes?.reason || "همگام‌سازی یوتیوب انجام نشد.", { type: "warn" });
         }
@@ -1516,37 +1509,6 @@ export const YouTubeView: React.FC = () => {
     },
     [syncingFullAccount, data.settings.ytProxyUrl, mergeFullYouTubeAccountSync, addToast]
   );
-
-  const handleConnectGoogleYouTube = async () => {
-    if (connectingOAuth) return;
-    setConnectingOAuth(true);
-    try {
-      const res = await connectYouTubeAccount();
-      if (res.ok) {
-        setOauthConnected(true);
-        const tok = await getYouTubeAccessToken(false);
-        if (tok) {
-          const synced = await fetchYouTubeOAuthSync(tok, data.settings.ytProxyUrl);
-          if (synced.ok) {
-            mergeFullYouTubeAccountSync(synced);
-            const summary = `${toFaDigits(synced.subscriptions.length)} اشتراک · ${toFaDigits(synced.playlists.length)} پلی‌لیست · ${toFaDigits(synced.likedVideos.length)} لایک`;
-            setLastSyncSummary(summary);
-            addToast(`اتصال رسمی یوتیوب انجام شد: ${summary}!`);
-            // Immediately build YouTube's auto-generated Mixes from the user's real Liked Videos!
-            const likedSeedIds = synced.likedVideos.slice(0, 8).map((v) => v.videoId).filter(Boolean);
-            if (likedSeedIds.length) {
-              refreshAutoYouTubeMixes(likedSeedIds, true).catch(() => {});
-            }
-            window.setTimeout(() => refreshSmartPlaylists(true).catch(() => {}), 350);
-          } else if (synced.reason || synced.error) {
-            addToast(synced.reason || synced.error || "اطلاعات یوتیوب دریافت نشد.", { type: "warn" });
-          }
-        }
-      }
-    } finally {
-      setConnectingOAuth(false);
-    }
-  };
 
   const pickSpreadMixSeeds = useCallback(
     (extraSeedIds: string[] = []) => {
@@ -1806,7 +1768,7 @@ export const YouTubeView: React.FC = () => {
   useEffect(() => {
     if (!oauthConnected) return;
     const bootTid = window.setTimeout(() => {
-      runFullYouTubeAccountSync(false, false);
+      runFullYouTubeAccountSync(false);
     }, 1800);
     return () => window.clearTimeout(bootTid);
   }, [oauthConnected, data.settings.ytProxyUrl]);
@@ -3117,7 +3079,7 @@ export const YouTubeView: React.FC = () => {
       } else if (page === "myPlaylists") {
         await Promise.allSettled([refreshAutoYouTubeMixes([], true), refreshSmartPlaylists(true)]);
       } else if (page === "subscriptions" || page === "liked" || page === "watchLater" || page === "history") {
-        await runFullYouTubeAccountSync(true, false);
+        await runFullYouTubeAccountSync(true);
       } else {
         if (hasPersonalProfile) await loadForYouFeed(region);
         else await loadRandomFeed(region);
@@ -3432,31 +3394,12 @@ export const YouTubeView: React.FC = () => {
                   <span>علایق من</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => setShowConnectModal(true)}
-                  title="اتصال رسمی به اکانت یوتیوب (اشتراک‌ها، پلی‌لیست‌ها، لایک‌ها و تاریخچه)"
-                  className={clsx(
-                    "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-bold transition",
-                    oauthConnected
-                      ? "bg-ok-soft border-ok-border text-ok hover:bg-ok hover:text-app"
-                      : "bg-red-600 hover:bg-red-500 border-red-500 text-white shadow-xs"
-                  )}
-                >
-                  <RefreshCw className={clsx("w-3.5 h-3.5", (syncingFullAccount || connectingOAuth) && "animate-spin")} />
-                  <span>
-                    {syncingFullAccount || connectingOAuth
-                      ? "در حال همگام‌سازی..."
-                      : oauthConnected
-                      ? "متصل به اکانت یوتیوب"
-                      : "اتصال اکانت یوتیوب"}
-                  </span>
-                </button>
+
 
                 <button
                   type="button"
                   disabled={loadingFeed}
-                  onClick={() => (hasPersonalProfile ? loadForYouFeed(region) : loadRandomFeed(region))}
+                  onClick={() => { if (oauthConnected) runFullYouTubeAccountSync(false); if (hasPersonalProfile) loadForYouFeed(region); else loadRandomFeed(region); }}
                   className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
                 >
                   {hasPersonalProfile ? (
@@ -4083,7 +4026,7 @@ export const YouTubeView: React.FC = () => {
                               </div>
                             ) : (
                               <div className="text-[11px] text-ink-3 py-1.5">
-                                پلی‌لیستی همگام نشده است؛ دکمه «همگام‌سازی یوتیوب» را بزنید یا پایین یکی بسازید.
+                                هنوز پلی‌لیستی ثبت نشده است؛ از پایین یک پلی‌لیست جدید بسازید.
                               </div>
                             )}
 
@@ -5224,13 +5167,83 @@ export const YouTubeView: React.FC = () => {
                 </div>
               )}
 
-              {/* Authentic YouTube-Style Stacked Mix Cards — Full Horizontal X-Axis Scroll Rail on Home + Full Grid on Mixes-Only */}
-              {page === "home" && (homeMixes.length > 0 || activeChipId === "mixes-only") && (
+              {/* User's REAL YouTube Account Playlists (Synced directly via Official YouTube Data API v3!) */}
+              {page === "home" && activeChipId !== "mixes-only" && data.youtubeSavedPlaylists.length > 0 && (
+                <div className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <h3 className="text-xs font-bold text-ink-2 flex items-center gap-1.5">
+                      <ListVideo className="w-4 h-4 text-accent" />
+                      <span>پلی‌لیست‌های اکانت یوتیوب شما ({toFaDigits(data.youtubeSavedPlaylists.length)})</span>
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setPage("myPlaylists")}
+                      className="h-7 px-2.5 rounded-full bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-2 hover:text-accent transition"
+                    >
+                      مشاهده همه
+                    </button>
+                  </div>
+                  <div
+                    onWheel={(e) => {
+                      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                        e.currentTarget.scrollLeft += e.deltaY;
+                      }
+                    }}
+                    className="flex flex-nowrap gap-3.5 overflow-x-auto sb-x-scroll pb-2"
+                  >
+                    {data.youtubeSavedPlaylists.slice(0, 14).map((pl) => {
+                      const plBidi = getBidiTextClasses(pl.title);
+                      return (
+                        <button
+                          key={pl.playlistId}
+                          type="button"
+                          onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
+                          className="group yt-card-opt shrink-0 w-[230px] sm:w-[252px] flex flex-col gap-2 text-right"
+                        >
+                          <div className="w-full">
+                            <div className="px-3">
+                              <div className="h-[4px] rounded-t-md bg-white/15 mx-2" />
+                              <div className="h-[4px] rounded-t-md bg-white/25 mx-1" />
+                            </div>
+                            <div className="relative aspect-video rounded-2xl overflow-hidden bg-surface-2 border border-line/80 group-hover:border-accent-border shadow-sm transition">
+                              {pl.thumbnail ? (
+                                <img
+                                  src={pl.thumbnail}
+                                  alt={pl.title}
+                                  loading="lazy"
+                                  className="w-full h-full object-cover group-hover:scale-[1.04] transition duration-300"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-ink-3">
+                                  <ListVideo className="w-8 h-8 opacity-50" />
+                                </div>
+                              )}
+                              <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/82 text-white text-[10.5px] font-bold font-tnum inline-flex items-center gap-1">
+                                <ListVideo className="w-3 h-3" />
+                                <span>{pl.videosCount ? `${toFaDigits(pl.videosCount)} ویدیو` : "پلی‌لیست"}</span>
+                              </span>
+                            </div>
+                          </div>
+                          <div className="px-0.5 min-w-0">
+                            <div dir={plBidi.dir} className={clsx(plBidi.className, "text-[13px] font-bold text-ink-1 line-clamp-1 group-hover:text-accent transition")}>
+                              {pl.title}
+                            </div>
+                            <div className="text-[11px] text-ink-3 truncate mt-0.5">{pl.channel || "پلی‌لیست شما"}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Mixes View (shown ONLY when user clicks «میکس‌ها (Mixes)» chip — never overrides real playlists!) */}
+              {page === "home" && activeChipId === "mixes-only" && (
                 <div className="flex flex-col gap-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <h3 className="text-xs font-bold text-ink-2 flex items-center gap-1.5">
                       <Radio className="w-4 h-4 text-purple" />
-                      <span>پلی‌لیست‌ها و میکس‌های ساخته‌شده توسط یوتیوب برای شما ({toFaDigits(homeMixes.length)})</span>
+                      <span>میکس‌های پیشنهادی بر اساس لایک‌ها و علایق شما ({toFaDigits(homeMixes.length)})</span>
                     </h3>
                     <div className="flex items-center gap-1.5">
                       {activeChipId === "mixes-only" ? (
@@ -5411,7 +5424,7 @@ export const YouTubeView: React.FC = () => {
                       )}
                       <button
                         type="button"
-                        onClick={() => (hasPersonalProfile ? loadForYouFeed(region) : loadRandomFeed(region))}
+                        onClick={() => { if (oauthConnected) runFullYouTubeAccountSync(false); if (hasPersonalProfile) loadForYouFeed(region); else loadRandomFeed(region); }}
                         className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-accent text-accent-fg text-xs font-bold"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
@@ -5621,15 +5634,17 @@ export const YouTubeView: React.FC = () => {
                   <Link2 className="w-3.5 h-3.5" />
                   <span>افزودن با لینک</span>
                 </button>
-                <button
-                  type="button"
-                  disabled={syncingFullAccount}
-                  onClick={() => setShowConnectModal(true)}
-                  className="h-9 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition disabled:opacity-60"
-                >
-                  <RefreshCw className={clsx("w-3.5 h-3.5", syncingFullAccount && "animate-spin")} />
-                  <span>همگام‌سازی یوتیوب</span>
-                </button>
+                {oauthConnected && (
+                  <button
+                    type="button"
+                    disabled={syncingFullAccount}
+                    onClick={() => runFullYouTubeAccountSync(true)}
+                    className="h-9 px-3.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 text-xs font-bold inline-flex items-center gap-1.5 transition disabled:opacity-60"
+                  >
+                    <RefreshCw className={clsx("w-3.5 h-3.5", syncingFullAccount && "animate-spin text-accent")} />
+                    <span>تازه‌سازی</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -5738,7 +5753,7 @@ export const YouTubeView: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-xs sm:text-sm font-bold text-ink-1">
-                    پلی‌لیست‌ها و میکس‌های ساخته‌شده توسط یوتیوب برای شما ({toFaDigits(homeMixes.length + discoveredYtPlaylists.length)})
+                    میکس‌ها و پلی‌لیست‌های پیشنهادی بر اساس فعالیت شما ({toFaDigits(homeMixes.length + discoveredYtPlaylists.length)})
                   </h3>
                   <p className="text-[11px] text-ink-3">
                     میکس‌های اختصاصی (Mix / My Mix) و پلی‌لیست‌هایی که خود الگوریتم یوتیوب برای سلیقه شما ساخته است
@@ -6030,7 +6045,7 @@ export const YouTubeView: React.FC = () => {
               >
                 <div className="flex items-center gap-2 text-xs font-bold text-ink-2">
                   <ListVideo className="w-4 h-4 text-ink-3" />
-                  <span>پلی‌لیست‌های شخصی ساخته‌شده توسط من ({toFaDigits(data.youtubeSavedPlaylists.length)})</span>
+                  <span>پلی‌لیست‌های رسمی اکانت یوتیوب من ({toFaDigits(data.youtubeSavedPlaylists.length)})</span>
                 </div>
                 {showPersonalPlaylists ? (
                   <ChevronUp className="w-4 h-4 text-ink-3" />
@@ -6195,93 +6210,6 @@ export const YouTubeView: React.FC = () => {
         </section>
       )}
 
-      {/* =========================================================
-          DEDICATED YOUTUBE ACCOUNT SYNC MODAL (Official YouTube API v3 + Takeout History)
-         ========================================================= */}
-      {showConnectModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 animate-fade"
-          onClick={() => setShowConnectModal(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-3xl elevated-card p-5 sm:p-6 flex flex-col gap-5 animate-pop"
-          >
-            <div className="flex items-start justify-between gap-3 pb-3 border-b border-line">
-              <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-2xl bg-red-600/15 border border-red-500/30 text-red-500 flex items-center justify-center shrink-0">
-                  <Youtube className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm sm:text-base font-bold text-ink-1">اتصال و همگام‌سازی اکانت یوتیوب</h3>
-                  <p className="text-[11.5px] text-ink-3 mt-0.5">
-                    اتصال رسمی و امن برای هر کاربر به‌صورت مجزا — بدون نیاز به افزونه یا تنظیمات دستی.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowConnectModal(false)}
-                className="w-8 h-8 rounded-xl text-ink-3 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {lastSyncSummary && (
-              <div className="rounded-2xl bg-ok-soft border border-ok-border px-3.5 py-2.5 text-xs text-ok font-bold flex items-center justify-between gap-2">
-                <span>آخرین همگام‌سازی موفق: {lastSyncSummary}</span>
-              </div>
-            )}
-
-            {/* METHOD 1: Official 1-Click YouTube Data API v3 Connect */}
-            <div className="rounded-2xl surface-card p-4 flex flex-col gap-3">
-              <div className="text-xs sm:text-sm font-bold text-ink-1 flex items-center gap-2 flex-wrap">
-                <span>۱. اتصال رسمی با YouTube API (اشتراک‌ها، لایک‌ها و پلی‌لیست‌ها)</span>
-                {oauthConnected && <span className="px-2 py-0.5 rounded-full bg-ok-soft text-ok text-[10px] font-bold">متصل</span>}
-              </div>
-              <p className="text-[11.5px] text-ink-3 leading-5">
-                تمام <strong>کانال‌های اشتراکی</strong>، <strong>پلی‌لیست‌ها (حتی خصوصی)</strong> و <strong>ویدیوهای لایک‌شده</strong> را مستقیم از اکانت یوتیوب خودتان می‌آورد و هر لایک، عضویت یا ساخت پلی‌لیست جدید را مستقیم در یوتیوب ثبت می‌کند.
-              </p>
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  disabled={connectingOAuth}
-                  onClick={handleConnectGoogleYouTube}
-                  className="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-2 transition disabled:opacity-60"
-                >
-                  {connectingOAuth ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Youtube className="w-3.5 h-3.5" />}
-                  <span>{oauthConnected ? "تازه‌سازی اتصال رسمی یوتیوب" : "اتصال رسمی به YouTube API"}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* METHOD 2: Cross-Device Cloud Watch History + Optional Google Takeout Import */}
-            <div className="rounded-2xl surface-card p-4 flex flex-col gap-3">
-              <div className="text-xs sm:text-sm font-bold text-ink-1">
-                ۲. تاریخچه تماشا و درصد پیشرفت بین تمام دستگاه‌ها
-              </div>
-              <p className="text-[11.5px] text-ink-3 leading-5">
-                هر ویدیویی که در مدار ببینید با ثانیه و درصد دقیق روی حساب ابری شما ذخیره می‌شود و روی موبایل، تبلت و لپ‌تاپ یکسان نمایش داده می‌شود. اگر می‌خواهید ویدیوهای قبلی اکانت یوتیوبتان هم اینجا تیک «دیده شده» بخورند، فایل <code className="font-en px-1 py-0.5 rounded bg-surface-2 text-ink-1" dir="ltr">watch-history.json</code> را از Google Takeout وارد کنید:
-              </p>
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowConnectModal(false);
-                    setPage("history");
-                    window.setTimeout(() => takeoutInputRef.current?.click(), 120);
-                  }}
-                  className="h-9 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 text-xs font-bold inline-flex items-center gap-2 transition"
-                >
-                  <Upload className="w-3.5 h-3.5 text-accent" />
-                  <span>وارد کردن تاریخچه قبلی (Google Takeout)</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
     </div>
   );

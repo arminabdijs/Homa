@@ -700,21 +700,25 @@ export async function signInGoogle(): Promise<GoogleProfile | null> {
     return null;
   }
   try {
-    emitStatus("syncing", "در حال ورود خودکار با گوگل...");
-    // Pure `openid email profile` + `prompt: ""`:
-    // ZERO permission questions or consent checkboxes; instant sign-in with 1 email, or simple email choice if 2+ emails!
-    const tok = await requestToken("", GOOGLE_BASIC_SCOPES);
+    emitStatus("syncing", "در حال ورود یکپارچه با گوگل (درایو + یوتیوب)...");
+    // Unified Single-Flow Sign-In: requests Profile + Google Drive AppData + Official YouTube API ALL AT ONCE!
+    // Uses `prompt: ""` + `include_granted_scopes: true` so returning users skip consent automatically.
+    const tok = await requestToken("", GOOGLE_SCOPES);
     const profile = await fetchUserProfile();
     if (profile && tok) {
       const bridged = await bridgeGoogleToUniversalCloud(tok, profile);
-      if (bridged.ok) {
-        emitStatus("synced", "همگام‌سازی ابری فعال");
-        callbacks?.onToast(`خوش آمدید ${profile.name}! حساب و ویدیوهای شما روی همه دستگاه‌ها همگام شدند.`);
-      } else if (grantedDriveScope) {
+      if (grantedDriveScope) {
         await pullAndReconcile(false, false);
-        callbacks?.onToast(`خوش آمدید ${profile.name}! همگام‌سازی ابری فعال شد.`);
+      }
+      if (bridged.ok || grantedDriveScope) {
+        emitStatus("synced", "همگام‌سازی ابری و یوتیوب فعال");
+        callbacks?.onToast(
+          grantedYouTubeScope
+            ? `خوش آمدید ${profile.name}! همگام‌سازی ابری، درایو و اکانت یوتیوب هم‌زمان فعال شدند.`
+            : `خوش آمدید ${profile.name}! همگام‌سازی ابری روی همه دستگاه‌ها فعال شد.`
+        );
       } else {
-        emitStatus("synced", "ورود انجام شد");
+        emitStatus("synced", "ورود با گوگل انجام شد");
         callbacks?.onToast(`خوش آمدید ${profile.name}!`);
       }
     }

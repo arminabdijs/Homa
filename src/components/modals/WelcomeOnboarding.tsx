@@ -1,7 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useState } from "react";
 import { ArrowLeft, Globe, KeyRound, Loader2, Moon, ShieldCheck, Sun, UserPlus, X } from "lucide-react";
 import clsx from "clsx";
-import { mountGoogleIdButton } from "../../lib/googleSync";
 import { GoogleLogo } from "../ui/Primitives";
 import { BrandLogo } from "../ui/BrandLogo";
 import { usePlannerStore } from "../../store/usePlannerStore";
@@ -14,7 +13,6 @@ export const WelcomeOnboarding: React.FC = () => {
   const setTheme = usePlannerStore((s) => s.setTheme);
   const completeOnboarding = usePlannerStore((s) => s.completeOnboarding);
   const connectGoogleAccount = usePlannerStore((s) => s.connectGoogleAccount);
-  const finalizeGoogleLogin = usePlannerStore((s) => s.finalizeGoogleLogin);
   const registerUniversal = usePlannerStore((s) => s.registerUniversal);
   const loginUniversal = usePlannerStore((s) => s.loginUniversal);
   const googleProfile = usePlannerStore((s) => s.googleProfile);
@@ -27,28 +25,9 @@ export const WelcomeOnboarding: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [loadingGoogle, setLoadingGoogle] = useState(false);
-  const [gisMounted, setGisMounted] = useState(false);
-  const gisBtnRef = useRef<HTMLDivElement>(null);
 
   const isFirstVisit = !onboarded && !googleProfile && !universalUser;
   const visible = isFirstVisit || authModalOpen;
-
-  useEffect(() => {
-    if (!visible || !gisBtnRef.current) return;
-    let cancelled = false;
-    setGisMounted(false);
-    mountGoogleIdButton(gisBtnRef.current, {
-      theme: currentTheme === "light" ? "light" : "dark",
-      onBusyChange: (b) => { if (!cancelled) setLoadingGoogle(b); },
-      onSuccess: (prof) => {
-        if (!cancelled) finalizeGoogleLogin(prof);
-      },
-    }).then((ok) => {
-      if (!cancelled) setGisMounted(ok);
-    });
-    return () => { cancelled = true; };
-  }, [visible, currentTheme, finalizeGoogleLogin]);
-
   if (!visible) return null;
 
   const handleUniversalSubmit = async (e: React.FormEvent) => {
@@ -71,7 +50,7 @@ export const WelcomeOnboarding: React.FC = () => {
     }
   };
 
-  const handleGoogleFallback = async () => {
+  const handleGoogleSignIn = async () => {
     setErrorMsg("");
     setLoadingGoogle(true);
     try {
@@ -107,37 +86,20 @@ export const WelcomeOnboarding: React.FC = () => {
             {isFirstVisit ? "به مدار خوش آمدید" : "ورود به حساب"}
           </h2>
           <p className="text-xs text-ink-2 leading-6 max-w-xs">
-            با یک حساب در موبایل، تبلت و کامپیوتر همگام بمانید.
+            با یک ورود، همگام‌سازی ابری، گوگل درایو و اکانت رسمی یوتیوب هم‌زمان روی همه دستگاه‌ها فعال می‌شوند.
           </p>
         </div>
 
-        {/* 1-2 CLICK OFFICIAL GOOGLE SIGN-IN AT THE VERY TOP (ZERO Consent Checkboxes!) */}
-        <div className="flex flex-col items-center gap-2">
-          <div
-            ref={gisBtnRef}
-            className={clsx(
-              "w-full flex justify-center min-h-[42px]",
-              loadingGoogle && "opacity-60 pointer-events-none"
-            )}
-          />
-          {!gisMounted && (
-            <button
-              type="button"
-              disabled={loadingGoogle}
-              onClick={handleGoogleFallback}
-              className="w-full h-11 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 font-bold text-xs inline-flex items-center justify-center gap-2.5 transition disabled:opacity-60"
-            >
-              {loadingGoogle ? <Loader2 className="w-4 h-4 animate-spin text-accent" /> : <GoogleLogo className="w-4 h-4" />}
-              <span>{loadingGoogle ? "در حال ورود با گوگل..." : "ادامه فوری با گوگل"}</span>
-            </button>
-          )}
-          {loadingGoogle && gisMounted && (
-            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-accent">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>در حال ورود و همگام‌سازی حساب شما...</span>
-            </div>
-          )}
-        </div>
+        {/* ONE UNIFIED GOOGLE SIGN-IN (Profile + Google Drive + YouTube API v3 ALL AT ONCE) */}
+        <button
+          type="button"
+          disabled={loadingGoogle}
+          onClick={handleGoogleSignIn}
+          className="w-full h-11 px-4 rounded-xl bg-ink-1 text-app hover:opacity-90 font-bold text-xs sm:text-[13px] inline-flex items-center justify-center gap-2.5 shadow-md transition disabled:opacity-60"
+        >
+          {loadingGoogle ? <Loader2 className="w-4 h-4 animate-spin" /> : <GoogleLogo className="w-4 h-4" />}
+          <span>{loadingGoogle ? "در حال ورود و همگام‌سازی یوتیوب و درایو..." : "ادامه با گوگل (همگام‌سازی کامل + یوتیوب)"}</span>
+        </button>
 
         <div className="flex items-center gap-3 text-[11px] text-ink-3">
           <span className="flex-1 h-px bg-line" />
@@ -271,7 +233,7 @@ export const WelcomeOnboarding: React.FC = () => {
 
         <div className="flex items-center justify-center gap-1.5 text-[11px] text-ink-3">
           <ShieldCheck className="w-3.5 h-3.5 text-ok shrink-0" />
-          <span>ورود سریع و همگام‌سازی خودکار روی همه دستگاه‌ها</span>
+          <span>ورود یکپارچه و همگام‌سازی خودکار روی همه دستگاه‌ها</span>
         </div>
       </div>
     </div>
