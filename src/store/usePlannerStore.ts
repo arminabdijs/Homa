@@ -1440,7 +1440,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             })();
       set({ timer: nextTimer });
       saveTimerSnapshot(nextTimer);
-      document.title = "ذهن دوم — برنامه‌ریز هوشمند کار عمیق و زمان";
+      document.title = "مدار — فضای هوشمند زمان، تمرکز و یوتیوب";
     },
 
     setTimerCustomMin(mins) {
@@ -1487,7 +1487,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         const nextTimer: TimerState = { ...timer, running: false, endAt: null, startedAt: null };
         set({ timer: nextTimer });
         saveTimerSnapshot(nextTimer);
-        document.title = "ذهن دوم — برنامه‌ریز هوشمند کار عمیق و زمان";
+        document.title = "مدار — فضای هوشمند زمان، تمرکز و یوتیوب";
       } else {
         const now = getSyncedNowMs();
         const rem = timer.remainingSec > 0 ? timer.remainingSec : timer.totalSec;
@@ -1515,7 +1515,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       };
       set({ timer: nextTimer });
       saveTimerSnapshot(nextTimer);
-      document.title = "ذهن دوم — برنامه‌ریز هوشمند کار عمیق و زمان";
+      document.title = "مدار — فضای هوشمند زمان، تمرکز و یوتیوب";
     },
 
     finishStopwatch() {
@@ -1566,7 +1566,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           };
           set({ timer: nextTimer });
           saveTimerSnapshot(nextTimer);
-          document.title = "پایان زمان تمرکز · ذهن دوم";
+          document.title = "پایان زمان تمرکز · مدار";
           return;
         }
         set({ timer: { ...timer, remainingSec: rem } });

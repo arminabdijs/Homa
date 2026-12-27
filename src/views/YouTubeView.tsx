@@ -1,5 +1,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ChevronDown,
+  ChevronUp,
   ArrowLeft,
   ArrowRight,
   Bell,
@@ -554,7 +556,7 @@ const VideoNotesStudio: React.FC<{
             className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-accent-soft border border-accent-border text-accent hover:bg-accent hover:text-accent-fg text-[11px] font-bold transition"
           >
             <FileDown className="w-3.5 h-3.5" />
-            <span>ذخیره در یادداشت‌های ذهن دوم</span>
+            <span>ذخیره در یادداشت‌های مدار</span>
           </button>
         )}
       </div>

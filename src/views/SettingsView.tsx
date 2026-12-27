@@ -216,7 +216,7 @@ export const SettingsView: React.FC = () => {
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
               <ShieldCheck className="w-5 h-5 text-ok shrink-0" />
-              <span>حساب کاربری سراسری ذهن دوم (آزاد و بدون نیاز به VPN)</span>
+              <span>حساب کاربری سراسری مدار (آزاد و بدون نیاز به VPN)</span>
             </h2>
             <span
               className={clsx(

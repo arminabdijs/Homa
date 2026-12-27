@@ -1,7 +1,6 @@
 import React from "react";
 import {
   BarChart3,
-  Brain,
   CalendarDays,
   CheckCircle2,
   Flame,
@@ -18,6 +17,7 @@ import {
 import clsx from "clsx";
 import type { RouteId } from "../../types/planner";
 import { diffDays, todayKey, toFaDigits } from "../../lib/jalali";
+import { BrandLogo } from "../ui/BrandLogo";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
 const PRIMARY_NAV: Array<{ id: RouteId; label: string; icon: React.FC<{ className?: string }> }> = [
@@ -132,11 +132,11 @@ export const Sidebar: React.FC = () => {
         >
           <div className={clsx("flex items-center gap-2.5 min-w-0", collapsed && "lg:hidden")}>
             <div className="w-9 h-9 rounded-xl bg-accent text-accent-fg flex items-center justify-center shadow-md shadow-none shrink-0">
-              <Brain className="w-5 h-5" />
+              <BrandLogo className="w-8 h-8" />
             </div>
             <div className="min-w-0">
-              <div className="text-[15px] font-bold text-ink-1 leading-tight truncate">ذهن دوم</div>
-              <div className="text-[11px] text-ink-3 truncate">برنامه‌ریز هوشمند زمان</div>
+              <div className="text-[15px] font-bold text-ink-1 leading-tight truncate">مدار</div>
+              <div className="text-[11px] text-ink-3 truncate">زمان، تمرکز و یوتیوب</div>
             </div>
           </div>
 

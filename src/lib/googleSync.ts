@@ -34,7 +34,7 @@ interface TokenResponse {
 interface TokenClient {
   callback: (resp: TokenResponse) => void;
   error_callback?: (err: { message?: string }) => void;
-  requestAccessToken: (opts?: { prompt?: string }) => void;
+  requestAccessToken: (opts?: { prompt?: string; hint?: string }) => void;
 }
 
 declare global {
@@ -45,6 +45,7 @@ declare global {
           initTokenClient: (cfg: {
             client_id: string;
             scope: string;
+            include_granted_scopes?: boolean;
             callback: (resp: TokenResponse) => void;
           }) => TokenClient;
           revoke: (token: string) => void;
@@ -64,7 +65,7 @@ export interface SyncCallbacks {
 
 let callbacks: SyncCallbacks | null = null;
 let tokenClient: TokenClient | null = null;
-let ytTokenClient: TokenClient | null = null;
+let activeAuthPromise: Promise<string> | null = null;
 const SESSION_TOKEN_KEY = "sb_google_access_session_v1";
 
 function loadSessionToken(): { token: string; exp: number; drive: boolean; yt: boolean } | null {
@@ -205,37 +206,31 @@ function loadGisScript(): Promise<boolean> {
   });
 }
 
-async function ensureTokenClient(includeYouTube = false): Promise<TokenClient | null> {
+async function ensureTokenClient(includeYouTube = true): Promise<TokenClient | null> {
   if (!SITE_GOOGLE_CLIENT_ID) return null;
   const ok = await loadGisScript();
   if (!ok || !window.google?.accounts?.oauth2) return null;
-  if (includeYouTube) {
-    if (!ytTokenClient) {
-      ytTokenClient = window.google.accounts.oauth2.initTokenClient({
-        client_id: SITE_GOOGLE_CLIENT_ID,
-        scope: `${GOOGLE_SCOPES} ${YOUTUBE_FULL_SCOPE}`,
-        callback: () => {},
-      });
-    }
-    return ytTokenClient;
-  }
   if (!tokenClient) {
     tokenClient = window.google.accounts.oauth2.initTokenClient({
       client_id: SITE_GOOGLE_CLIENT_ID,
-      scope: GOOGLE_SCOPES,
+      scope: includeYouTube ? GOOGLE_SCOPES : `${DRIVE_APPDATA_SCOPE} openid email profile`,
+      include_granted_scopes: true,
       callback: () => {},
     });
   }
   return tokenClient;
 }
 
-function requestToken(promptMode = "", includeYouTube = false): Promise<string> {
-  return new Promise(async (resolve, reject) => {
+function requestToken(promptMode = "", includeYouTube = true): Promise<string> {
+  if (activeAuthPromise) return activeAuthPromise;
+  activeAuthPromise = new Promise<string>(async (resolve, reject) => {
     const client = await ensureTokenClient(includeYouTube);
     if (!client) {
-      return reject(new Error("دسترسی به accounts.google.com از این شبکه ممکن نیست. از «حساب کاربری ذهن دوم» استفاده کنید که از هر کشوری بدون VPN کار می‌کند."));
+      activeAuthPromise = null;
+      return reject(new Error("دسترسی به accounts.google.com از این شبکه ممکن نیست. از «حساب کاربری مدار» استفاده کنید که از هر کشوری بدون VPN کار می‌کند."));
     }
     client.callback = (resp) => {
+      activeAuthPromise = null;
       if (resp.error || !resp.access_token) {
         return reject(new Error(resp.error_description || resp.error || "ورود با گوگل تکمیل نشد."));
       }
@@ -252,9 +247,18 @@ function requestToken(promptMode = "", includeYouTube = false): Promise<string> 
       saveSessionToken(accessToken, tokenExpiresAt, grantedDriveScope, grantedYouTubeScope);
       resolve(accessToken);
     };
-    client.error_callback = (err) => reject(new Error(err?.message || "پنجره ورود گوگل بسته شد."));
-    client.requestAccessToken({ prompt: promptMode });
+    client.error_callback = (err) => {
+      activeAuthPromise = null;
+      reject(new Error(err?.message || "پنجره ورود گوگل بسته شد."));
+    };
+    const storedEmail = getStoredProfile()?.email;
+    const opts: { prompt?: string; hint?: string } = { prompt: promptMode };
+    if (storedEmail && !promptMode.includes("select_account")) {
+      opts.hint = storedEmail;
+    }
+    client.requestAccessToken(opts);
   });
+  return activeAuthPromise;
 }
 
 async function getValidToken(interactive = false, forceConsent = false): Promise<string | null> {
@@ -270,8 +274,8 @@ async function getValidToken(interactive = false, forceConsent = false): Promise
     emitStatus("offline", "آفلاین — ذخیره خودکار محلی");
     return null;
   }
-  const promptMode = forceConsent ? "consent" : "select_account consent";
-  return await requestToken(promptMode);
+  const promptMode = forceConsent ? "consent" : "";
+  return await requestToken(promptMode, true);
 }
 
 async function parseGoogleApiError(res: Response, fallback: string): Promise<Error> {
@@ -575,11 +579,12 @@ export async function signInGoogle(): Promise<GoogleProfile | null> {
   }
   try {
     emitStatus("syncing", "در حال ورود با حساب گوگل...");
-    // Unified Sign-In: requests Google Drive + YouTube permissions together in ONE single popup!
-    await requestToken("select_account consent", true);
+    // Smart Single-Popup Sign-In: uses `prompt: ""` (skips repeated consent & double account chooser!)
+    // and passes `userInitiated: false` to pullAndReconcile so a second OAuth popup can NEVER open.
+    await requestToken("", true);
     const profile = await fetchUserProfile();
     if (grantedDriveScope) {
-      await pullAndReconcile(true, true);
+      await pullAndReconcile(false, false);
     }
     if (profile) {
       if (grantedDriveScope && grantedYouTubeScope) {
@@ -625,7 +630,7 @@ export async function getYouTubeAccessToken(interactive = false): Promise<string
   if (!interactive) return null;
 
   // Interactive consent request (links Google + Drive + YouTube Readonly in one clean popup)
-  const promptMode = getStoredProfile() ? "consent" : "select_account consent";
+  const promptMode = "";
   const tok = await requestToken(promptMode, true);
   if (!getStoredProfile()) {
     try {

@@ -1,7 +1,7 @@
 {
-  "name": "ذهن دوم — سیستم برنامه‌ریزی و مدیریت زمان",
-  "short_name": "ذهن دوم",
-  "description": "برنامه‌ریزی روزانه، تایم‌باکسینگ ۲۴ ساعته، مدیریت پروژه، عادات و همگام‌سازی ابری گوگل",
+  "name": "مدار — فضای هوشمند زمان، تمرکز و یوتیوب",
+  "short_name": "مدار",
+  "description": "برنامه‌ریزی روزانه، تایم‌باکسینگ ۲۴ ساعته، اتاق تمرکز، مدیریت پروژه، عادات و یوتیوب یکپارچه",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#0d0f13",
@@ -10,8 +10,18 @@
   "lang": "fa",
   "icons": [
     {
-      "src": "./assets/images/neurology_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.png",
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "./assets/images/madar-icon-192.png",
       "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "./assets/images/madar-icon-512.png",
+      "sizes": "512x512",
       "type": "image/png"
     }
   ]

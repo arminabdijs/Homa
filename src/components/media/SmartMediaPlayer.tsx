@@ -403,6 +403,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const curTimeRef = useRef<number>(0);
   const durRef = useRef<number>(item.durationSec || 0);
   const stateRef = useRef<number>(-1);
+  const mpPlayingRef = useRef<boolean>(mpPlaying);
+  mpPlayingRef.current = mpPlaying;
+  const settingsOpenRef = useRef<boolean>(false);
+  const quickNoteOpenRef = useRef<boolean>(false);
+  const isScrubbingRef = useRef<boolean>(false);
   const endedFiredRef = useRef<boolean>(false);
   const reportedStartRef = useRef<boolean>(false);
   const lastUiTickSecRef = useRef<number>(-1);
@@ -446,6 +451,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsPanel, setSettingsPanel] = useState<SettingsPanel>("root");
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+  settingsOpenRef.current = settingsOpen;
+  quickNoteOpenRef.current = quickNoteOpen;
+  isScrubbingRef.current = isScrubbing;
   const [quickNoteText, setQuickNoteText] = useState("");
   const [quickNoteSec, setQuickNoteSec] = useState(0);
   const [gestureFlash, setGestureFlash] = useState<"play" | "pause" | "-10" | "+10" | null>(null);
@@ -508,10 +516,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setHudVisible(true);
     if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
     hudTimerRef.current = window.setTimeout(() => {
-      if (!settingsOpen && !quickNoteOpen && !isScrubbing && mpPlaying) {
+      if (!settingsOpenRef.current && !quickNoteOpenRef.current && !isScrubbingRef.current && mpPlayingRef.current) {
         setHudVisible(false);
       }
-    }, 2800);
+    }, 2200);
   };
 
   useEffect(() => {
@@ -896,8 +904,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setBufferedSec(info.videoLoadedFraction * durRef.current);
         }
         if (typeof info.currentTime === "number" && Number.isFinite(info.currentTime)) {
+          const prevCur = curTimeRef.current;
           curTimeRef.current = info.currentTime;
-          if (info.currentTime > 0.35) setHasRealVideoStarted(true);
+          if (info.currentTime > 0.25) setHasRealVideoStarted(true);
+          if (info.currentTime > prevCur + 0.12 && info.playerState !== 2 && info.playerState !== 0) {
+            stateRef.current = 1;
+            if (!mpPlayingRef.current) setMediaPlaying(true);
+          }
 
           const a = loopARef.current;
           const b = loopBRef.current;
@@ -1432,7 +1445,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   // Gesture layer activates ONLY during real video (NEVER during ads!) and keeps a Skip-Ad safe cutout on bottom-right!
   const enableEmbedGestureLayer = Boolean(
-    useOfficialEmbed && ytBridgeReady && hasRealVideoStarted && !isAdPlaying && !embedErrorCode && !pipActive
+    useOfficialEmbed && (ytBridgeReady || ytIframeLoaded) && !isAdPlaying && !embedErrorCode && !pipActive
   );
 
   // Sleek Cinema Pause Shield masks YouTube's messy "More videos" pause shelf cleanly!
@@ -1771,8 +1784,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               }}
               style={
                 isAdPlaying
-                  ? { position: "absolute", inset: 0, width: "100%", height: "100%" }
-                  : { position: "absolute", left: 0, width: "100%", top: "-180px", height: "calc(100% + 360px)" }
+                  ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
+                  : {
+                      position: "absolute",
+                      left: 0,
+                      width: "100%",
+                      top: "-180px",
+                      height: "calc(100% + 360px)",
+                      pointerEvents: hasRealVideoStarted ? "none" : "auto",
+                    }
               }
               className="border-0 block"
             />

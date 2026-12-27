@@ -1,8 +1,9 @@
 import React, { useState } from "react";
-import { ArrowLeft, Brain, Globe, KeyRound, Loader2, Moon, ShieldCheck, Sun, UserPlus, X } from "lucide-react";
+import { ArrowLeft, Globe, KeyRound, Loader2, Moon, ShieldCheck, Sun, UserPlus, X } from "lucide-react";
 import clsx from "clsx";
 import type { ThemeMode } from "../../types/planner";
 import { GoogleLogo } from "../ui/Primitives";
+import { BrandLogo } from "../ui/BrandLogo";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
 export const WelcomeOnboarding: React.FC = () => {
@@ -81,11 +82,9 @@ export const WelcomeOnboarding: React.FC = () => {
 
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center gap-1.5 pt-1">
-          <div className="w-12 h-12 rounded-2xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center">
-            <Brain className="w-6 h-6" />
-          </div>
+          <BrandLogo className="w-14 h-14 shadow-lg" />
           <h2 className="text-xl font-bold text-ink-1 tracking-tight">
-            {isFirstVisit ? "به ذهن دوم خوش آمدید" : "ورود و همگام‌سازی سراسری"}
+            {isFirstVisit ? "به مدار خوش آمدید" : "ورود و همگام‌سازی سراسری"}
           </h2>
           <p className="text-xs text-ink-2 leading-6 max-w-xs">
             حساب کاربری مستقل و آزاد — قابل دسترس از هر کشور و هر آی‌پی بدون نیاز به VPN و بدون محدودیت.
