@@ -121,6 +121,36 @@ function loadSavedSubBg(): SubtitleBgStyle {
   return "youtube";
 }
 
+const YT_PREF_QUALITY_KEY = "sb_yt_pref_quality_v1";
+
+const YT_QUALITY_LABELS: Record<string, string> = {
+  highres: "4K+ (2160p+)",
+  hd2160: "2160p 4K",
+  hd1440: "1440p HD",
+  hd1080: "1080p HD",
+  hd720: "720p HD",
+  large: "480p",
+  medium: "360p",
+  small: "240p",
+  tiny: "144p",
+  auto: "خودکار (Auto)",
+};
+
+const DEFAULT_YT_EMBED_QUALITIES = ["hd2160", "hd1440", "hd1080", "hd720", "large", "medium", "small"];
+
+function formatYtQualityLabel(code: string): string {
+  if (!code || code === "default" || code === "unknown" || code === "auto") return "خودکار";
+  return YT_QUALITY_LABELS[code] || code;
+}
+
+function loadSavedYtQuality(): string {
+  try {
+    const v = localStorage.getItem(YT_PREF_QUALITY_KEY);
+    if (v && (v === "auto" || YT_QUALITY_LABELS[v])) return v;
+  } catch {}
+  return "auto";
+}
+
 /* =========================================================================
    1. UNIFIED YOUTUBE-INSPIRED CINEMA PROGRESS BAR (v30 Signature Design — Polished & Glitch-Free)
    ========================================================================= */
@@ -534,6 +564,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const manualAdTimerRef = useRef<number | null>(null);
   const resumeWatchdogRef = useRef<number | null>(null);
   const adActiveRef = useRef<boolean>(false);
+  const lastMainTimeRef = useRef<number>(0);
+  const adRecoveryTimerRef = useRef<number | null>(null);
   const stateRef = useRef<number>(-1);
   const mpPlayingRef = useRef<boolean>(mpPlaying);
   mpPlayingRef.current = mpPlaying;
@@ -573,7 +605,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [ytIframeLoaded, setYtIframeLoaded] = useState(false);
   const [hasRealVideoStarted, setHasRealVideoStarted] = useState(false);
   const [isAdPlaying, setIsAdPlaying] = useState(false);
+  const [isAdPaused, setIsAdPaused] = useState(false);
   const [manualAdMode, setManualAdMode] = useState(false);
+  const [ytAvailableQualities, setYtAvailableQualities] = useState<string[]>([]);
+  const [ytCurrentQuality, setYtCurrentQuality] = useState<string>("");
+  const [ytPreferredQuality, setYtPreferredQuality] = useState<string>(() => loadSavedYtQuality());
+  const ytPrefQualityRef = useRef<string>(ytPreferredQuality);
+  ytPrefQualityRef.current = ytPreferredQuality;
   const [bufferedSec, setBufferedSec] = useState(0);
 
   // Unified Cinema HUD, Settings, Subtitles, PiP, Fullscreen, Quick Note
@@ -746,8 +784,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setYtIframeLoaded(false);
     setHasRealVideoStarted(false);
     adActiveRef.current = false;
+    lastMainTimeRef.current = resumeStartRef.current;
+    if (adRecoveryTimerRef.current) { window.clearTimeout(adRecoveryTimerRef.current); adRecoveryTimerRef.current = null; }
     setIsAdPlaying(false);
+    setIsAdPaused(false);
     setManualAdMode(false);
+    setYtAvailableQualities([]);
+    setYtCurrentQuality("");
     if (manualAdTimerRef.current) { window.clearTimeout(manualAdTimerRef.current); manualAdTimerRef.current = null; }
     if (resumeWatchdogRef.current) { window.clearTimeout(resumeWatchdogRef.current); resumeWatchdogRef.current = null; }
     setBufferedSec(0);
@@ -989,7 +1032,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // Strictly memoized Official YouTube Embed URL (`controls=0&fs=0`) -> ZERO reload on Theater/Fullscreen/Focus!
   const officialEmbedSrc = useMemo(() => {
     if (!useOfficialEmbed || !item.videoId || pipActive) return "";
-    const base = buildDirectEmbedUrl(item.videoId, item.playlistId, true, resumeStartRef.current);
+    const base = buildDirectEmbedUrl(item.videoId, item.playlistId, true, resumeStartRef.current, ytPrefQualityRef.current);
     return `${base}&widgetid=${widgetIdRef.current}`;
   }, [useOfficialEmbed, item.videoId, item.playlistId, reloadTick, pipActive]);
 
@@ -1003,6 +1046,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     adActiveRef.current = false;
     let hasRealStartedLocal = false;
     let confirmedMainVidLocal = false;
+    let lastReportedDurLocal = 0;
 
     const sendHandshake = () => {
       const win = ytIframeRef.current?.contentWindow;
@@ -1011,6 +1055,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         win.postMessage(JSON.stringify({ event: "listening", id: widgetIdRef.current, channel: "widget" }), "*");
         win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: widgetIdRef.current }), "*");
         win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: widgetIdRef.current }), "*");
+        win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onPlaybackQualityChange"], id: widgetIdRef.current }), "*");
       } catch {}
     };
 
@@ -1044,6 +1089,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         setYtIframeLoaded(true);
         sendYtCommand("setVolume", [Math.round((muted ? 0 : mpVolume) * 100)]);
         sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
+        const prefQ = ytPrefQualityRef.current;
+        if (prefQ && prefQ !== "auto") {
+          sendYtCommand("setPlaybackQualityRange", [prefQ, prefQ]);
+          sendYtCommand("setPlaybackQuality", [prefQ]);
+        }
+        return;
+      }
+
+      if (msg.event === "onPlaybackQualityChange" && typeof msg.info === "string" && msg.info) {
+        setYtCurrentQuality(msg.info);
         return;
       }
 
@@ -1080,17 +1135,24 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             window.clearTimeout(resumeWatchdogRef.current);
             resumeWatchdogRef.current = null;
           }
+          if (adRecoveryTimerRef.current) {
+            window.clearTimeout(adRecoveryTimerRef.current);
+            adRecoveryTimerRef.current = null;
+          }
+          setIsAdPaused(false);
           endedFiredRef.current = false;
           setEmbedErrorCode(null);
           setAutoNextCountdown(null);
           setMediaPlaying(true);
-          if (!adActiveRef.current && confirmedMainVidLocal && curTimeRef.current > 0.4) {
+          if (!adActiveRef.current && (confirmedMainVidLocal || curTimeRef.current > 0.25)) {
             markRealVideoStarted();
           }
         } else if (st === 2) {
           setMediaPlaying(false);
-          // If paused during an ad or before main video even started (< 2s), keep full YouTube iframe directly clickable!
+          // If paused during an ad or before main video started, YouTube's embed ad player often freezes!
+          // Flag `isAdPaused` so the instant Rescue / Continue button appears cleanly!
           if (adActiveRef.current || !hasRealStartedLocal || curTimeRef.current < 2) {
+            setIsAdPaused(true);
             return;
           }
           if (item.videoId && curTimeRef.current > 1) {
@@ -1124,15 +1186,34 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           videoUrl?: string;
           adState?: number;
           adVideoId?: string;
+          playbackQuality?: string;
+          availableQualityLevels?: string[];
           videoData?: { video_id?: string; isAd?: boolean; isPlayable?: boolean };
         };
 
-        // BULLETPROOF AD DETECTOR (NEVER fooled by YouTube sending host video_id during ads!)
-        // - Keeps full 100% iframe & Skip Ad button natively clickable during ALL pre-roll & mid-roll ads
-        // - NEVER exits ad mode when the user pauses an ad (`playerState === 2`)!
+        if (typeof info.playbackQuality === "string" && info.playbackQuality) {
+          setYtCurrentQuality(info.playbackQuality);
+        }
+        if (Array.isArray(info.availableQualityLevels) && info.availableQualityLevels.length > 0) {
+          const filtered = info.availableQualityLevels.filter((q) => typeof q === "string" && q !== "auto" && q !== "default");
+          if (filtered.length > 0) {
+            setYtAvailableQualities((prev) =>
+              prev.length === filtered.length && prev.every((x, i) => x === filtered[i]) ? prev : filtered
+            );
+          }
+        }
+
+        // INSTANT ZERO-FALSE-POSITIVE AD DETECTOR:
+        // - Remembers `lastReportedDurLocal` across ticks (YouTube omits `duration` on routine currentTime ticks!)
+        // - NEVER triggers false ad mode on `videoLoadedFraction: 0` at t=0.0s (fixes needing pause+play to see controls!)
+        // - Still detects real pre-roll & mid-roll ads via explicit flags, videoId mismatch, short-duration mismatch & mid-roll reset!
         const deliveredVid = info.videoData?.video_id || "";
         const knownMainDur = Math.max(item.durationSec || 0, maxMainDurRef.current);
         const reportedDur = typeof info.duration === "number" && info.duration > 0 ? info.duration : 0;
+        if (reportedDur > 0) {
+          lastReportedDurLocal = reportedDur;
+        }
+        const effDur = reportedDur > 0 ? reportedDur : lastReportedDurLocal || durRef.current;
         const reportedCur = typeof info.currentTime === "number" && Number.isFinite(info.currentTime) ? info.currentTime : -1;
         const pState = typeof info.playerState === "number" ? info.playerState : stateRef.current;
 
@@ -1149,12 +1230,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           detectedAd = true;
         }
 
-        // 2. Duration mismatch signal (YouTube sends short ad duration <= 65s when main video is > 70s)
-        if (detectedAd === null && reportedDur > 0 && knownMainDur > 70) {
-          const durDiff = Math.abs(reportedDur - knownMainDur);
-          if (reportedDur <= 65 && durDiff > 20) {
-            detectedAd = true;
-          }
+        // 2. Duration mismatch signal (YouTube reports short ad duration <= 65s while main video is > 75s)
+        const isShortAdDuration = Boolean(effDur > 0 && effDur <= 65 && knownMainDur > 75 && Math.abs(effDur - knownMainDur) > 25);
+        if (detectedAd === null && isShortAdDuration) {
+          detectedAd = true;
         }
 
         // 3. Mid-roll sudden reset to 0s without user seek
@@ -1170,26 +1249,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           detectedAd = true;
         }
 
-        // 3.5. Pre-roll ad signal: YouTube sends `videoLoadedFraction: 0` while a pre-roll ad plays before main video buffers!
-        const hasLoadFrac = typeof info.videoLoadedFraction === "number";
-        const loadFrac = hasLoadFrac ? (info.videoLoadedFraction as number) : -1;
-        if (detectedAd === null && !hasRealStartedLocal && pState === 1 && hasLoadFrac && loadFrac === 0) {
-          detectedAd = true;
-        }
-
-        // 4. Confirming main video is genuinely playing (ONLY when playerState === 1, buffered > 0, AND duration matches!)
+        // 4. Confirming main video is playing (works even on ticks that omit `duration` because we use `effDur`!)
         if (detectedAd === null) {
           const explicitAdEnded = info.videoData?.isAd === false || info.adState === 0;
-          const bufferedOk = !hasLoadFrac || loadFrac > 0.001;
           const durMatchesMain =
-            knownMainDur > 70
-              ? reportedDur > 65 && Math.abs(reportedDur - knownMainDur) <= Math.max(20, knownMainDur * 0.15)
-              : reportedDur > 65 || (reportedDur > 0 && reportedCur > 2.0 && bufferedOk);
+            knownMainDur > 75
+              ? effDur > 65 && Math.abs(effDur - knownMainDur) <= Math.max(22, knownMainDur * 0.16)
+              : effDur > 0 || knownMainDur > 0;
 
-          if (explicitAdEnded && pState === 1 && bufferedOk) {
+          if (explicitAdEnded && pState === 1) {
             confirmedMainVidLocal = true;
             detectedAd = false;
-          } else if (durMatchesMain && bufferedOk && pState === 1 && reportedCur > 0.65) {
+          } else if (durMatchesMain && pState === 1 && (reportedCur > 0.18 || curTimeRef.current > 0.18)) {
             confirmedMainVidLocal = true;
             detectedAd = false;
           }
@@ -1209,8 +1280,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
 
         if (adActiveRef.current) {
-          // Keep stateRef synced during ad so watchdog knows if ad resumed/paused, without polluting real video progress
-          if (typeof info.playerState === "number") stateRef.current = info.playerState;
+          if (typeof info.playerState === "number") {
+            stateRef.current = info.playerState;
+            if (info.playerState === 2) {
+              setIsAdPaused(true);
+              setMediaPlaying(false);
+            } else if (info.playerState === 1) {
+              setIsAdPaused(false);
+              setMediaPlaying(true);
+            }
+          }
           return;
         }
 
@@ -1225,11 +1304,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           const prevCur = curTimeRef.current;
           curTimeRef.current = reportedCur;
           curTimeUpdatedAtRef.current = performance.now();
-          const mainDurOk =
-            knownMainDur > 70
-              ? durRef.current > 65
-              : durRef.current > 65 || (durRef.current > 0 && reportedCur > 2.0);
-          if (reportedCur > 0.65 && mainDurOk && pState === 1 && (!hasLoadFrac || loadFrac > 0.001)) {
+          if (hasRealStartedLocal && reportedCur > 1) {
+            lastMainTimeRef.current = reportedCur;
+          }
+          if (reportedCur > 0.18 && !isShortAdDuration && (pState === 1 || reportedCur > prevCur + 0.08)) {
             confirmedMainVidLocal = true;
             markRealVideoStarted();
           }
@@ -1427,6 +1505,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (clickTimerRef.current) window.clearTimeout(clickTimerRef.current);
       if (manualAdTimerRef.current) window.clearTimeout(manualAdTimerRef.current);
       if (resumeWatchdogRef.current) window.clearTimeout(resumeWatchdogRef.current);
+      if (adRecoveryTimerRef.current) window.clearTimeout(adRecoveryTimerRef.current);
     };
   }, []);
 
@@ -1487,6 +1566,69 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
 
   // Fixed Play/Pause: Checks actual stateRef.current === 1 (never inverted on initial unstarted load!)
+  // Bulletproof 2-Stage Paused-Ad Unfreezer:
+  // 1. Preserves the exact main video second (`lastMainTimeRef.current`) into `resumeStartRef.current`
+  // 2. Resets YouTube's stuck IMA ad player inside the iframe via `loadVideoById` (~250ms)
+  // 3. 750ms nuclear fallback -> remounts the iframe cleanly right at `resumeStartRef.current` if still stuck!
+  const recoverFromPausedAd = (forceHardReload = false) => {
+    if (!useOfficialEmbed || !item.videoId) return;
+    if (adRecoveryTimerRef.current) {
+      window.clearTimeout(adRecoveryTimerRef.current);
+      adRecoveryTimerRef.current = null;
+    }
+    if (resumeWatchdogRef.current) {
+      window.clearTimeout(resumeWatchdogRef.current);
+      resumeWatchdogRef.current = null;
+    }
+    const safeResumeSec = Math.max(0, Math.floor(lastMainTimeRef.current || resumeStartRef.current || 0));
+    resumeStartRef.current = safeResumeSec;
+    adActiveRef.current = false;
+    setIsAdPlaying(false);
+    setIsAdPaused(false);
+    setManualAdMode(false);
+    setMediaPlaying(true);
+
+    if (forceHardReload) {
+      setReloadTick((t) => t + 1);
+      return;
+    }
+
+    // Stage 1: Soft reset inside iframe via YouTube IFrame API `loadVideoById`
+    sendYtCommand("loadVideoById", [{ videoId: item.videoId, startSeconds: safeResumeSec }]);
+    sendYtCommand("playVideo");
+
+    // Stage 2: 750ms nuclear fallback -> remount iframe cleanly at exact saved timestamp if still stuck!
+    adRecoveryTimerRef.current = window.setTimeout(() => {
+      adRecoveryTimerRef.current = null;
+      if (stateRef.current !== 1 && stateRef.current !== 3) {
+        setReloadTick((t) => t + 1);
+      }
+    }, 750);
+  };
+
+  const applyYtEmbedQuality = (qCode: string) => {
+    setYtPreferredQuality(qCode);
+    ytPrefQualityRef.current = qCode;
+    try { localStorage.setItem(YT_PREF_QUALITY_KEY, qCode); } catch {}
+    setSettingsPanel("root");
+
+    if (qCode === "auto") {
+      sendYtCommand("setPlaybackQualityRange", ["tiny", "highres"]);
+      sendYtCommand("setPlaybackQuality", ["default"]);
+      addToast("کیفیت ویدیو روی حالت خودکار (Auto) تنظیم شد.");
+      return;
+    }
+
+    sendYtCommand("setPlaybackQualityRange", [qCode, qCode]);
+    sendYtCommand("setPlaybackQuality", [qCode]);
+    if (hasRealVideoStarted && !adActiveRef.current && curTimeRef.current > 1) {
+      const targetSec = curTimeRef.current;
+      lastSeekAtRef.current = Date.now();
+      sendYtCommand("seekTo", [targetSec, true]);
+    }
+    addToast(`کیفیت ترجیحی روی ${formatYtQualityLabel(qCode)} تنظیم شد.`);
+  };
+
   const togglePlay = () => {
     const el = activeMediaEl();
     if (el) {
@@ -1506,6 +1648,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         window.clearTimeout(resumeWatchdogRef.current);
         resumeWatchdogRef.current = null;
       }
+      if (isAdPaused) {
+        recoverFromPausedAd(false);
+        return;
+      }
       if (stateRef.current === 1) {
         sendYtCommand("pauseVideo");
         setMediaPlaying(false);
@@ -1513,17 +1659,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         const beforeSec = curTimeRef.current;
         sendYtCommand("playVideo");
         setMediaPlaying(true);
-        // 350ms Anti-Freeze Watchdog: YouTube blocks `playVideo` postMessage on paused ads!
-        // If playback didn't start within 350ms, unlock YouTube's full native `controls=1` Play & Skip Ad UI immediately!
+        // 450ms Anti-Freeze Watchdog: YouTube's embed player ignores `playVideo` on paused ads!
+        // If explicitly still paused/unstarted (not playing `1` and not buffering `3`), auto-recover immediately!
         resumeWatchdogRef.current = window.setTimeout(() => {
           resumeWatchdogRef.current = null;
-          if (stateRef.current !== 1 && Math.abs(curTimeRef.current - beforeSec) < 0.08) {
-            adActiveRef.current = true;
-            setIsAdPlaying(true);
-            setManualAdMode(true);
-            setMediaPlaying(false);
+          if (stateRef.current !== 1 && stateRef.current !== 3 && Math.abs(curTimeRef.current - beforeSec) < 0.08) {
+            recoverFromPausedAd(false);
           }
-        }, 350);
+        }, 450);
       }
     }
   };
@@ -1671,17 +1814,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
 
-    if (useOfficialEmbed) {
-      sendYtCommand("loadModule", ["captions"]);
-      if (translateLang && translateLang !== "off") {
-        sendYtCommand("setOption", ["captions", "track", { languageCode: translateLang }]);
-      }
-      sendYtCommand("setOption", ["captions", "reload", true]);
-      setYtNativeCcActive(true);
-      return;
-    }
-
-    addToast("زیرنویسی برای این ویدیو ثبت نشده است.", { type: "warn" });
+    addToast("این ویدیو در یوتیوب زیرنویس ثبت‌شده‌ای ندارد.", { type: "warn" });
   };
 
   const adPassThrough = Boolean(useOfficialEmbed && (isAdPlaying || manualAdMode || !hasRealVideoStarted));
@@ -1695,7 +1828,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.code === "Space" || e.code === "KeyK") {
-        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); togglePlay(); }
+        if (useOfficialEmbed && isAdPaused) { e.preventDefault(); recoverFromPausedAd(false); }
+        else if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); togglePlay(); }
       } else if (e.code === "KeyJ") {
         if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(getCurrentSec() - 10); flashGesture("-10"); }
       } else if (e.code === "KeyL") {
@@ -1739,7 +1873,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [compact, hasControllablePlayer, adPassThrough, onToggleTheater, subtitleTracks, subtitlesEnabled, ytNativeCcActive, selectedSubCode, captionsFetched]);
+  }, [compact, hasControllablePlayer, adPassThrough, isAdPaused, onToggleTheater, subtitleTracks, subtitlesEnabled, ytNativeCcActive, selectedSubCode, captionsFetched]);
 
   const handleNativeTimeUpdate = (el: HTMLMediaElement) => {
     const cur = el.currentTime || 0;
@@ -1809,6 +1943,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const speedList = useOfficialEmbed ? YT_SPEEDS : PRO_SPEEDS;
 
   const activeNativeQualityLabel = useMemo(() => {
+    if (useOfficialEmbed) {
+      if (ytPreferredQuality && ytPreferredQuality !== "auto") {
+        return formatYtQualityLabel(ytPreferredQuality);
+      }
+      if (ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default") {
+        return `خودکار (${formatYtQualityLabel(ytCurrentQuality)})`;
+      }
+      return "خودکار";
+    }
     if (useHlsPlayback) {
       if (selectedHlsLevel === -1) return "خودکار";
       return hlsLevels.find((l) => l.index === selectedHlsLevel)?.label || "خودکار";
@@ -1817,7 +1960,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return ytStream.qualities.find((q) => q.url === selectedQualityUrl)?.label || ytStream.qualities[0].label;
     }
     return "خودکار";
-  }, [useHlsPlayback, selectedHlsLevel, hlsLevels, useNativeYtVideo, ytStream, selectedQualityUrl]);
+  }, [useOfficialEmbed, ytPreferredQuality, ytCurrentQuality, useHlsPlayback, selectedHlsLevel, hlsLevels, useNativeYtVideo, ytStream, selectedQualityUrl]);
 
   // Unclip & hand full click access to YouTube whenever an Ad is playing, manual Skip-Ad mode is on,
   // or before the real main video has confirmed playback (protects pre-roll Skip Ad 100%!)
@@ -2176,35 +2319,43 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               className="border-0 block"
             />
 
-            {(isAdPlaying || manualAdMode) && (
-              <div className="absolute top-2.5 left-2.5 z-30 flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    adActiveRef.current = false;
-                    setIsAdPlaying(false);
-                    setManualAdMode(false);
-                    setReloadTick((t) => t + 1);
-                  }}
-                  title="بارگذاری مجدد پلیر در صورت گیر کردن تبلیغ"
-                  className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-white/20 border border-white/20 backdrop-blur-md text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>بارگذاری مجدد</span>
-                </button>
-                {manualAdMode && (
+            {(isAdPlaying || isAdPaused || manualAdMode) && (
+              <div className="absolute top-2.5 left-2.5 right-2.5 z-30 flex items-center justify-between gap-2 pointer-events-none">
+                <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
+                  {isAdPaused && (
+                    <button
+                      type="button"
+                      onClick={() => recoverFromPausedAd(false)}
+                      className="h-8 px-3.5 rounded-full bg-[#ff0033] hover:bg-[#e0002d] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-[0_4px_20px_rgba(255,0,51,0.5)] animate-pop transition"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>ادامه پخش (رفع گیر تبلیغ)</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => {
-                      adActiveRef.current = false;
-                      setIsAdPlaying(false);
-                      setManualAdMode(false);
-                    }}
-                    className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 backdrop-blur-md text-white text-[10.5px] font-bold shadow-lg transition"
+                    onClick={() => recoverFromPausedAd(true)}
+                    title="بارگذاری مجدد پلیر در همین ثانیه"
+                    className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-white/20 border border-white/20 backdrop-blur-md text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
                   >
-                    بازگشت به پلیر
+                    <RefreshCw className="w-3 h-3" />
+                    <span>بارگذاری مجدد</span>
                   </button>
-                )}
+                  {manualAdMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        adActiveRef.current = false;
+                        setIsAdPlaying(false);
+                        setIsAdPaused(false);
+                        setManualAdMode(false);
+                      }}
+                      className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 backdrop-blur-md text-white text-[10.5px] font-bold shadow-lg transition"
+                    >
+                      بازگشت به پلیر
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -2311,7 +2462,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         >
           {settingsPanel === "root" && (
             <div className="flex flex-col text-xs">
-              {(useHlsPlayback || (useNativeYtVideo && ytStream && ytStream.qualities.length > 1)) && (
+              {(useOfficialEmbed || useHlsPlayback || (useNativeYtVideo && ytStream && ytStream.qualities.length > 1)) && (
                 <button
                   type="button"
                   onClick={() => setSettingsPanel("quality")}
@@ -2423,7 +2574,51 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <ChevronRight className="w-4 h-4" />
                 <span>کیفیت ویدیو</span>
               </button>
-              {useHlsPlayback ? (
+              {useOfficialEmbed ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => applyYtEmbedQuality("auto")}
+                    className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between gap-2"
+                  >
+                    <span>
+                      خودکار (Auto)
+                      {ytPreferredQuality === "auto" && ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default"
+                        ? ` · ${formatYtQualityLabel(ytCurrentQuality)}`
+                        : ""}
+                    </span>
+                    {ytPreferredQuality === "auto" && <Check className="w-4 h-4 text-accent shrink-0" />}
+                  </button>
+                  {(ytAvailableQualities.length > 0 ? ytAvailableQualities : DEFAULT_YT_EMBED_QUALITIES).map((qCode) => (
+                    <button
+                      key={qCode}
+                      type="button"
+                      onClick={() => applyYtEmbedQuality(qCode)}
+                      className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between gap-2 font-en"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <span>{formatYtQualityLabel(qCode)}</span>
+                        {ytCurrentQuality === qCode && ytPreferredQuality === "auto" && (
+                          <span className="text-[9.5px] font-fa text-white/55">(فعال)</span>
+                        )}
+                      </span>
+                      {ytPreferredQuality === qCode && <Check className="w-4 h-4 text-accent shrink-0" />}
+                    </button>
+                  ))}
+                  <div className="mt-1 pt-1 border-t border-white/10 px-2 pb-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        setManualAdMode(true);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl bg-white/8 hover:bg-white/15 text-[11px] font-bold text-white/85 text-center transition"
+                    >
+                      تغییر مستقیم از چرخ‌دنده بومی یوتیوب
+                    </button>
+                  </div>
+                </>
+              ) : useHlsPlayback ? (
                 <>
                   <button
                     type="button"

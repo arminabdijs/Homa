@@ -281,7 +281,8 @@ export function buildDirectEmbedUrl(
   videoId?: string,
   playlistId?: string,
   autoplay = true,
-  startSec = 0
+  startSec = 0,
+  preferredQuality?: string
 ): string {
   // Official www.youtube.com/embed (`controls=1` keeps native Play/Pause & Skip Ad 100% usable during ads,
   // while our Zero-Crop `-180px` vertical clip hides YouTube's top/bottom bars completely during the main video!)
@@ -301,6 +302,7 @@ export function buildDirectEmbedUrl(
     params.set("origin", window.location.origin);
   }
   if (startSec > 2) params.set("start", String(Math.floor(startSec)));
+  if (preferredQuality && preferredQuality !== "auto") params.set("vq", preferredQuality);
   // Play the EXACT videoId without `list=` — our app manages the Mix/Playlist queue cleanly,
   // avoiding YouTube's playlist hijack (wrong track #1 playing + giant center |< ▶ >| buttons)!
   if (videoId) {

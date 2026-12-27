@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v4.9.8 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.9.9 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -1776,9 +1776,11 @@ function buildYouTubeSearchParams(filter, sort, duration, upload) {
 }
 
 
-function extractCaptionTracks(data, originBase) {
+function extractCaptionTracks(data, originBase, videoId = "") {
   const tracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
   if (!Array.isArray(tracks) || !tracks.length) return [];
+  const vid = videoId || String(data?.videoDetails?.videoId || "").trim();
+  const vidParam = /^[a-zA-Z0-9_-]{11}$/.test(vid) ? `&vid=${encodeURIComponent(vid)}` : "";
   const seen = new Set();
   const out = [];
   for (const t of tracks) {
@@ -1795,7 +1797,7 @@ function extractCaptionTracks(data, originBase) {
       label: isAuto ? `${name} (خودکار)` : name,
       isAuto,
       isTranslatable: t?.isTranslatable !== false,
-      url: `${originBase}/api/subtitles?url=${encodeURIComponent(baseUrl)}`,
+      url: `${originBase}/api/subtitles?url=${encodeURIComponent(baseUrl)}${vidParam}`,
     });
   }
   // Prefer manual subtitles over auto-generated, Persian & English first
@@ -1876,6 +1878,302 @@ function convertYouTubeJson3ToVtt(jsonObj) {
   return lines.join("\n");
 }
 
+function cuesToWebVtt(rawCues) {
+  if (!Array.isArray(rawCues) || !rawCues.length) return "";
+  const sorted = [...rawCues]
+    .filter((c) => c && c.text && Number.isFinite(c.startMs))
+    .sort((a, b) => a.startMs - b.startMs);
+  if (!sorted.length) return "";
+  const lines = ["WEBVTT", ""];
+  for (let i = 0; i < sorted.length; i++) {
+    const cur = sorted[i];
+    const nxt = sorted[i + 1];
+    let endMs = Number.isFinite(cur.endMs) && cur.endMs > cur.startMs ? cur.endMs : cur.startMs + 3800;
+    if (nxt && nxt.startMs > cur.startMs + 80 && endMs > nxt.startMs) {
+      endMs = nxt.startMs;
+    }
+    if (endMs <= cur.startMs + 40) endMs = cur.startMs + 500;
+    lines.push(`${fmtVttMs(cur.startMs)} --> ${fmtVttMs(endMs)}`);
+    lines.push(String(cur.text).trim());
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+function parseYouTubeXmlToCues(xml) {
+  if (!xml || typeof xml !== "string") return [];
+  const cues = [];
+  // Format 1: srv3 `<p t="1234" d="5678">...</p>`
+  const pRx = /<p\b[^>]*\bt="(\d+)"[^>]*?(?:\bd="(\d+)")?[^>]*>([\s\S]*?)<\/p>/gi;
+  let m;
+  while ((m = pRx.exec(xml)) !== null) {
+    const startMs = parseInt(m[1], 10);
+    const durMs = m[2] ? parseInt(m[2], 10) : 3500;
+    const text = decodeXmlEntities(m[3].replace(/<[^>]+>/g, ""))
+      .replace(/[ \t]{2,}/g, " ")
+      .trim();
+    if (text && Number.isFinite(startMs)) {
+      cues.push({ startMs, endMs: startMs + Math.max(400, durMs || 3500), text });
+    }
+  }
+  if (cues.length) return cues;
+  // Format 2: classic `<text start="1.23" dur="4.56">...</text>`
+  const tRx = /<text\b[^>]*\bstart="([\d.]+)"[^>]*?(?:\bdur="([\d.]+)")?[^>]*>([\s\S]*?)<\/text>/gi;
+  while ((m = tRx.exec(xml)) !== null) {
+    const startMs = Math.round(parseFloat(m[1]) * 1000);
+    const durMs = m[2] ? Math.round(parseFloat(m[2]) * 1000) : 3500;
+    const text = decodeXmlEntities(m[3].replace(/<[^>]+>/g, ""))
+      .replace(/[ \t]{2,}/g, " ")
+      .trim();
+    if (text && Number.isFinite(startMs)) {
+      cues.push({ startMs, endMs: startMs + Math.max(400, durMs || 3500), text });
+    }
+  }
+  return cues;
+}
+
+// PO-Token-PROOF YouTube Official Transcript Fetcher via InnerTube `next` -> `get_transcript`!
+async function fetchYouTubeTranscriptCues(videoId, env) {
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId || "")) return [];
+  try {
+    const nextData = await ytInnerTubeSmart("next", { videoId, context: WEB_CONTEXT }, env, 4200);
+    const epNodes = collectRenderers(nextData, ["getTranscriptEndpoint"]);
+    const params = epNodes.find((n) => typeof n.data?.params === "string" && n.data.params.length > 10)?.data?.params || "";
+    if (!params) return [];
+
+    const trData = await ytInnerTubeSmart("get_transcript", { params, context: WEB_CONTEXT }, env, 4500);
+    const segNodes = collectRenderers(trData, ["transcriptSegmentRenderer", "transcriptCueRenderer"]);
+    const cues = [];
+    for (const n of segNodes) {
+      const d = n.data;
+      if (n.type === "transcriptSegmentRenderer") {
+        const startMs = parseInt(String(d?.startMs || "0"), 10);
+        const endMs = parseInt(String(d?.endMs || "0"), 10);
+        const text = textOf(d?.snippet).replace(/[ \t]{2,}/g, " ").trim();
+        if (text && Number.isFinite(startMs)) {
+          cues.push({ startMs, endMs: endMs > startMs ? endMs : startMs + 3500, text });
+        }
+      } else if (n.type === "transcriptCueRenderer") {
+        const startMs = parseInt(String(d?.startOffsetMs || "0"), 10);
+        const durMs = parseInt(String(d?.durationMs || "3500"), 10);
+        const text = textOf(d?.cue).replace(/[ \t]{2,}/g, " ").trim();
+        if (text && Number.isFinite(startMs)) {
+          cues.push({ startMs, endMs: startMs + Math.max(400, durMs || 3500), text });
+        }
+      }
+    }
+    return cues;
+  } catch {
+    return [];
+  }
+}
+
+// Fast batched Google Translate for subtitle cues (guarantees Persian/target translation even if YouTube tlang fails!)
+async function translateSubtitleCues(cues, targetLang) {
+  const tl = String(targetLang || "").trim();
+  if (!tl || tl === "off" || !Array.isArray(cues) || !cues.length) return cues;
+  const SEP = "\n|||SB_SEP|||\n";
+
+  // Pack cues into <= 3200-char chunks (max 4 parallel calls -> strictly within Cloudflare 6-connection limit!)
+  const chunks = [];
+  let curBatch = [];
+  let curLen = 0;
+  for (let i = 0; i < cues.length; i++) {
+    const cleanTxt = String(cues[i].text || "").replace(/\s+/g, " ").trim();
+    if (curBatch.length >= 45 || (curLen + cleanTxt.length + SEP.length > 3000 && curBatch.length > 0)) {
+      chunks.push(curBatch);
+      curBatch = [];
+      curLen = 0;
+    }
+    curBatch.push({ idx: i, text: cleanTxt });
+    curLen += cleanTxt.length + SEP.length;
+  }
+  if (curBatch.length) chunks.push(curBatch);
+
+  const translated = cues.map((c) => ({ ...c }));
+  // Process chunks in waves of 4
+  for (let w = 0; w < chunks.length && w < 16; w += 4) {
+    const wave = chunks.slice(w, w + 4);
+    await Promise.all(
+      wave.map(async (batch) => {
+        try {
+          const joined = batch.map((b) => b.text).join(SEP);
+          const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(joined)}`;
+          const res = await fetchWithTimeout(
+            gUrl,
+            { headers: { "User-Agent": SAFARI_UA } },
+            5000
+          );
+          if (!res.ok) return;
+          const arr = await res.json();
+          const fullOut = Array.isArray(arr?.[0])
+            ? arr[0].map((seg) => (Array.isArray(seg) ? String(seg[0] || "") : "")).join("")
+            : "";
+          if (!fullOut) return;
+          const parts = fullOut.split(/\s*\|\|\|\s*SB_SEP\s*\|\|\|\s*/i);
+          if (parts.length === batch.length) {
+            for (let k = 0; k < batch.length; k++) {
+              const t = parts[k].trim();
+              if (t) translated[batch[k].idx].text = t;
+            }
+          } else {
+            // Fallback split by newlines if separator count shifted slightly
+            const altParts = fullOut.split(/\n+/).map((x) => x.replace(/\|\|\|\s*SB_SEP\s*\|\|\|/gi, "").trim()).filter(Boolean);
+            for (let k = 0; k < Math.min(batch.length, altParts.length); k++) {
+              if (altParts[k]) translated[batch[k].idx].text = altParts[k];
+            }
+          }
+        } catch {}
+      })
+    );
+  }
+  return translated;
+}
+
+// Fetch captions tracks from ANDROID -> IOS -> ANDROID_VR -> WEB -> Watch HTML -> `get_transcript`!
+async function discoverYouTubeCaptionTracks(vid, originBase, env) {
+  // 1. ANDROID mobile client (issues clean non-POT timedtext URLs!)
+  try {
+    const andData = await ytInnerTube(
+      "player",
+      {
+        videoId: vid,
+        context: {
+          client: {
+            clientName: "ANDROID",
+            clientVersion: "20.10.38",
+            androidSdkVersion: 34,
+            hl: "en",
+            gl: "US",
+          },
+        },
+        contentCheckOk: true,
+        racyCheckOk: true,
+      },
+      {
+        "User-Agent": "com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US) gzip",
+        "X-YouTube-Client-Name": "3",
+        "X-YouTube-Client-Version": "20.10.38",
+      },
+      3600,
+      false
+    );
+    const t0 = extractCaptionTracks(andData, originBase, vid);
+    if (t0.length) return t0;
+  } catch {}
+
+  // 2. IOS mobile client
+  try {
+    const iosData = await ytInnerTube(
+      "player",
+      {
+        videoId: vid,
+        context: {
+          client: {
+            clientName: "IOS",
+            clientVersion: "20.10.4",
+            deviceMake: "Apple",
+            deviceModel: "iPhone16,2",
+            osName: "iPhone",
+            osVersion: "18.3.0.22D63",
+            hl: "en",
+            gl: "US",
+          },
+        },
+        contentCheckOk: true,
+        racyCheckOk: true,
+      },
+      {
+        "User-Agent": "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3 like Mac OS X)",
+        "X-YouTube-Client-Name": "5",
+        "X-YouTube-Client-Version": "20.10.4",
+      },
+      3600,
+      false
+    );
+    const t1 = extractCaptionTracks(iosData, originBase, vid);
+    if (t1.length) return t1;
+  } catch {}
+
+  // 3. ANDROID_VR client
+  try {
+    const vrData = await ytInnerTube(
+      "player",
+      {
+        videoId: vid,
+        context: {
+          client: {
+            clientName: "ANDROID_VR",
+            clientVersion: "1.61.48",
+            deviceMake: "Oculus",
+            deviceModel: "Quest 3",
+            osName: "Android",
+            osVersion: "12L",
+            androidSdkVersion: 32,
+            hl: "en",
+            gl: "US",
+          },
+        },
+        contentCheckOk: true,
+        racyCheckOk: true,
+      },
+      {
+        "User-Agent": "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        "X-YouTube-Client-Name": "28",
+        "X-YouTube-Client-Version": "1.61.48",
+      },
+      3600,
+      false
+    );
+    const t2 = extractCaptionTracks(vrData, originBase, vid);
+    if (t2.length) return t2;
+  } catch {}
+
+  // 4. Direct Watch HTML `ytInitialPlayerResponse`
+  try {
+    const res = await fetchWithTimeout(
+      `https://www.youtube.com/watch?v=${vid}&hl=en`,
+      {
+        headers: {
+          Cookie: sanitizeCookieString(env?.YT_COOKIE) || YT_CONSENT_COOKIE,
+          "Accept-Language": "en-US,en;q=0.9",
+          "User-Agent": SAFARI_UA,
+        },
+      },
+      4200
+    );
+    if (res.ok) {
+      const html = await res.text();
+      const pr =
+        extractJsonAfter(html, "var ytInitialPlayerResponse =") ||
+        extractJsonAfter(html, "ytInitialPlayerResponse =");
+      const t3 = extractCaptionTracks(pr, originBase, vid);
+      if (t3.length) return t3;
+    }
+  } catch {}
+
+  // 5. PO-Token-PROOF InnerTube `get_transcript` fallback!
+  try {
+    const nextData = await ytInnerTubeSmart("next", { videoId: vid, context: WEB_CONTEXT }, env, 3800);
+    const hasTranscript = collectRenderers(nextData, ["getTranscriptEndpoint"]).some(
+      (n) => typeof n.data?.params === "string" && n.data.params.length > 10
+    );
+    if (hasTranscript) {
+      return [
+        {
+          code: "auto",
+          label: "زیرنویس رسمی یوتیوب",
+          isAuto: true,
+          isTranslatable: true,
+          url: `${originBase}/api/subtitles?vid=${encodeURIComponent(vid)}`,
+        },
+      ];
+    }
+  } catch {}
+
+  return [];
+}
+
 function parsePlayerResponse(data, vid, engineName, originBase) {
   const wrapMedia = (u) => `${originBase}/api/media?url=${encodeURIComponent(u)}`;
   const wrapHls = (u) => `${originBase}/api/hls?url=${encodeURIComponent(u)}`;
@@ -1939,7 +2237,7 @@ function parsePlayerResponse(data, vid, engineName, originBase) {
       hasAudio: true,
     })),
     fallbackVideoUrls: muxed.slice(1).map((v) => wrapMedia(v.url)),
-    subtitles: extractCaptionTracks(data, originBase),
+    subtitles: extractCaptionTracks(data, originBase, vid),
     _diag: { directCount: directFormats.length + directAdaptive.length, cipherCount, hasHls: Boolean(hlsUrl) },
   };
 }
@@ -2586,8 +2884,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "4.9.8",
-            engine: "youtube-pro-exact-subtitles-v4.9.8",
+            version: "4.9.9",
+            engine: "youtube-pro-bulletproof-subtitles-v4.9.9",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -3639,177 +3937,130 @@ export default {
       }
 
 
-      // 7.5. Real YouTube Caption Tracks Discovery with Multi-Client Fallback (/api/captions/:videoId)
+      // 7.5. Real YouTube Caption Tracks Discovery (ANDROID -> IOS -> ANDROID_VR -> HTML -> get_transcript!)
       const capMatch = path.match(/^\/api\/captions\/([a-zA-Z0-9_-]{11})$/);
       if (capMatch) {
         const vid = capMatch[1];
         return cachedGet(request, ctx, 600, async () => {
-          const tryExtract = async () => {
-            // 1. ANDROID_VR (fastest & least restricted on Cloudflare IPs for captionTracks!)
-            try {
-              const vrData = await ytInnerTube(
-                "player",
-                {
-                  videoId: vid,
-                  context: {
-                    client: {
-                      clientName: "ANDROID_VR",
-                      clientVersion: "1.61.48",
-                      deviceMake: "Oculus",
-                      deviceModel: "Quest 3",
-                      osName: "Android",
-                      osVersion: "12L",
-                      androidSdkVersion: 32,
-                      hl: "en",
-                      gl: "US",
-                    },
-                  },
-                  contentCheckOk: true,
-                  racyCheckOk: true,
-                },
-                {
-                  "User-Agent": "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                  "X-YouTube-Client-Name": "28",
-                  "X-YouTube-Client-Version": "1.61.48",
-                },
-                3800,
-                false
-              );
-              const t1 = extractCaptionTracks(vrData, originBase);
-              if (t1.length) return t1;
-            } catch {}
-
-            // 2. WEB player with live STS
-            try {
-              const rtCfg = await getYouTubeRuntimeConfig(effEnv?.YT_COOKIE || "");
-              const webData = await ytInnerTubeSmart(
-                "player",
-                {
-                  videoId: vid,
-                  playbackContext: {
-                    contentPlaybackContext: {
-                      html5Preference: "HTML5_PREF_WANTS",
-                      signatureTimestamp: rtCfg.sts,
-                    },
-                  },
-                  context: {
-                    client: {
-                      clientName: "WEB",
-                      clientVersion: rtCfg.webVersion,
-                      hl: "en",
-                      gl: "US",
-                    },
-                  },
-                  contentCheckOk: true,
-                  racyCheckOk: true,
-                },
-                effEnv,
-                4000
-              );
-              const t2 = extractCaptionTracks(webData, originBase);
-              if (t2.length) return t2;
-            } catch {}
-
-            // 3. Direct Watch HTML `ytInitialPlayerResponse` fallback
-            try {
-              const res = await fetchWithTimeout(
-                `https://www.youtube.com/watch?v=${vid}&hl=en`,
-                {
-                  headers: {
-                    Cookie: sanitizeCookieString(effEnv?.YT_COOKIE) || YT_CONSENT_COOKIE,
-                    "Accept-Language": "en-US,en;q=0.9",
-                    "User-Agent": SAFARI_UA,
-                  },
-                },
-                4500
-              );
-              if (res.ok) {
-                const html = await res.text();
-                const pr =
-                  extractJsonAfter(html, "var ytInitialPlayerResponse =") ||
-                  extractJsonAfter(html, "ytInitialPlayerResponse =");
-                const t3 = extractCaptionTracks(pr, originBase);
-                if (t3.length) return t3;
-              }
-            } catch {}
-
-            return [];
-          };
-
-          const subtitles = await tryExtract();
+          const subtitles = await discoverYouTubeCaptionTracks(vid, originBase, effEnv);
           return jsonResponse({ videoId: vid, subtitles }, request, 200, subtitles.length ? 600 : 0);
         });
       }
 
-      // 7.6. Exact YouTube Subtitle + Official Auto-Translate Proxy (/api/subtitles?url=...&tlang=fa)
+      // 7.6. Bulletproof YouTube Subtitle + Official Auto-Translate + `get_transcript` + Google Translate Fallback
+      // (/api/subtitles?url=...&vid=...&tlang=fa)
       if (path === "/api/subtitles") {
-        const rawTarget = url.searchParams.get("url") || "";
+        const rawTarget = (url.searchParams.get("url") || "").trim();
+        const vid = (url.searchParams.get("vid") || "").trim();
         const rawTlang = (url.searchParams.get("tlang") || "").trim();
         const tlang = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,4})?$/.test(rawTlang) ? rawTlang : "";
-        if (!isAllowedHost(rawTarget)) {
+        if (rawTarget && !isAllowedHost(rawTarget)) {
           return jsonResponse({ error: "Subtitle host not allowed" }, request, 403, 0);
         }
+        if (!rawTarget && !/^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+          return new Response("WEBVTT\n\n", {
+            status: 200,
+            headers: { "Content-Type": "text/vtt; charset=utf-8", "Cache-Control": "no-store", ...corsHeaders(request) },
+          });
+        }
+
         return cachedGet(request, ctx, 86400, async () => {
-          const baseU = new URL(rawTarget);
-          const srcLang = (baseU.searchParams.get("lang") || "").toLowerCase();
-          const applyTlang = Boolean(tlang && !srcLang.startsWith(tlang.toLowerCase()));
           const subHeaders = {
-            "User-Agent": SAFARI_UA,
-            Referer: "https://www.youtube.com/",
+            "User-Agent": "com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US) gzip",
             "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7",
           };
 
-          const fetchTimedText = async (fmt, useTlang) => {
-            const u = new URL(rawTarget);
-            u.searchParams.set("fmt", fmt);
+          let srcLang = "";
+          if (rawTarget) {
+            try { srcLang = (new URL(rawTarget).searchParams.get("lang") || "").toLowerCase(); } catch {}
+          }
+          const needTranslate = Boolean(tlang && (!srcLang || !srcLang.startsWith(tlang.toLowerCase())));
+
+          const fetchTimedText = async (targetUrl, fmt, useTlang) => {
+            if (!targetUrl) return "";
+            const u = new URL(targetUrl);
+            if (fmt) u.searchParams.set("fmt", fmt);
+            else u.searchParams.delete("fmt");
             if (useTlang && tlang) u.searchParams.set("tlang", tlang);
             else u.searchParams.delete("tlang");
-            const res = await fetchWithTimeout(u.toString(), { headers: subHeaders }, 5500);
+            const res = await fetchWithTimeout(u.toString(), { headers: subHeaders }, 5000);
             if (!res.ok) return "";
             return await res.text();
           };
 
           let finalVtt = "";
           let didTranslate = false;
+          let engineUsed = "none";
 
-          // 1. Try YouTube's official `json3` format first (exact timings + clean YouTube Auto-Translate!)
-          try {
-            const jTxt = await fetchTimedText("json3", applyTlang);
-            if (jTxt && jTxt.trim().startsWith("{")) {
-              const parsed = JSON.parse(jTxt);
-              const converted = convertYouTubeJson3ToVtt(parsed);
-              if (converted) {
-                finalVtt = converted;
-                didTranslate = applyTlang;
-              }
-            }
-          } catch {}
-
-          // 2. Fallback to YouTube `vtt` format (with tlang if requested)
-          if (!finalVtt) {
+          // Layer 1: Direct YouTube `timedtext` (json3 -> vtt -> srv3 XML) with official `tlang`
+          if (rawTarget) {
             try {
-              const vTxt = await fetchTimedText("vtt", applyTlang);
-              if (vTxt && vTxt.includes("-->")) {
-                finalVtt = vTxt.trim().startsWith("WEBVTT") ? vTxt : `WEBVTT\n\n${vTxt}`;
-                didTranslate = applyTlang;
-              }
-            } catch {}
-          }
-
-          // 3. Last-resort fallback: if `tlang` produced empty on a non-translatable track, return original captions
-          if (!finalVtt && applyTlang) {
-            try {
-              const jOrig = await fetchTimedText("json3", false);
-              if (jOrig && jOrig.trim().startsWith("{")) {
-                finalVtt = convertYouTubeJson3ToVtt(JSON.parse(jOrig));
-              }
-              if (!finalVtt) {
-                const vOrig = await fetchTimedText("vtt", false);
-                if (vOrig && vOrig.includes("-->")) {
-                  finalVtt = vOrig.trim().startsWith("WEBVTT") ? vOrig : `WEBVTT\n\n${vOrig}`;
+              const jTxt = await fetchTimedText(rawTarget, "json3", needTranslate);
+              if (jTxt && jTxt.trim().startsWith("{")) {
+                const converted = convertYouTubeJson3ToVtt(JSON.parse(jTxt));
+                if (converted) {
+                  finalVtt = converted;
+                  didTranslate = needTranslate;
+                  engineUsed = "timedtext-json3";
                 }
               }
             } catch {}
+
+            if (!finalVtt) {
+              try {
+                const vTxt = await fetchTimedText(rawTarget, "vtt", needTranslate);
+                if (vTxt && vTxt.includes("-->")) {
+                  finalVtt = vTxt.trim().startsWith("WEBVTT") ? vTxt : `WEBVTT\n\n${vTxt}`;
+                  didTranslate = needTranslate;
+                  engineUsed = "timedtext-vtt";
+                }
+              } catch {}
+            }
+
+            if (!finalVtt) {
+              try {
+                const xTxt = await fetchTimedText(rawTarget, "srv3", needTranslate);
+                const xCues = parseYouTubeXmlToCues(xTxt);
+                if (xCues.length) {
+                  finalVtt = cuesToWebVtt(xCues);
+                  didTranslate = needTranslate;
+                  engineUsed = "timedtext-xml";
+                }
+              } catch {}
+            }
+
+            // If `tlang` caused empty response, fetch original track & translate via Google Translate!
+            if (!finalVtt && needTranslate) {
+              try {
+                const jOrig = await fetchTimedText(rawTarget, "json3", false);
+                if (jOrig && jOrig.trim().startsWith("{")) {
+                  const parsed = JSON.parse(jOrig);
+                  const origCues = [];
+                  for (const ev of Array.isArray(parsed?.events) ? parsed.events : []) {
+                    if (typeof ev?.tStartMs !== "number" || !Array.isArray(ev?.segs)) continue;
+                    const t = ev.segs.map((s) => s?.utf8 || "").join("").replace(/\s+/g, " ").trim();
+                    if (t) origCues.push({ startMs: ev.tStartMs, endMs: ev.tStartMs + (ev.dDurationMs || 3500), text: t });
+                  }
+                  if (origCues.length) {
+                    const trCues = await translateSubtitleCues(origCues, tlang);
+                    finalVtt = cuesToWebVtt(trCues);
+                    didTranslate = true;
+                    engineUsed = "timedtext-gtranslate";
+                  }
+                }
+              } catch {}
+            }
+          }
+
+          // Layer 2: PO-Token-PROOF YouTube Official InnerTube `get_transcript` + Automatic Google Translate (`tlang=fa`)!
+          if (!finalVtt && /^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+            const trCues = await fetchYouTubeTranscriptCues(vid, effEnv);
+            if (trCues.length) {
+              const outCues = needTranslate ? await translateSubtitleCues(trCues, tlang) : trCues;
+              finalVtt = cuesToWebVtt(outCues);
+              didTranslate = needTranslate;
+              engineUsed = needTranslate ? "innertube-transcript-gtranslate" : "innertube-transcript";
+            }
           }
 
           if (!finalVtt) {
@@ -3818,7 +4069,7 @@ export default {
               headers: {
                 "Content-Type": "text/vtt; charset=utf-8",
                 "Cache-Control": "no-store",
-                "X-SB-Sub-Translated": "0",
+                "X-SB-Sub-Engine": "empty",
                 ...corsHeaders(request),
               },
             });
@@ -3829,6 +4080,7 @@ export default {
             headers: {
               "Content-Type": "text/vtt; charset=utf-8",
               "Cache-Control": "public, max-age=86400",
+              "X-SB-Sub-Engine": engineUsed,
               "X-SB-Sub-Translated": didTranslate ? "1" : "0",
               ...corsHeaders(request),
             },
