@@ -1253,6 +1253,8 @@ export const YouTubeView: React.FC = () => {
             const summary = `${toFaDigits(synced.subscriptions.length)} اشتراک · ${toFaDigits(synced.playlists.length)} پلی‌لیست · ${toFaDigits(synced.likedVideos.length)} لایک`;
             setLastSyncSummary(summary);
             addToast(`اتصال رسمی یوتیوب انجام شد: ${summary}!`);
+          } else if (synced.reason || synced.error) {
+            addToast(synced.reason || synced.error || "اطلاعات یوتیوب دریافت نشد.", { type: "warn" });
           }
         }
       }
@@ -2745,7 +2747,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.9.1)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.9.2)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"

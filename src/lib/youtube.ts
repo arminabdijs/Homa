@@ -456,6 +456,7 @@ export async function fetchYouTubeOAuthSync(
   const subscriptions: YouTubeChannelCard[] = [];
   const playlists: YouTubePlaylistCard[] = [];
   const likedVideos: YouTubeVideoCard[] = [];
+  let apiError = "";
 
   // 1. Fetch ALL Subscriptions (up to 3 pages = 150 channels)
   try {
@@ -498,7 +499,7 @@ export async function fetchYouTubeOAuthSync(
       if (!d.nextPageToken) break;
       pageToken = d.nextPageToken;
     }
-  } catch {}
+  } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
   // 2. Fetch ALL User Playlists (public, unlisted & private — up to 2 pages = 100 playlists!)
   try {
@@ -541,7 +542,7 @@ export async function fetchYouTubeOAuthSync(
       if (!d.nextPageToken) break;
       pageToken = d.nextPageToken;
     }
-  } catch {}
+  } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
   // 3. Fetch User's Liked Videos (50 most recent)
   try {
@@ -578,11 +579,15 @@ export async function fetchYouTubeOAuthSync(
         uploadedText: it.snippet?.publishedAt ? it.snippet.publishedAt.slice(0, 10) : "",
       });
     }
-  } catch {}
+  } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
-  const ok = subscriptions.length > 0 || playlists.length > 0 || likedVideos.length > 0;
+  const ok = !apiError || subscriptions.length > 0 || playlists.length > 0 || likedVideos.length > 0;
   return {
     ok,
+    error: apiError || undefined,
+    reason: apiError && /not been used|disabled|accessNotConfigured/i.test(apiError)
+      ? "YouTube Data API v3 در پروژه Google Cloud Console شما هنوز فعال (Enable) نشده است."
+      : apiError || undefined,
     hasCookie: false,
     loggedIn: true,
     syncedAt: Date.now(),
@@ -1356,13 +1361,13 @@ export async function fetchYouTubeMix(
 
   try {
     const qs = vid ? `?v=${encodeURIComponent(vid)}` : "";
-    const d = await fetchJsonTimeout<{
+    const d = await fetchJsonWithAuthTimeout<{
       playlistId?: string;
       title?: string;
       channel?: string;
       isMix?: boolean;
       items?: YouTubeVideoCard[];
-    }>(`${proxy}/api/mix/${encodeURIComponent(pid)}${qs}`, 6500);
+    }>(`${proxy}/api/mix/${encodeURIComponent(pid)}${qs}`, 9000);
 
     if (Array.isArray(d?.items) && d.items.length > 0) {
       const finalPid = d.playlistId || pid;
@@ -1767,7 +1772,7 @@ export async function fetchYouTubePlaylistItems(
       const qs = sv ? `?v=${encodeURIComponent(sv)}` : "";
       const d = await fetchJsonWithAuthTimeout<{ title?: string; channel?: string; isMix?: boolean; items?: YouTubeVideoCard[] }>(
         `${proxy}/api/playlists/${encodeURIComponent(playlistId)}${qs}`,
-        6500
+        9000
       );
       if (Array.isArray(d?.items) && d.items.length > 0) {
         const res = {

@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v4.9.1 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.9.2 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -374,9 +374,11 @@ function extractPlaylistsFromGuideOrBrowse(data, originBase, limit = 80) {
   return out.filter((p) => p.playlistId && p.playlistId !== "WL" && p.playlistId !== "LL");
 }
 
-async function ytInnerTubeSmart(endpoint, body, env, timeoutMs = 4800) {
-  if (env?.YT_COOKIE) {
-    const authRes = await ytInnerTubeAuthStrict(endpoint, body, env, timeoutMs);
+async function ytInnerTubeSmart(endpoint, body, env, timeoutMs = 4200) {
+  // Fast-path: ONLY use authenticated InnerTube when authCfgCache is warm & verified loggedIn
+  // (Prevents 5-second HTML ytcfg stalls from timing out /api/playlists, /api/mix, /api/watch & /api/search!)
+  if (env?.YT_COOKIE && authCfgCache.exp > Date.now() && authCfgCache.loggedIn) {
+    const authRes = await ytInnerTubeAuthStrict(endpoint, body, env, Math.min(timeoutMs, 3600));
     if (authRes.data && !authRes.data.error && !authRes.loggedOut) {
       return authRes.data;
     }
@@ -2256,7 +2258,8 @@ async function cachedGet(request, ctx, ttlSec, producer) {
     }
   }
   const resp = await producer();
-  if (cache && ttlSec > 0 && resp.ok) {
+  const cc = resp.headers.get("Cache-Control") || "";
+  if (cache && ttlSec > 0 && resp.ok && !cc.includes("no-store")) {
     const toStore = resp.clone();
     if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(cache.put(cacheKey, toStore));
     else await cache.put(cacheKey, toStore);
@@ -2398,8 +2401,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "4.9.1",
-            engine: "youtube-pro-oauth-plus-cookie-v4.9.1",
+            version: "4.9.2",
+            engine: "youtube-pro-fast-playlist-oauth-v4.9.2",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -3650,38 +3653,34 @@ export default {
         const plId = plMatch[1];
         const startVid = (url.searchParams.get("v") || "").trim();
         const continuation = (url.searchParams.get("continuation") || "").trim();
-        return cachedGet(request, ctx, 240, async () => {
+        return cachedGet(request, ctx, reqCookie ? 0 : 180, async () => {
           if (!continuation && isMixPlaylistId(plId)) {
             const mix = await fetchYouTubeMixQueue(plId, startVid, originBase, effEnv);
-            return jsonResponse(mix, request, 200, 180);
+            return jsonResponse(mix, request, 200, mix.items.length ? 180 : 0);
           }
           const body = continuation
             ? { continuation, context: WEB_CONTEXT }
             : { browseId: plId.startsWith("VL") ? plId : `VL${plId}`, context: WEB_CONTEXT };
-          const data = await ytInnerTubeSmart("browse", body, effEnv, 4800);
+          const data = await ytInnerTubeSmart("browse", body, effEnv, 4500);
+          const ph = collectRenderers(data, ["playlistHeaderRenderer", "pageHeaderViewModel"])[0]?.data || {};
           const title =
             data?.metadata?.playlistMetadataRenderer?.title ||
-            textOf(collectRenderers(data, ["playlistHeaderRenderer"])[0]?.data?.title) ||
+            textOf(ph?.title) ||
+            ph?.title?.dynamicTextViewModel?.text?.content ||
             "پلی‌لیست یوتیوب";
-          const ownerText = textOf(collectRenderers(data, ["playlistHeaderRenderer"])[0]?.data?.ownerText);
-          const nodes = collectRenderers(data, ["playlistVideoRenderer", "playlistPanelVideoRenderer"]);
-          const seen = new Set();
-          const items = [];
-          for (const n of nodes) {
-            const v = n.data;
-            if (!v?.videoId || seen.has(v.videoId)) continue;
-            seen.add(v.videoId);
-            items.push({
-              type: "video",
-              videoId: v.videoId,
-              title: textOf(v.title) || "ویدیو",
-              channel: textOf(v.shortBylineText) || ownerText || "",
-              channelId: v.shortBylineText?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId || "",
-              durationSec: parseInt(v.lengthSeconds || "0", 10) || parseDurationText(textOf(v.lengthText)),
-              thumbnail: `${originBase}/api/thumb/${v.videoId}`,
-            });
-            if (items.length >= 100) break;
+          const ownerText = textOf(ph?.ownerText);
+          let items = extractVideosFromBrowse(data, originBase, { name: ownerText || "" }, 100);
+
+          // Fallback to InnerTube `next` (playlistPanelRenderer) if `browse` returned 0 items (works for Mix/Radio/OLAK playlists!)
+          if (!items.length && !continuation) {
+            try {
+              const viaNext = await fetchYouTubeMixQueue(plId, startVid, originBase, effEnv);
+              if (viaNext.items.length) {
+                return jsonResponse(viaNext, request, 200, 180);
+              }
+            } catch {}
           }
+
           return jsonResponse(
             {
               playlistId: plId,
@@ -3692,7 +3691,7 @@ export default {
             },
             request,
             200,
-            240
+            items.length ? 180 : 0
           );
         });
       }
