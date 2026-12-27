@@ -5,11 +5,9 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  ExternalLink,
   EyeOff,
   Gauge,
   Headphones,
-  Layers,
   Loader2,
   Maximize,
   Maximize2,
@@ -77,7 +75,7 @@ function buildSameOriginPipUrl(videoId: string, playlistId?: string, startSec = 
   return base.toString();
 }
 
-type SettingsPanel = "root" | "quality" | "speed" | "subtitles" | "engine";
+type SettingsPanel = "root" | "quality" | "speed" | "subtitles";
 type SubtitleSize = "sm" | "md" | "lg";
 
 /* =========================================================================
@@ -380,7 +378,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const mpRepeat = usePlannerStore((s) => s.mediaPlayer.repeat);
   const mpAudioOnly = usePlannerStore((s) => s.mediaPlayer.audioOnly);
 
-  const updateSettings = usePlannerStore((s) => s.updateSettings);
   const recordVideoWatchProgress = usePlannerStore((s) => s.recordVideoWatchProgress);
   const addToast = usePlannerStore((s) => s.addToast);
   const playNextMedia = usePlannerStore((s) => s.playNextMedia);
@@ -871,15 +868,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           videoLoadedFraction?: number;
           playerState?: number;
           videoUrl?: string;
-          videoData?: { video_id?: string };
+          adState?: number;
+          videoData?: { video_id?: string; isAd?: boolean };
         };
 
-        // 4-SIGNAL REAL-TIME AD DETECTOR (keeps Skip Ad 100% clickable!)
+        // 5-SIGNAL REAL-TIME AD DETECTOR (snaps iframe back to 100% during ads so Skip Ad is always clickable!)
         const deliveredVid = info.videoData?.video_id || "";
         const refMainDur = Math.max(item.durationSec || 0, maxMainDurRef.current);
 
         let detectedAd: boolean | null = null;
-        if (deliveredVid && item.videoId) {
+        if (info.videoData?.isAd === true || info.adState === 1) {
+          detectedAd = true;
+        } else if (deliveredVid && item.videoId) {
           detectedAd = deliveredVid !== item.videoId;
         } else if (typeof info.videoUrl === "string" && info.videoUrl && item.videoId) {
           detectedAd = !info.videoUrl.includes(item.videoId);
@@ -1168,11 +1168,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (stateRef.current === 1) {
         sendYtCommand("pauseVideo");
         setMediaPlaying(false);
-        flashGesture("pause");
       } else {
         sendYtCommand("playVideo");
         setMediaPlaying(true);
-        flashGesture("play");
       }
     }
   };
@@ -1761,7 +1759,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             </button>
           </div>
         ) : useOfficialEmbed && officialEmbedSrc ? (
-          <div className="relative z-10 w-full h-full">
+          <div
+            className="relative z-10 overflow-hidden bg-black"
+            style={
+              isFullscreen
+                ? { width: "min(100vw, 177.7778vh)", height: "min(100vh, 56.25vw)" }
+                : { width: "100%", height: "100%" }
+            }
+          >
+            {/* Zero-Crop Vertical Overflow Clip:
+                In a strictly 16:9 wrapper, extending iframe height by +230px (top: -115px) keeps the 16:9 video
+                100% pixel-exact & uncropped in the center while clipping YouTube's top title/(i) AI badge,
+                bottom Share/Watch Later icons, YouTube watermark, and More Videos shelf completely out of view!
+                During an ad (`isAdPlaying`), snaps back to 100% so Skip Ad is immediately clickable. */}
             <iframe
               ref={ytIframeRef}
               key={`${item.videoId}-${reloadTick}`}
@@ -1778,35 +1788,30 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   } catch {}
                 }
               }}
-              className="w-full h-full border-0 block"
+              style={
+                isAdPlaying
+                  ? { position: "absolute", inset: 0, width: "100%", height: "100%" }
+                  : { position: "absolute", left: 0, width: "100%", top: "-115px", height: "calc(100% + 230px)" }
+              }
+              className="border-0 block"
             />
 
-            {/* Skip-Ad Safe Gesture Zones: Covers video for hover HUD & click/double-click, NEVER blocks bottom-right Skip Ad! */}
+            {/* Full-Stage Gesture Layer while real video plays (prevents stray hover from waking YouTube's internal overlays!) */}
             {enableEmbedGestureLayer && !showEmbedPauseShield && (
-              <>
-                <div
-                  onClick={handleStageClick}
-                  onMouseMove={bumpHud}
-                  className="absolute inset-x-0 top-0 bottom-[132px] z-20 cursor-pointer"
-                />
-                <div
-                  onClick={handleStageClick}
-                  onMouseMove={bumpHud}
-                  className="absolute left-0 right-[185px] bottom-[68px] h-[64px] z-20 cursor-pointer"
-                />
-              </>
+              <div
+                onClick={handleStageClick}
+                onMouseMove={bumpHud}
+                className="absolute inset-0 z-20 cursor-pointer"
+              />
             )}
 
-            {/* Sleek Cinema Pause Shield: Completely masks YouTube's messy "More videos" pause shelf & white center button! */}
+            {/* Clean Minimal Pause Overlay */}
             {showEmbedPauseShield && (
               <div
                 onClick={handleStageClick}
                 onMouseMove={bumpHud}
-                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/35 animate-fade"
+                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/28 animate-fade"
               >
-                {/* Solid top & bottom shields hide YouTube's pause title bar and "More videos" carousel cleanly */}
-                <div className="pointer-events-none absolute top-0 inset-x-0 h-20 bg-gradient-to-b from-black/95 via-black/65 to-transparent" />
-                <div className="pointer-events-none absolute bottom-0 inset-x-0 h-36 bg-gradient-to-t from-black via-black/95 to-transparent" />
                 <button
                   type="button"
                   aria-label="ادامه پخش"
@@ -1814,7 +1819,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     e.stopPropagation();
                     togglePlay();
                   }}
-                  className="relative z-10 w-16 h-16 rounded-full bg-black/70 hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_8px_32px_rgba(0,0,0,0.65)] backdrop-blur-md transition-all duration-150 hover:scale-105"
+                  className="relative z-10 w-16 h-16 rounded-full bg-black/72 hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_8px_32px_rgba(0,0,0,0.65)] backdrop-blur-md transition-all duration-150 hover:scale-105"
                 >
                   <Play className="w-7 h-7 fill-current ml-1" />
                 </button>
@@ -1867,44 +1872,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         </div>
       )}
 
-      {/* =========================================================
-          FULLSCREEN AUTO-HIDING PREV (LEFT) / NEXT (RIGHT) SIDE BUTTONS
-         ========================================================= */}
-      {showCinemaHud && isFullscreen && (
-        <>
-          <button
-            type="button"
-            dir="ltr"
-            title={prevItemTitle ? `ویدیوی قبلی: ${prevItemTitle} (Shift+P)` : "ویدیوی قبلی (Shift+P)"}
-            onClick={() => (onPrevOverride ? onPrevOverride() : playPrevMedia())}
-            className={clsx(
-              "absolute left-4 top-1/2 -translate-y-1/2 z-30 h-11 px-3 rounded-2xl bg-black/65 hover:bg-accent hover:text-accent-fg border border-white/15 backdrop-blur-xl text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xl transition-all duration-200",
-              hudVisible ? "opacity-90 hover:opacity-100" : "opacity-0 pointer-events-none"
-            )}
-          >
-            <ChevronLeft className="w-5 h-5 shrink-0" />
-            <span className="hidden sm:inline font-fa max-w-[140px] truncate">
-              {prevItemTitle || "ویدیوی قبلی"}
-            </span>
-          </button>
 
-          <button
-            type="button"
-            dir="ltr"
-            title={nextItemTitle ? `ویدیوی بعدی: ${nextItemTitle} (Shift+N)` : "ویدیوی بعدی (Shift+N)"}
-            onClick={() => (onNextOverride ? onNextOverride() : playNextMedia())}
-            className={clsx(
-              "absolute right-4 top-1/2 -translate-y-1/2 z-30 h-11 px-3 rounded-2xl bg-black/65 hover:bg-accent hover:text-accent-fg border border-white/15 backdrop-blur-xl text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xl transition-all duration-200",
-              hudVisible ? "opacity-90 hover:opacity-100" : "opacity-0 pointer-events-none"
-            )}
-          >
-            <span className="hidden sm:inline font-fa max-w-[140px] truncate">
-              {nextItemTitle || "ویدیوی بعدی"}
-            </span>
-            <ChevronRight className="w-5 h-5 shrink-0" />
-          </button>
-        </>
-      )}
 
       {/* Inline Quick Timestamp Note Popover */}
       {quickNoteOpen && onQuickSaveNote && (
@@ -2047,38 +2015,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
-              {isYouTube && (
-                <>
-                  <div className="my-1 border-t border-white/10" />
-                  <button
-                    type="button"
-                    onClick={() => setSettingsPanel("engine")}
-                    className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition"
-                  >
-                    <span className="inline-flex items-center gap-2 font-bold">
-                      <Layers className="w-4 h-4 text-white/75" />
-                      <span>موتور پخش</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-[11px] text-white/70">
-                      <span>{!useOfficialEmbed ? "بومی HTML5" : "سریع رسمی"}</span>
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                    </span>
-                  </button>
-                  {item.videoId && (
-                    <a
-                      href={`https://www.youtube.com/watch?v=${item.videoId}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition"
-                    >
-                      <span className="inline-flex items-center gap-2 font-bold">
-                        <ExternalLink className="w-4 h-4 text-white/75" />
-                        <span>باز کردن در یوتیوب</span>
-                      </span>
-                    </a>
-                  )}
-                </>
-              )}
+
             </div>
           )}
 
@@ -2267,48 +2204,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             </div>
           )}
 
-          {settingsPanel === "engine" && (
-            <div className="flex flex-col text-xs">
-              <button
-                type="button"
-                onClick={() => setSettingsPanel("root")}
-                className="px-3.5 py-2 border-b border-white/10 flex items-center gap-1.5 font-bold"
-              >
-                <ChevronRight className="w-4 h-4" />
-                <span>موتور پخش</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  resumeStartRef.current = Math.floor(getCurrentSec());
-                  updateSettings({ ytMode: "direct" });
-                  setSettingsOpen(false);
-                }}
-                className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 text-right"
-              >
-                <div>
-                  <div className="font-bold">پخش سریع رسمی (پیشنهادی)</div>
-                  <div className="text-[10.5px] text-white/60 mt-0.5">شروع ۰ میلی‌ثانیه‌ای + پایداری کامل</div>
-                </div>
-                {ytMode !== "proxy" && <Check className="w-4 h-4 text-accent shrink-0" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  resumeStartRef.current = Math.floor(getCurrentSec());
-                  updateSettings({ ytMode: "proxy" });
-                  setSettingsOpen(false);
-                }}
-                className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 text-right"
-              >
-                <div>
-                  <div className="font-bold">پلیر بومی HTML5 (بدون تبلیغ)</div>
-                  <div className="text-[10.5px] text-white/60 mt-0.5">PiP بومی مرورگر + انتخاب کیفیت (نیاز به YT_COOKIE فعال)</div>
-                </div>
-                {ytMode === "proxy" && <Check className="w-4 h-4 text-accent shrink-0" />}
-              </button>
-            </div>
-          )}
+
         </div>
       )}
 
@@ -2453,7 +2349,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     setSettingsPanel("root");
                     setQuickNoteOpen(false);
                   }}
-                  title="تنظیمات (سرعت، زیرنویس، تکرار، موتور پخش)"
+                  title="تنظیمات (سرعت، زیرنویس، تکرار)"
                   className={clsx(
                     "w-8 h-8 rounded-full hover:bg-white/15 text-white/90 hover:text-white inline-flex items-center justify-center transition",
                     settingsOpen && "bg-white/20 rotate-45"

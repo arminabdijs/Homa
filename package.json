@@ -1,7 +1,7 @@
 {
   "name": "second-brain-planner",
   "private": true,
-  "version": "7.4.0",
+  "version": "7.5.0",
   "type": "module",
   "description": "ذهن دوم — پلتفرم حرفه‌ای برنامه‌ریزی روزانه، تایم‌باکسینگ خودکار، کار عمیق و همگام‌سازی ابری گوگل",
   "scripts": {
