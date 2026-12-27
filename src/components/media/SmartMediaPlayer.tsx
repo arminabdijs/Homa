@@ -1434,9 +1434,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
 
           const now = Date.now();
-          if (item.videoId && info.currentTime > 1.5 && now - lastSaveTs > 20000) {
+          const d = durRef.current || item.durationSec || 0;
+          if (item.videoId && info.currentTime >= 4.5 && lastSaveTs === 0) {
+            // Early 5-second confirmation ping so YouTube registers the view & resume % immediately!
             lastSaveTs = now;
-            const d = durRef.current || item.durationSec || 0;
+            recordVideoWatchProgress(item.videoId, info.currentTime, d);
+            reportYouTubeWatchProgress(item.videoId, info.currentTime, d, "playing", ytProxyUrl);
+          } else if (item.videoId && info.currentTime > 1.5 && now - lastSaveTs > 12000) {
+            lastSaveTs = now;
             recordVideoWatchProgress(item.videoId, info.currentTime, d);
             reportYouTubeWatchProgress(item.videoId, info.currentTime, d, "playing", ytProxyUrl);
           }
@@ -1447,10 +1452,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     };
 
+    const flushBeforeHide = () => {
+      if (document.visibilityState === "hidden" && !adActiveRef.current && item.videoId && curTimeRef.current > 1.5) {
+        const d = durRef.current || item.durationSec || 0;
+        recordVideoWatchProgress(item.videoId, curTimeRef.current, d);
+        reportYouTubeWatchProgress(item.videoId, curTimeRef.current, d, "paused", ytProxyUrl);
+      }
+    };
     window.addEventListener("message", onMessage);
+    document.addEventListener("visibilitychange", flushBeforeHide);
     return () => {
       window.clearInterval(handshakeTimer);
       window.removeEventListener("message", onMessage);
+      document.removeEventListener("visibilitychange", flushBeforeHide);
       if (!adActiveRef.current && item.videoId && curTimeRef.current > 1.5) {
         const d = durRef.current || item.durationSec || 0;
         recordVideoWatchProgress(item.videoId, curTimeRef.current, d);
@@ -2184,7 +2198,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (intSec !== lastUiTickSecRef.current) {
       lastUiTickSecRef.current = intSec;
       setMediaProgress(cur, dur);
-      if (item.videoId && intSec > 2 && intSec % 10 === 0) {
+      if (item.videoId && (intSec === 5 || (intSec > 2 && intSec % 10 === 0))) {
         recordVideoWatchProgress(item.videoId, cur, dur);
         reportYouTubeWatchProgress(item.videoId, cur, dur, "playing", ytProxyUrl);
       }

@@ -782,7 +782,13 @@ async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T> {
   const ctrl = new AbortController();
   const id = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: ctrl.signal });
+    // Attach YouTube Cookie + Cloud Session JWT whenever calling our own Cloudflare Worker proxy
+    // so Home, Search, Channels, Playlists & Related return REAL YouTube watched % bars!
+    const isWorkerCall = url.includes("/api/") && (url.includes("workers.dev") || url.includes(DEFAULT_YT_PROXY_URL));
+    const res = await fetch(url, {
+      ...(isWorkerCall ? { headers: getYouTubeWorkerHeaders() } : {}),
+      signal: ctrl.signal,
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as T;
   } finally {
@@ -1362,7 +1368,7 @@ export async function fetchRealYouTubeHistory(
   try {
     const d = await fetchJsonWithAuthTimeout<{ ok?: boolean; hasCookie?: boolean; items?: YouTubeVideoCard[] }>(
       `${proxy}/api/yt-history`,
-      7500
+      12000
     );
     return {
       ok: Boolean(d?.ok),
@@ -1378,18 +1384,63 @@ export async function fetchRealYouTubeHistory(
  * Non-blocking real-time watch progress reporter back to YouTube account (works even if 3rd-party cookies are blocked or in Relay mode).
  */
 const lastReportedMap = new Map<string, { sec: number; ts: number }>();
+export interface YouTubeTwoWaySyncStatus {
+  ok: boolean;
+  hasCookie: boolean;
+  hasSapisid: boolean;
+  loggedIn: boolean;
+  hasBrandAccount?: boolean;
+  canReadHistory: boolean;
+  canWriteHistory: boolean;
+  historyCount: number;
+  samplePartialCount?: number;
+  reason?: string;
+}
+
+export async function fetchYouTubeTwoWayStatus(userProxyUrl?: string): Promise<YouTubeTwoWaySyncStatus> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  const empty: YouTubeTwoWaySyncStatus = {
+    ok: false,
+    hasCookie: false,
+    hasSapisid: false,
+    loggedIn: false,
+    canReadHistory: false,
+    canWriteHistory: false,
+    historyCount: 0,
+    reason: "آدرس سرور رله تنظیم نشده است.",
+  };
+  if (!proxy) return empty;
+  try {
+    const d = await fetchJsonWithAuthTimeout<Partial<YouTubeTwoWaySyncStatus>>(`${proxy}/api/yt-sync-status`, 9500);
+    return {
+      ok: Boolean(d?.ok),
+      hasCookie: Boolean(d?.hasCookie),
+      hasSapisid: Boolean(d?.hasSapisid),
+      loggedIn: Boolean(d?.loggedIn),
+      hasBrandAccount: Boolean(d?.hasBrandAccount),
+      canReadHistory: Boolean(d?.canReadHistory),
+      canWriteHistory: Boolean(d?.canWriteHistory),
+      historyCount: Number(d?.historyCount) || 0,
+      samplePartialCount: Number(d?.samplePartialCount) || 0,
+      reason: d?.reason,
+    };
+  } catch {
+    return { ...empty, reason: "خطا در برقراری ارتباط با ورکر کلودفلر." };
+  }
+}
+
 export function reportYouTubeWatchProgress(
   videoId: string,
   currentTime: number,
   durationSec: number,
-  state: "start" | "playing" | "seek" | "paused" | "ended",
+  state: "start" | "playing" | "seek" | "paused" | "ended" | "mark_watched",
   userProxyUrl?: string
 ): void {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return;
   const now = Date.now();
   const prev = lastReportedMap.get(videoId);
-  if (state === "playing" && prev && now - prev.ts < 7500 && Math.abs(prev.sec - currentTime) < 6) {
+  if (state === "playing" && prev && now - prev.ts < 5500 && Math.abs(prev.sec - currentTime) < 4) {
     return;
   }
   lastReportedMap.set(videoId, { sec: currentTime, ts: now });
