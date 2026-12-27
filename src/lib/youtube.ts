@@ -59,6 +59,7 @@ export interface YouTubeComment {
   pinned?: boolean;
   verified?: boolean;
   replyCount?: number;
+  repliesToken?: string;
 }
 
 export interface YouTubeChapter {
@@ -282,18 +283,18 @@ export function buildDirectEmbedUrl(
   playlistId?: string,
   autoplay = true,
   startSec = 0,
-  preferredQuality?: string
+  _preferredQuality?: string
 ): string {
-  // Official www.youtube.com/embed (`controls=1` keeps native Play/Pause & Skip Ad 100% usable during ads,
-  // while our Zero-Crop `-180px` vertical clip hides YouTube's top/bottom bars completely during the main video!)
+  // Pure 100% native YouTube embed: full hardware GPU speed, zero black-screen resize,
+  // native Ad Pause/Resume/Skip, and YouTube's real Quality Gear (144p–4K)!
   const params = new URLSearchParams({
     enablejsapi: "1",
     controls: "1",
-    fs: "0",
-    disablekb: "0",
-    cc_load_policy: "0",
-    cc_lang_pref: "fa",
+    fs: "1",
     rel: "0",
+    hl: "fa",
+    cc_lang_pref: "fa",
+    cc_load_policy: "0",
     iv_load_policy: "3",
     playsinline: "1",
     autoplay: autoplay ? "1" : "0",
@@ -302,7 +303,6 @@ export function buildDirectEmbedUrl(
     params.set("origin", window.location.origin);
   }
   if (startSec > 2) params.set("start", String(Math.floor(startSec)));
-  if (preferredQuality && preferredQuality !== "auto") params.set("vq", preferredQuality);
   // Play the EXACT videoId without `list=` — our app manages the Mix/Playlist queue cleanly,
   // avoiding YouTube's playlist hijack (wrong track #1 playing + giant center |< ▶ >| buttons)!
   if (videoId) {
@@ -1192,7 +1192,7 @@ export async function fetchYouTubeCaptions(
   try {
     const d = await fetchJsonWithAuthTimeout<{ subtitles?: YouTubeSubtitleTrack[] }>(
       `${proxy}/api/captions/${encodeURIComponent(videoId)}`,
-      7500
+      9500
     );
     const list = Array.isArray(d?.subtitles) ? d.subtitles : [];
     if (list.length > 0) cacheSet(ck, list, 10 * 60 * 1000);
@@ -1260,7 +1260,7 @@ export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> 
   if (cached && cached.length > 0) return cached;
   try {
     const ctrl = new AbortController();
-    const tid = window.setTimeout(() => ctrl.abort(), 7500);
+    const tid = window.setTimeout(() => ctrl.abort(), 14500);
     try {
       const res = await fetch(vttUrl, { signal: ctrl.signal });
       if (!res.ok) return [];
@@ -1767,6 +1767,33 @@ export async function fetchYouTubeComments(
   }
 
   return { comments: [], disabled: false, continuation: "" };
+}
+
+export async function fetchYouTubeCommentReplies(
+  repliesToken: string,
+  userProxyUrl?: string
+): Promise<{ replies: YouTubeComment[]; continuation: string }> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  const tok = (repliesToken || "").trim();
+  if (!proxy || !tok) return { replies: [], continuation: "" };
+  const ck = `cmreplies:${tok.slice(-24)}:${proxy}`;
+  const cached = cacheGet<{ replies: YouTubeComment[]; continuation: string }>(ck);
+  if (cached) return cached;
+
+  try {
+    const d = await fetchJsonTimeout<{ replies?: YouTubeComment[]; continuation?: string }>(
+      `${proxy}/api/comment-replies?token=${encodeURIComponent(tok)}`,
+      7000
+    );
+    const out = {
+      replies: Array.isArray(d?.replies) ? d.replies : [],
+      continuation: d?.continuation || "",
+    };
+    if (out.replies.length > 0) cacheSet(ck, out, 5 * 60 * 1000);
+    return out;
+  } catch {
+    return { replies: [], continuation: "" };
+  }
 }
 
 export type YouTubeChannelTab = "all" | "videos" | "playlists" | "shorts" | "live" | "search";

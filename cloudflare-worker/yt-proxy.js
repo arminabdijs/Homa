@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v5.0.0 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v5.0.1 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -2849,8 +2849,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "5.0.0",
-            engine: "youtube-pro-fast-subtitles-v5.0.0",
+            version: "5.0.1",
+            engine: "youtube-pro-threaded-replies-v5.0.1",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -4140,8 +4140,28 @@ export default {
               }
             }
 
-            // Detect pinned comment IDs from commentViewModel nodes
+            // Detect pinned comment IDs & map each comment's repliesToken from commentThreadRenderer!
             const pinnedKeys = new Set();
+            const repliesByKey = new Map();
+            const repliesById = new Map();
+
+            const threadNodes = collectRenderers(cmData, ["commentThreadRenderer"]);
+            for (const tn of threadNodes) {
+              const thr = tn.data || {};
+              const cvm = thr.commentViewModel?.commentViewModel || {};
+              const legacyCm = thr.comment?.commentRenderer || {};
+              const cKey = cvm.commentKey || "";
+              const cId = cvm.commentId || legacyCm.commentId || "";
+              if (cvm.pinnedText && cKey) pinnedKeys.add(cKey);
+              if (thr.replies) {
+                const rTok = extractContinuationToken(thr.replies);
+                if (rTok) {
+                  if (cKey) repliesByKey.set(cKey, rTok);
+                  if (cId) repliesById.set(cId, rTok);
+                }
+              }
+            }
+
             const vmNodes = collectRenderers(cmData, ["commentViewModel"]);
             for (const vm of vmNodes) {
               if (vm.data?.pinnedText && vm.data?.commentKey) pinnedKeys.add(vm.data.commentKey);
@@ -4153,17 +4173,21 @@ export default {
               const au = p.data?.author || {};
               const tb = p.data?.toolbar || {};
               const rawText = String(pr.content?.content || "").trim();
+              const cid = pr.commentId || Math.random().toString(36).slice(2);
+              const cKey = p.data?.key || "";
+              const rTok = (cKey && repliesByKey.get(cKey)) || repliesById.get(cid) || "";
               return {
-                id: pr.commentId || Math.random().toString(36).slice(2),
+                id: cid,
                 author: au.displayName || "کاربر یوتیوب",
                 avatar: wrapImg(originBase, au.avatarThumbnailUrl || ""),
                 text: rawText,
                 likes: parseCompactNum(tb.likeCountNotliked || tb.likeCountLiked || "0"),
                 time: pr.publishedTime || "",
                 hearted: Boolean(tb.heartActiveTooltip),
-                pinned: Boolean(p.data?.key && pinnedKeys.has(p.data.key)),
+                pinned: Boolean(cKey && pinnedKeys.has(cKey)),
                 verified: Boolean(au.isVerified || au.isCreator),
                 replyCount: parseCompactNum(tb.replyCount || "0"),
+                ...(rTok ? { repliesToken: rTok } : {}),
               };
             }).filter((c) => Boolean(c.text));
 
@@ -4173,8 +4197,10 @@ export default {
               comments = legacy.slice(0, 30).map((c) => {
                 const d = c.data || {};
                 const thumbs = d.authorThumbnail?.thumbnails || [];
+                const cid = d.commentId || Math.random().toString(36).slice(2);
+                const rTok = repliesById.get(cid) || "";
                 return {
-                  id: d.commentId || Math.random().toString(36).slice(2),
+                  id: cid,
                   author: textOf(d.authorText) || "کاربر یوتیوب",
                   avatar: wrapImg(originBase, thumbs[thumbs.length - 1]?.url || ""),
                   text: textOf(d.contentText).trim(),
@@ -4184,6 +4210,7 @@ export default {
                   pinned: Boolean(d.pinnedCommentBadge),
                   verified: Boolean(d.authorIsChannelOwner),
                   replyCount: Number(d.replyCount) || 0,
+                  ...(rTok ? { repliesToken: rTok } : {}),
                 };
               }).filter((c) => Boolean(c.text));
             }
@@ -4192,6 +4219,77 @@ export default {
             return jsonResponse({ comments, disabled: false, continuation: nextContinuation }, request, 200, 240);
           } catch {
             return jsonResponse({ comments: [], disabled: false, continuation: "" }, request, 200, 60);
+          }
+        });
+      }
+
+      // 8.5. Threaded Comment Replies Loader (/api/comment-replies?token=...)
+      if (path === "/api/comment-replies" && request.method === "GET") {
+        const token = (url.searchParams.get("token") || "").trim();
+        if (!token || token.length < 12) {
+          return jsonResponse({ replies: [], continuation: "" }, request, 200, 60);
+        }
+        return cachedGet(request, ctx, 240, async () => {
+          try {
+            const cmData = await ytInnerTube("next", { continuation: token, context: WEB_CONTEXT }, {}, 4500, true);
+            const payloads = collectRenderers(cmData, ["commentEntityPayload"]);
+            const seen = new Set();
+            let replies = payloads
+              .map((p) => {
+                const pr = p.data?.properties || {};
+                const au = p.data?.author || {};
+                const tb = p.data?.toolbar || {};
+                const rawText = String(pr.content?.content || "").trim();
+                const cid = pr.commentId || Math.random().toString(36).slice(2);
+                if (!rawText || seen.has(cid)) return null;
+                seen.add(cid);
+                return {
+                  id: cid,
+                  author: au.displayName || "کاربر یوتیوب",
+                  avatar: wrapImg(originBase, au.avatarThumbnailUrl || ""),
+                  text: rawText,
+                  likes: parseCompactNum(tb.likeCountNotliked || tb.likeCountLiked || "0"),
+                  time: pr.publishedTime || "",
+                  hearted: Boolean(tb.heartActiveTooltip),
+                  pinned: false,
+                  verified: Boolean(au.isVerified || au.isCreator),
+                  replyCount: 0,
+                };
+              })
+              .filter(Boolean)
+              .slice(0, 40);
+
+            if (!replies.length) {
+              const legacy = collectRenderers(cmData, ["commentRenderer"]);
+              replies = legacy
+                .map((c) => {
+                  const d = c.data || {};
+                  const thumbs = d.authorThumbnail?.thumbnails || [];
+                  const cid = d.commentId || Math.random().toString(36).slice(2);
+                  const txt = textOf(d.contentText).trim();
+                  if (!txt || seen.has(cid)) return null;
+                  seen.add(cid);
+                  return {
+                    id: cid,
+                    author: textOf(d.authorText) || "کاربر یوتیوب",
+                    avatar: wrapImg(originBase, thumbs[thumbs.length - 1]?.url || ""),
+                    text: txt,
+                    likes: parseCompactNum(textOf(d.voteCount)),
+                    time: textOf(d.publishedTimeText),
+                    hearted: Boolean(d.actionButtons?.commentActionButtonsRenderer?.creatorHeart),
+                    pinned: false,
+                    verified: Boolean(d.authorIsChannelOwner),
+                    replyCount: 0,
+                  };
+                })
+                .filter(Boolean)
+                .slice(0, 40);
+            }
+
+            const nextCont = extractContinuationToken(cmData);
+            return jsonResponse({ replies, continuation: nextCont }, request, 200, 240);
+          } catch {
+            return jsonResponse({ replies: [], continuation: "" }, request, 200, 60);
           }
         });
       }

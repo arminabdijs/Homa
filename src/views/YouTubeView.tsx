@@ -61,6 +61,7 @@ import {
   fetchTrendingVideos,
   fetchWatchDetails,
   fetchYouTubeChannel,
+  fetchYouTubeCommentReplies,
   fetchYouTubeComments,
   fetchYouTubeMix,
   fetchYouTubeOAuthPlaylistItems,
@@ -279,8 +280,15 @@ function saveInstantHomeCache(items: YouTubeVideoCard[]) {
    ========================================================================= */
 function renderRichText(raw: string, onJump: (sec: number) => void): React.ReactNode {
   const clean = raw.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, " ").trim();
-  const parts = clean.split(/(https?:\/\/[^\s]+|\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b)/g);
+  const parts = clean.split(/(https?:\/\/[^\s]+|\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b|@[A-Za-z0-9_.\-]+)/g);
   return parts.map((part, i) => {
+    if (/^@[A-Za-z0-9_.\-]+$/.test(part)) {
+      return (
+        <span key={i} dir="ltr" className="inline-block text-accent font-en font-bold mx-0.5">
+          {part}
+        </span>
+      );
+    }
     if (/^https?:\/\//i.test(part)) {
       return (
         <a
@@ -414,99 +422,269 @@ const InfiniteScrollSentinel: React.FC<{
 const CommentItemCard = memo<{
   c: YouTubeComment;
   onJump: (sec: number) => void;
-}>(({ c, onJump }) => {
+  ytProxyUrl?: string;
+}>(({ c, onJump, ytProxyUrl }) => {
   const [expanded, setExpanded] = useState(false);
+  const [repliesOpen, setRepliesOpen] = useState(false);
+  const [replies, setReplies] = useState<YouTubeComment[]>([]);
+  const [repliesCont, setRepliesCont] = useState<string>("");
+  const [loadingReplies, setLoadingReplies] = useState(false);
+  const [loadedRepliesOnce, setLoadedRepliesOnce] = useState(false);
+
   const bidi = getBidiTextClasses(c.text);
   const isLong = c.text.length > 320 || c.text.split("\n").length > 5;
   const authorIsLatin = /^[A-Za-z0-9@._\-\s]+$/.test(c.author);
+  const hasReplies = Boolean((c.replyCount && c.replyCount > 0) || c.repliesToken);
+
+  const handleToggleReplies = async () => {
+    if (repliesOpen) {
+      setRepliesOpen(false);
+      return;
+    }
+    setRepliesOpen(true);
+    if (loadedRepliesOnce || !c.repliesToken || loadingReplies) return;
+    setLoadingReplies(true);
+    try {
+      const res = await fetchYouTubeCommentReplies(c.repliesToken, ytProxyUrl);
+      setReplies(res.replies);
+      setRepliesCont(res.continuation);
+      setLoadedRepliesOnce(true);
+    } finally {
+      setLoadingReplies(false);
+    }
+  };
+
+  const handleLoadMoreReplies = async () => {
+    if (!repliesCont || loadingReplies) return;
+    setLoadingReplies(true);
+    try {
+      const res = await fetchYouTubeCommentReplies(repliesCont, ytProxyUrl);
+      setReplies((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...res.replies.filter((x) => !seen.has(x.id))];
+      });
+      setRepliesCont(res.continuation);
+    } finally {
+      setLoadingReplies(false);
+    }
+  };
 
   return (
-    <article className="flex items-start gap-3 p-3 rounded-2xl bg-app/60 border border-line/60 hover:border-line transition">
-      <div className="w-9 h-9 rounded-full bg-surface-2 border border-line overflow-hidden flex items-center justify-center text-xs font-bold text-ink-2 shrink-0 mt-0.5">
-        {c.avatar ? (
-          <img src={c.avatar} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
-        ) : (
-          (c.author.replace(/^@/, "") || "U").charAt(0).toUpperCase()
-        )}
-      </div>
-
-      <div className="min-w-0 flex-1 flex flex-col gap-1.5">
-        {/* Author Header Row */}
-        <div className="flex items-center flex-wrap gap-2 text-xs">
-          <span
-            dir={authorIsLatin ? "ltr" : "auto"}
-            className={clsx(
-              "font-bold text-ink-1 inline-flex items-center gap-1",
-              authorIsLatin ? "font-en text-[12.5px]" : "font-fa",
-              c.verified && "px-2 py-0.5 rounded-full bg-surface-2 border border-line"
+    <article className="flex flex-col gap-2 p-3 rounded-2xl bg-app/60 border border-line/60 hover:border-line transition">
+      <div className="flex items-start gap-3">
+        {/* Parent Avatar + Subtle Vertical Tree Trunk when Replies are Open (Instagram-style!) */}
+        <div className="flex flex-col items-center shrink-0 self-stretch">
+          <div className="w-9 h-9 rounded-full bg-surface-2 border border-line overflow-hidden flex items-center justify-center text-xs font-bold text-ink-2 mt-0.5 shrink-0">
+            {c.avatar ? (
+              <img src={c.avatar} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
+            ) : (
+              (c.author.replace(/^@/, "") || "U").charAt(0).toUpperCase()
             )}
-          >
-            <span>{c.author}</span>
-            {c.verified && <CheckCircle2 className="w-3.5 h-3.5 text-accent shrink-0" />}
-          </span>
-
-          {c.pinned && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-soft border border-accent-border text-[10.5px] font-bold text-accent">
-              <Pin className="w-2.5 h-2.5" />
-              <span>سنجاق‌شده</span>
-            </span>
-          )}
-
-          {c.time && (
-            <span className="text-[11px] text-ink-3 font-fa">
-              {formatRelativeTimeFa(c.time)}
-            </span>
+          </div>
+          {repliesOpen && (
+            <div className="w-[2px] flex-1 min-h-[16px] mt-1.5 rounded-full bg-gradient-to-b from-line-strong/80 via-line/70 to-transparent" />
           )}
         </div>
 
-        {/* Crisp Bilingual Comment Body: Vazirmatn (RTL) for Persian, Roboto Flex (LTR) for English! */}
-        <p
-          dir={bidi.dir}
-          className={clsx(
-            bidi.className,
-            "text-ink-1/90 whitespace-pre-wrap break-words",
-            bidi.dir === "ltr" ? "text-[13.5px] leading-[1.65]" : "text-[13.5px] leading-[1.85]",
-            !expanded && isLong && "line-clamp-4"
-          )}
-        >
-          {renderRichText(c.text, onJump)}
-        </p>
+        <div className="min-w-0 flex-1 flex flex-col gap-1.5">
+          {/* Author Header Row */}
+          <div className="flex items-center flex-wrap gap-2 text-xs">
+            <span
+              dir={authorIsLatin ? "ltr" : "auto"}
+              className={clsx(
+                "font-bold text-ink-1 inline-flex items-center gap-1",
+                authorIsLatin ? "font-en text-[12.5px]" : "font-fa",
+                c.verified && "px-2 py-0.5 rounded-full bg-surface-2 border border-line"
+              )}
+            >
+              <span>{c.author}</span>
+              {c.verified && <CheckCircle2 className="w-3.5 h-3.5 text-accent shrink-0" />}
+            </span>
 
-        {isLong && (
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
+            {c.pinned && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-soft border border-accent-border text-[10.5px] font-bold text-accent">
+                <Pin className="w-2.5 h-2.5" />
+                <span>سنجاق‌شده</span>
+              </span>
+            )}
+
+            {c.time && (
+              <span className="text-[11px] text-ink-3 font-fa">
+                {formatRelativeTimeFa(c.time)}
+              </span>
+            )}
+          </div>
+
+          {/* Crisp Bilingual Comment Body */}
+          <p
+            dir={bidi.dir}
             className={clsx(
-              "text-xs font-bold text-accent hover:underline w-fit",
-              bidi.dir === "ltr" ? "self-end font-en" : "self-start font-fa"
+              bidi.className,
+              "text-ink-1/90 whitespace-pre-wrap break-words",
+              bidi.dir === "ltr" ? "text-[13.5px] leading-[1.65]" : "text-[13.5px] leading-[1.85]",
+              !expanded && isLong && "line-clamp-4"
             )}
           >
-            {expanded
-              ? bidi.dir === "ltr" ? "Show less" : "نمایش کمتر"
-              : bidi.dir === "ltr" ? "Read more" : "بیشتر بخوانید"}
-          </button>
-        )}
+            {renderRichText(c.text, onJump)}
+          </p>
 
-        {/* Footer Metrics */}
-        <div className="flex items-center gap-3.5 mt-0.5 text-[11.5px] text-ink-3 font-tnum">
-          <span className="inline-flex items-center gap-1.5 text-ink-2">
-            <ThumbsUp className="w-3.5 h-3.5" />
-            <span>{c.likes > 0 ? formatCompactCount(c.likes) : "۰"}</span>
-          </span>
-          {c.hearted && (
-            <span className="inline-flex items-center gap-1 text-danger font-bold text-[11px]">
-              <Heart className="w-3.5 h-3.5 fill-current" />
-              <span>قلب سازنده</span>
-            </span>
+          {isLong && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className={clsx(
+                "text-xs font-bold text-accent hover:underline w-fit",
+                bidi.dir === "ltr" ? "self-end font-en" : "self-start font-fa"
+              )}
+            >
+              {expanded
+                ? bidi.dir === "ltr" ? "Show less" : "نمایش کمتر"
+                : bidi.dir === "ltr" ? "Read more" : "بیشتر بخوانید"}
+            </button>
           )}
-          {c.replyCount ? (
-            <span className="inline-flex items-center gap-1 text-accent font-bold">
-              <MessageSquare className="w-3 h-3" />
-              <span>{toFaDigits(c.replyCount)} پاسخ</span>
+
+          {/* Footer Metrics + Clickable Instagram-style Replies Toggle */}
+          <div className="flex items-center flex-wrap gap-3.5 mt-0.5 text-[11.5px] text-ink-3 font-tnum">
+            <span className="inline-flex items-center gap-1.5 text-ink-2">
+              <ThumbsUp className="w-3.5 h-3.5" />
+              <span>{c.likes > 0 ? formatCompactCount(c.likes) : "۰"}</span>
             </span>
-          ) : null}
+            {c.hearted && (
+              <span className="inline-flex items-center gap-1 text-danger font-bold text-[11px]">
+                <Heart className="w-3.5 h-3.5 fill-current" />
+                <span>قلب سازنده</span>
+              </span>
+            )}
+            {hasReplies && (
+              <button
+                type="button"
+                onClick={handleToggleReplies}
+                className={clsx(
+                  "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold transition",
+                  repliesOpen
+                    ? "bg-accent-soft border border-accent-border text-accent"
+                    : "text-accent hover:bg-accent-soft/70"
+                )}
+              >
+                <span className="w-4 h-[1.5px] bg-accent/60 rounded-full" />
+                {loadingReplies && !replies.length ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <MessageSquare className="w-3 h-3" />
+                )}
+                <span>
+                  {repliesOpen
+                    ? "بستن پاسخ‌ها"
+                    : `مشاهده ${toFaDigits(c.replyCount || replies.length || 1)} پاسخ`}
+                </span>
+                {repliesOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+              </button>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* Instagram-Style Threaded Replies Tree */}
+      {repliesOpen && (
+        <div className="mr-4 sm:mr-[18px] pr-4 sm:pr-5 border-r-2 border-line/80 flex flex-col gap-2.5 pt-1 animate-fade">
+          {loadingReplies && replies.length === 0 ? (
+            <div className="py-2 flex items-center gap-2 text-[11.5px] text-ink-3">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+              <span>در حال دریافت پاسخ‌ها...</span>
+            </div>
+          ) : replies.length > 0 ? (
+            <>
+              {replies.map((rp) => {
+                const rpBidi = getBidiTextClasses(rp.text);
+                const rpAuthorLatin = /^[A-Za-z0-9@._\-\s]+$/.test(rp.author);
+                return (
+                  <div key={rp.id} className="relative flex items-start gap-2.5 py-1.5 px-2.5 rounded-xl bg-surface-1/70 border border-line/50">
+                    {/* Curved Tree Branch Connector (RTL: connects right trunk line to each reply card) */}
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -right-[18px] sm:-right-[22px] top-0 w-4 sm:w-5 h-5 border-r-2 border-b-2 border-line/80 rounded-br-xl"
+                    />
+                    <div className="w-7 h-7 rounded-full bg-surface-2 border border-line overflow-hidden flex items-center justify-center text-[10.5px] font-bold text-ink-2 shrink-0 mt-0.5">
+                      {rp.avatar ? (
+                        <img src={rp.avatar} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
+                      ) : (
+                        (rp.author.replace(/^@/, "") || "U").charAt(0).toUpperCase()
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 flex flex-col gap-1">
+                      <div className="flex items-center flex-wrap gap-1.5 text-[11.5px]">
+                        <span
+                          dir={rpAuthorLatin ? "ltr" : "auto"}
+                          className={clsx(
+                            "font-bold text-ink-1 inline-flex items-center gap-1",
+                            rpAuthorLatin ? "font-en text-[12px]" : "font-fa",
+                            rp.verified && "px-1.5 py-0.5 rounded-full bg-surface-2 border border-line"
+                          )}
+                        >
+                          <span>{rp.author}</span>
+                          {rp.verified && <CheckCircle2 className="w-3 h-3 text-accent shrink-0" />}
+                        </span>
+                        {rp.time && (
+                          <span className="text-[10.5px] text-ink-3 font-fa">
+                            {formatRelativeTimeFa(rp.time)}
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        dir={rpBidi.dir}
+                        className={clsx(
+                          rpBidi.className,
+                          "text-ink-1/90 whitespace-pre-wrap break-words text-[12.5px]",
+                          rpBidi.dir === "ltr" ? "leading-[1.6]" : "leading-[1.8]"
+                        )}
+                      >
+                        {renderRichText(rp.text, onJump)}
+                      </p>
+                      <div className="flex items-center gap-3 text-[11px] text-ink-3 font-tnum mt-0.5">
+                        <span className="inline-flex items-center gap-1 text-ink-2">
+                          <ThumbsUp className="w-3 h-3" />
+                          <span>{rp.likes > 0 ? formatCompactCount(rp.likes) : "۰"}</span>
+                        </span>
+                        {rp.hearted && (
+                          <span className="inline-flex items-center gap-1 text-danger font-bold text-[10.5px]">
+                            <Heart className="w-3 h-3 fill-current" />
+                            <span>قلب سازنده</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+
+              <div className="flex items-center gap-3 pt-0.5">
+                {repliesCont && (
+                  <button
+                    type="button"
+                    disabled={loadingReplies}
+                    onClick={handleLoadMoreReplies}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-bold text-accent hover:underline disabled:opacity-60"
+                  >
+                    {loadingReplies && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>مشاهده پاسخ‌های بیشتر</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setRepliesOpen(false)}
+                  className="text-[11px] font-bold text-ink-3 hover:text-ink-1 transition"
+                >
+                  بستن پاسخ‌ها
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="py-1.5 text-[11px] text-ink-3">
+              پاسخی برای نمایش دریافت نشد.
+            </div>
+          )}
+        </div>
+      )}
     </article>
   );
 });
@@ -921,6 +1099,76 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
 /* =========================================================================
    MAIN YOUTUBE PRO VIEW (v25)
    ========================================================================= */
+const YT_WATCH_SESSION_KEY = "sb_yt_watch_session_v1";
+
+interface SavedWatchSession {
+  videoId: string;
+  watchItem: MediaItem;
+  ytQueue?: { playlistId?: string; isMix?: boolean; title: string; items: MediaItem[] } | null;
+  savedAt: number;
+}
+
+function saveWatchSession(
+  item: MediaItem | null,
+  queue?: { playlistId?: string; isMix?: boolean; title: string; items: MediaItem[] } | null
+) {
+  if (!item?.videoId) return;
+  try {
+    const payload: SavedWatchSession = {
+      videoId: item.videoId,
+      watchItem: item,
+      ytQueue: queue ? { ...queue, items: queue.items.slice(0, 60) } : null,
+      savedAt: Date.now(),
+    };
+    sessionStorage.setItem(YT_WATCH_SESSION_KEY, JSON.stringify(payload));
+  } catch {}
+}
+
+function loadWatchSession(expectedVideoId?: string): SavedWatchSession | null {
+  try {
+    const raw = sessionStorage.getItem(YT_WATCH_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedWatchSession;
+    if (!parsed?.watchItem?.videoId) return null;
+    if (expectedVideoId && parsed.videoId !== expectedVideoId) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function parseYouTubeHash(): { page: YtPage; videoId?: string; channelId?: string } {
+  try {
+    const h = (window.location.hash || "").replace(/^#/, "");
+    const parts = h.split("/").filter(Boolean);
+    if (parts[0] !== "youtube") return { page: "home" };
+    const sub = parts[1] || "";
+    const arg = decodeURIComponent(parts[2] || "").trim();
+    if (sub === "watch" && /^[a-zA-Z0-9_-]{11}$/.test(arg)) {
+      return { page: "watch", videoId: arg };
+    }
+    if (sub === "channel" && arg) {
+      return { page: "channel", channelId: arg };
+    }
+    const validTabs: YtPage[] = ["home", "subscriptions", "liked", "myPlaylists", "watchLater", "history"];
+    if (validTabs.includes(sub as YtPage)) {
+      return { page: sub as YtPage };
+    }
+  } catch {}
+  return { page: "home" };
+}
+
+function buildYouTubeHash(p: YtPage, videoId?: string, channelId?: string): string {
+  if (p === "watch" && videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+    return `#youtube/watch/${videoId}`;
+  }
+  if (p === "channel" && channelId) {
+    return `#youtube/channel/${encodeURIComponent(channelId)}`;
+  }
+  if (p === "home" || p === "search") return "#youtube";
+  return `#youtube/${p}`;
+}
+
 export const YouTubeView: React.FC = () => {
   const data = usePlannerStore((s) => s.data);
   const activeMediaItem = usePlannerStore((s) => s.mediaPlayer.activeItem);
@@ -950,16 +1198,64 @@ export const YouTubeView: React.FC = () => {
   const playMediaItem = usePlannerStore((s) => s.playMediaItem);
   const addToast = usePlannerStore((s) => s.addToast);
 
+  // Parse initial deep URL hash (`#youtube/watch/:vid`, `#youtube/channel/:cid`, `#youtube/:tab`)
+  // so pressing F5 / Refresh reloads the EXACT video or tab instead of returning to YouTube Home!
+  const initialHashRef = useRef<{ page: YtPage; videoId?: string; channelId?: string } | null>(null);
+  if (initialHashRef.current === null) {
+    initialHashRef.current = parseYouTubeHash();
+  }
+  const initialBootWatchItem = useMemo<MediaItem | null>(() => {
+    const h = initialHashRef.current;
+    if (h?.page !== "watch" || !h.videoId) return null;
+    const sess = loadWatchSession(h.videoId);
+    if (sess?.watchItem) return sess.watchItem;
+    const fromSaved =
+      data.youtubeHistory.find((x) => x.videoId === h.videoId) ||
+      data.youtubeLikedVideos.find((x) => x.videoId === h.videoId) ||
+      data.youtubeWatchLater.find((x) => x.videoId === h.videoId);
+    if (fromSaved) return fromSaved;
+    return {
+      id: `yt_${h.videoId}`,
+      title: "در حال بارگذاری ویدیو...",
+      kind: "youtube",
+      videoId: h.videoId,
+      url: `https://www.youtube.com/watch?v=${h.videoId}`,
+      thumbnail: getFastThumbnailUrl(h.videoId, "direct", data.settings.ytProxyUrl, true),
+      channel: "YouTube",
+    };
+  }, []);
+
   // Full Back/Forward Browser-Grade Navigation Stack
-  const [navStack, setNavStack] = useState<NavSnapshot[]>(() => [{ id: 1, page: "home", scrollTop: 0 }]);
-  const [navIdx, setNavIdx] = useState<number>(0);
+  const [navStack, setNavStack] = useState<NavSnapshot[]>(() => {
+    const h = initialHashRef.current;
+    if (h?.page === "watch" && initialBootWatchItem) {
+      return [
+        { id: 1, page: "home", scrollTop: 0 },
+        { id: 2, page: "watch", watchItem: initialBootWatchItem, scrollTop: 0 },
+      ];
+    }
+    if (h?.page === "channel" && h.channelId) {
+      return [
+        { id: 1, page: "home", scrollTop: 0 },
+        { id: 2, page: "channel", channelId: h.channelId, scrollTop: 0 },
+      ];
+    }
+    if (h?.page && h.page !== "home") {
+      return [
+        { id: 1, page: "home", scrollTop: 0 },
+        { id: 2, page: h.page, scrollTop: 0 },
+      ];
+    }
+    return [{ id: 1, page: "home", scrollTop: 0 }];
+  });
+  const [navIdx, setNavIdx] = useState<number>(() => (initialHashRef.current?.page && initialHashRef.current.page !== "home" ? 1 : 0));
   const navStackRef = useRef(navStack);
   navStackRef.current = navStack;
   const navIdxRef = useRef(navIdx);
   navIdxRef.current = navIdx;
-  const navIdCounterRef = useRef(2);
+  const navIdCounterRef = useRef(3);
 
-  const [page, setPage] = useState<YtPage>("home");
+  const [page, setPage] = useState<YtPage>(() => initialHashRef.current?.page || "home");
   const [region, setRegion] = useState<string>(() => localStorage.getItem("sb_yt_region") || "US");
   const [activeChipId, setActiveChipId] = useState<string>("auto");
   const [activeFeedMode, setActiveFeedMode] = useState<ActiveFeedMode>({ kind: "for-you" });
@@ -1027,8 +1323,8 @@ export const YouTubeView: React.FC = () => {
   const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
 
   // Watch Page State
-  const [watchItem, setWatchItem] = useState<MediaItem | null>(() =>
-    activeMediaItem?.kind === "youtube" ? activeMediaItem : null
+  const [watchItem, setWatchItem] = useState<MediaItem | null>(
+    () => initialBootWatchItem || (activeMediaItem?.kind === "youtube" ? activeMediaItem : null)
   );
   const [watchMeta, setWatchMeta] = useState<YouTubeWatchMetadata | null>(null);
   const [watchStreamMeta, setWatchStreamMeta] = useState<ResolvedYouTubeStream | null>(null);
@@ -1048,7 +1344,13 @@ export const YouTubeView: React.FC = () => {
   const [focusCinema, setFocusCinema] = useState(false);
   const [seekRequest, setSeekRequest] = useState<{ sec: number; nonce: number } | null>(null);
   const [noteCapturedSec, setNoteCapturedSec] = useState<number | null>(null);
-  const [ytQueue, setYtQueue] = useState<{ playlistId?: string; isMix?: boolean; title: string; items: MediaItem[] } | null>(null);
+  const [ytQueue, setYtQueue] = useState<{ playlistId?: string; isMix?: boolean; title: string; items: MediaItem[] } | null>(() => {
+    const h = initialHashRef.current;
+    if (h?.page === "watch" && h.videoId) {
+      return loadWatchSession(h.videoId)?.ytQueue || null;
+    }
+    return null;
+  });
   const [showSendToFocus, setShowSendToFocus] = useState(false);
   const [queueCollapsed, setQueueCollapsed] = useState(false);
   const [showImportPlBox, setShowImportPlBox] = useState(false);
@@ -1649,7 +1951,8 @@ export const YouTubeView: React.FC = () => {
     setNavStack(trimmed);
     setNavIdx(nextIdx);
     try {
-      window.history.pushState({ sbYtNavIdx: nextIdx, sbYtNavId: nextSnap.id }, "", "#youtube");
+      const nextHash = buildYouTubeHash(entry.page, entry.watchItem?.videoId, entry.channelId);
+      window.history.pushState({ sbYtNavIdx: nextIdx, sbYtNavId: nextSnap.id }, "", nextHash);
     } catch {}
   }, [captureCurrentIntoStack]);
 
@@ -1717,6 +2020,43 @@ export const YouTubeView: React.FC = () => {
       window.removeEventListener("keydown", onAltNav);
     };
   }, [goBack, goForward]);
+
+  // Keep URL hash (`#youtube/watch/:vid`, `#youtube/channel/:cid`, `#youtube/:tab`) & Watch session synced
+  // so refreshing the browser (F5 / Ctrl+R) ALWAYS stays on the exact video/page!
+  useEffect(() => {
+    const targetHash = buildYouTubeHash(page, watchItem?.videoId, channelData?.channelId || initialHashRef.current?.channelId);
+    try {
+      if (window.location.hash !== targetHash) {
+        window.history.replaceState(window.history.state, "", targetHash);
+      }
+    } catch {}
+    if (page === "watch" && watchItem?.videoId) {
+      saveWatchSession(watchItem, ytQueue);
+    }
+  }, [page, watchItem, ytQueue, channelData?.channelId]);
+
+  // If user refreshed directly on `#youtube/channel/:channelId`, fetch that channel immediately!
+  const bootChannelLoadedRef = useRef(false);
+  useEffect(() => {
+    if (bootChannelLoadedRef.current) return;
+    const h = initialHashRef.current;
+    if (h?.page === "channel" && h.channelId && !channelData) {
+      bootChannelLoadedRef.current = true;
+      restoreNavRef.current({ id: 2, page: "channel", channelId: h.channelId, scrollTop: 0 });
+    }
+  }, [channelData]);
+
+  // Keep watchItem title/channel enriched in sessionStorage once watchMeta arrives
+  useEffect(() => {
+    if (page === "watch" && watchItem?.videoId && watchMeta?.videoId === watchItem.videoId && watchMeta.title) {
+      const enriched: MediaItem = {
+        ...watchItem,
+        title: watchMeta.title || watchItem.title,
+        channel: watchMeta.channel || watchItem.channel,
+      };
+      saveWatchSession(enriched, ytQueue);
+    }
+  }, [page, watchItem, watchMeta, ytQueue]);
 
   // Background Subscription Freshness Checker
   const subIdsSignature = useMemo(
@@ -3045,7 +3385,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.9.9)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v5.0.1)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -3997,7 +4337,7 @@ export const YouTubeView: React.FC = () => {
                   ) : comments.length > 0 ? (
                     <div className="flex flex-col gap-2.5">
                       {comments.map((c) => (
-                        <CommentItemCard key={c.id} c={c} onJump={jumpToSecond} />
+                        <CommentItemCard key={c.id} c={c} onJump={jumpToSecond} ytProxyUrl={data.settings.ytProxyUrl} />
                       ))}
                       {commentsContinuation && (
                         <button

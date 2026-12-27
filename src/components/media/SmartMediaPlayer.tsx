@@ -364,53 +364,49 @@ const BilingualSubtitleOverlay: React.FC<{
   getNativeMediaEl,
   forceRtl,
 }) => {
-  const [liveTime, setLiveTime] = useState<number>(0);
+  const [activeText, setActiveText] = useState<string>("");
 
-  // Sub-100ms high-precision subtitle clock (interpolates smoothly between YouTube's 250ms infoDelivery ticks!)
+  // Zero-re-render subtitle clock: samples every 120ms and ONLY re-renders when displayed line changes!
   useEffect(() => {
-    if (!enabled || !cues.length) return;
+    if (!enabled || !cues.length) {
+      setActiveText("");
+      return;
+    }
     const sample = () => {
       const el = getNativeMediaEl();
+      let t = 0;
       if (el && Number.isFinite(el.currentTime)) {
-        setLiveTime(el.currentTime);
-        return;
+        t = el.currentTime;
+      } else {
+        const base = curTimeRef.current || 0;
+        const updatedAt = curTimeUpdatedAtRef.current || 0;
+        t = base;
+        if (playing && updatedAt > 0) {
+          const elapsedSec = Math.min(0.45, Math.max(0, (performance.now() - updatedAt) / 1000));
+          t = base + elapsedSec * (playbackRate || 1);
+        }
       }
-      const base = curTimeRef.current || 0;
-      const updatedAt = curTimeUpdatedAtRef.current || 0;
-      let t = base;
-      if (playing && updatedAt > 0) {
-        const elapsedSec = Math.min(0.45, Math.max(0, (performance.now() - updatedAt) / 1000));
-        t = base + elapsedSec * (playbackRate || 1);
+      let lo = 0;
+      let hi = cues.length - 1;
+      let idx = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (cues[mid].start <= t) {
+          idx = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
       }
-      setLiveTime(t);
+      const nextText = idx >= 0 && t <= cues[idx].end + 0.08 ? cues[idx].text : "";
+      setActiveText((prev) => (prev === nextText ? prev : nextText));
     };
     sample();
-    const tid = window.setInterval(sample, 90);
+    const tid = window.setInterval(sample, 120);
     return () => window.clearInterval(tid);
-  }, [enabled, cues.length, playing, playbackRate, curTimeRef, curTimeUpdatedAtRef, getNativeMediaEl]);
+  }, [enabled, cues, playing, playbackRate, curTimeRef, curTimeUpdatedAtRef, getNativeMediaEl]);
 
-  if (!enabled || !cues.length) return null;
-
-  // Fast binary search for the exact active YouTube cue
-  const t = liveTime;
-  let lo = 0;
-  let hi = cues.length - 1;
-  let idx = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (cues[mid].start <= t) {
-      idx = mid;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
-  }
-
-  let activeText = "";
-  if (idx >= 0 && t <= cues[idx].end + 0.05) {
-    activeText = cues[idx].text;
-  }
-  if (!activeText) return null;
+  if (!enabled || !activeText) return null;
 
   const bidi = getBidiTextClasses(activeText);
   const dir = forceRtl ? "rtl" : bidi.dir;
@@ -446,7 +442,7 @@ const BilingualSubtitleOverlay: React.FC<{
     <div
       className={clsx(
         "pointer-events-none absolute inset-x-3 sm:inset-x-6 z-30 flex flex-col items-center transition-all duration-200 select-none",
-        controlsVisible ? "bottom-[76px] sm:bottom-[86px]" : "bottom-4 sm:bottom-6"
+        controlsVisible ? "bottom-[58px] sm:bottom-[66px]" : "bottom-4 sm:bottom-6"
       )}
     >
       <div dir={dir} className={clsx(fontCls, sizeCls, "flex flex-col items-center gap-[3px] max-w-[92%] text-center")}>
@@ -680,7 +676,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // Read saved resume timestamp ONCE per video change
   const resumeStartRef = useRef<number>(0);
   const lastVideoKeyRef = useRef<string>("");
-  const currentVideoKey = `${item.id}_${item.videoId || ""}_${reloadTick}`;
+  const currentVideoKey = `${item.id}_${item.videoId || ""}`;
   if (lastVideoKeyRef.current !== currentVideoKey) {
     lastVideoKeyRef.current = currentVideoKey;
     const saved = item.videoId ? usePlannerStore.getState().data.youtubeWatchProgress?.[item.videoId] : undefined;
@@ -1297,9 +1293,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           durRef.current = reportedDur;
           if (reportedDur > maxMainDurRef.current) maxMainDurRef.current = reportedDur;
         }
-        if (typeof info.videoLoadedFraction === "number" && durRef.current > 0) {
-          setBufferedSec(info.videoLoadedFraction * durRef.current);
-        }
+
         if (reportedCur >= 0) {
           const prevCur = curTimeRef.current;
           curTimeRef.current = reportedCur;
@@ -1644,29 +1638,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
     if (useOfficialEmbed) {
-      if (resumeWatchdogRef.current) {
-        window.clearTimeout(resumeWatchdogRef.current);
-        resumeWatchdogRef.current = null;
-      }
-      if (isAdPaused) {
-        recoverFromPausedAd(false);
-        return;
-      }
       if (stateRef.current === 1) {
         sendYtCommand("pauseVideo");
         setMediaPlaying(false);
       } else {
-        const beforeSec = curTimeRef.current;
         sendYtCommand("playVideo");
         setMediaPlaying(true);
-        // 450ms Anti-Freeze Watchdog: YouTube's embed player ignores `playVideo` on paused ads!
-        // If explicitly still paused/unstarted (not playing `1` and not buffering `3`), auto-recover immediately!
-        resumeWatchdogRef.current = window.setTimeout(() => {
-          resumeWatchdogRef.current = null;
-          if (stateRef.current !== 1 && stateRef.current !== 3 && Math.abs(curTimeRef.current - beforeSec) < 0.08) {
-            recoverFromPausedAd(false);
-          }
-        }, 450);
       }
     }
   };
@@ -1817,7 +1794,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     addToast("این ویدیو در یوتیوب زیرنویس ثبت‌شده‌ای ندارد.", { type: "warn" });
   };
 
-  const adPassThrough = Boolean(useOfficialEmbed && (isAdPlaying || manualAdMode || !hasRealVideoStarted));
+  // Pure Native Unclipped Embed: NEVER clips, resizes, or intercepts YouTube's player
+  // -> ZERO black-screen resize flash, ZERO ad pause/skip freeze, and 100% native YouTube Quality Gear!
+  const adPassThrough = Boolean(useOfficialEmbed);
 
   useEffect(() => {
     if (compact) return;
@@ -1828,8 +1807,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.code === "Space" || e.code === "KeyK") {
-        if (useOfficialEmbed && isAdPaused) { e.preventDefault(); recoverFromPausedAd(false); }
-        else if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); togglePlay(); }
+        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); togglePlay(); }
       } else if (e.code === "KeyJ") {
         if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(getCurrentSec() - 10); flashGesture("-10"); }
       } else if (e.code === "KeyL") {
@@ -1987,20 +1965,35 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }}
       onTouchStart={bumpHud}
       className={clsx(
-        "sb-player-shell relative rounded-2xl overflow-hidden border border-line bg-black shadow-xl select-none",
+        "sb-player-shell relative border border-line bg-black shadow-xl select-none flex flex-col",
         isFullscreen
-          ? "w-screen h-screen rounded-none border-0"
+          ? "w-screen h-screen rounded-none border-0 overflow-hidden"
+          : useOfficialEmbed
+          ? "rounded-2xl w-full overflow-visible"
           : compact
-          ? "min-h-[180px]"
+          ? "rounded-2xl min-h-[180px] overflow-hidden"
           : theaterMode
-          ? "aspect-video max-h-[78vh] w-full"
-          : "aspect-video w-full"
+          ? "rounded-2xl aspect-video max-h-[78vh] w-full overflow-hidden"
+          : "rounded-2xl aspect-video w-full overflow-hidden"
       )}
     >
       {/* =========================================================
-          EDGE-TO-EDGE VIDEO STAGE (100% Fullscreen — ZERO Squeeze, ZERO Black Side Bars!)
+          EDGE-TO-EDGE VIDEO STAGE (100% Pure Native YouTube Speed — ZERO Clip, ZERO Black Screen!)
          ========================================================= */}
-      <div className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden">
+      <div
+        className={clsx(
+          "relative w-full flex items-center justify-center bg-black overflow-hidden",
+          isFullscreen
+            ? "flex-1 h-full"
+            : useOfficialEmbed
+            ? compact
+              ? "aspect-video rounded-2xl"
+              : theaterMode
+              ? "aspect-video max-h-[76vh] rounded-t-2xl"
+              : "aspect-video rounded-t-2xl"
+            : "h-full"
+        )}
+      >
         {((useOfficialEmbed && !ytIframeLoaded && !pipActive) || loading) && posterThumb && (
           <img
             src={posterThumb}
@@ -2319,45 +2312,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               className="border-0 block"
             />
 
-            {(isAdPlaying || isAdPaused || manualAdMode) && (
-              <div className="absolute top-2.5 left-2.5 right-2.5 z-30 flex items-center justify-between gap-2 pointer-events-none">
-                <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
-                  {isAdPaused && (
-                    <button
-                      type="button"
-                      onClick={() => recoverFromPausedAd(false)}
-                      className="h-8 px-3.5 rounded-full bg-[#ff0033] hover:bg-[#e0002d] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-[0_4px_20px_rgba(255,0,51,0.5)] animate-pop transition"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>ادامه پخش (رفع گیر تبلیغ)</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => recoverFromPausedAd(true)}
-                    title="بارگذاری مجدد پلیر در همین ثانیه"
-                    className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-white/20 border border-white/20 backdrop-blur-md text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    <span>بارگذاری مجدد</span>
-                  </button>
-                  {manualAdMode && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        adActiveRef.current = false;
-                        setIsAdPlaying(false);
-                        setIsAdPaused(false);
-                        setManualAdMode(false);
-                      }}
-                      className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 backdrop-blur-md text-white text-[10.5px] font-bold shadow-lg transition"
-                    >
-                      بازگشت به پلیر
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
+
 
             {/* Full-Stage Gesture Layer while real video plays (prevents stray hover from waking YouTube's internal overlays!) */}
             {enableEmbedGestureLayer && !showEmbedPauseShield && (
@@ -2393,25 +2348,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             )}
           </div>
         ) : null}
+        {/* Authentic YouTube-Style Live Subtitle Overlay (Exact Timings + Auto-Translate Default Persian) */}
+        <BilingualSubtitleOverlay
+          cues={subtitleCues}
+          enabled={subtitlesEnabled && !pipActive && !isAdPlaying}
+          size={subtitleSize}
+          bgStyle={subtitleBg}
+          isFullscreen={isFullscreen}
+          controlsVisible={useOfficialEmbed ? true : hudVisible}
+          curTimeRef={curTimeRef}
+          curTimeUpdatedAtRef={curTimeUpdatedAtRef}
+          playing={mpPlaying}
+          playbackRate={useOfficialEmbed ? Math.min(2, mpPlaybackRate) : mpPlaybackRate}
+          getNativeMediaEl={activeMediaEl}
+          forceRtl={isSubtitleTranslated ? /^(fa|ar|he|ku|ur)/.test(translateLang) : undefined}
+        />
       </div>
-
-      {/* =========================================================
-          CUSTOM BILINGUAL SUBTITLES OVERLAY (Vazirmatn + Roboto Flex)
-         ========================================================= */}
-      <BilingualSubtitleOverlay
-        cues={subtitleCues}
-        enabled={subtitlesEnabled && !pipActive && !adPassThrough}
-        size={subtitleSize}
-        bgStyle={subtitleBg}
-        isFullscreen={isFullscreen}
-        controlsVisible={hudVisible}
-        curTimeRef={curTimeRef}
-        curTimeUpdatedAtRef={curTimeUpdatedAtRef}
-        playing={mpPlaying}
-        playbackRate={useOfficialEmbed ? Math.min(2, mpPlaybackRate) : mpPlaybackRate}
-        getNativeMediaEl={activeMediaEl}
-        forceRtl={isSubtitleTranslated ? /^(fa|ar|he|ku|ur)/.test(translateLang) : undefined}
-      />
 
 
 
@@ -2458,7 +2410,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       {settingsOpen && showCinemaHud && (
         <div
           dir="rtl"
-          className="absolute bottom-[76px] right-3 sm:right-4 z-50 w-64 max-h-[68%] overflow-y-auto rounded-2xl bg-[#12141a]/95 backdrop-blur-xl border border-white/15 text-white shadow-2xl py-2 animate-pop"
+          className={clsx("absolute right-3 sm:right-4 z-50 w-64 max-h-[72%] overflow-y-auto rounded-2xl bg-[#12141a]/95 backdrop-blur-xl border border-white/15 text-white shadow-2xl py-2 animate-pop", useOfficialEmbed ? "bottom-[54px]" : "bottom-[76px]")}
         >
           {settingsPanel === "root" && (
             <div className="flex flex-col text-xs">
@@ -3099,6 +3051,185 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================
+          SLEEK MADAR COMPANION BAR (Directly below 16:9 YouTube Embed — ZERO obstruction over Video, Ads or Skip!)
+         ========================================================= */}
+      {useOfficialEmbed && !compact && !isFullscreen && !pipActive && (
+        <div
+          dir="rtl"
+          className="px-3 py-2 bg-surface-1 border-t border-line rounded-b-2xl flex items-center justify-between gap-2 flex-wrap text-xs"
+        >
+          {/* Right Cluster: Smart Subtitles (Default Persian!) + Translate Picker + Quick Note + A<->B */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={handleToggleCC}
+              title="روشن/خاموش کردن زیرنویس هوشمند (کلید C)"
+              className={clsx(
+                "h-8 px-2.5 rounded-xl border text-[11.5px] font-bold inline-flex items-center gap-1.5 transition",
+                ccAnyActive
+                  ? "bg-accent-soft border-accent-border text-accent"
+                  : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
+              )}
+            >
+              {loadingCaptions || loadingSubCues ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+              ) : (
+                <Subtitles className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {ccAnyActive
+                  ? isSubtitleTranslated
+                    ? `زیرنویس · ${activeTranslateMeta.nativeName}`
+                    : activeSubtitleTrack?.label || "زیرنویس فعال"
+                  : `زیرنویس (${activeTranslateMeta.nativeName})`}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsOpen((o) => !(o && settingsPanel === "subtitle-translate"));
+                setSettingsPanel("subtitle-translate");
+                setQuickNoteOpen(false);
+                ensureCaptionsLoaded();
+              }}
+              title="تغییر زبان ترجمه خودکار زیرنویس (پیش‌فرض: فارسی)"
+              className="h-8 px-2.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-2 hover:text-ink-1 text-[11px] font-bold inline-flex items-center gap-1 transition"
+            >
+              <Languages className="w-3.5 h-3.5 text-accent" />
+              <span>{activeTranslateMeta.nativeName}</span>
+            </button>
+
+            {(onCaptureTimestamp || onQuickSaveNote) && (
+              <button
+                type="button"
+                onClick={handleQuickNoteClick}
+                title="ثبت یادداشت در همین لحظه"
+                className={clsx(
+                  "h-8 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition",
+                  quickNoteOpen
+                    ? "bg-accent-soft border-accent-border text-accent"
+                    : "bg-surface-2 hover:bg-elevated border-line text-ink-2 hover:text-ink-1"
+                )}
+              >
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">یادداشت</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleToggleLoopAB}
+              title="تکرار بازه دلخواه A تا B"
+              className={clsx(
+                "hidden sm:inline-flex h-8 px-2.5 rounded-xl border text-[11px] font-bold font-en tabular-nums items-center transition",
+                loopA !== null && loopB !== null
+                  ? "bg-accent text-accent-fg border-accent"
+                  : loopA !== null
+                  ? "bg-accent-soft text-accent border-accent-border"
+                  : "bg-surface-2 hover:bg-elevated border-line text-ink-2 hover:text-ink-1"
+              )}
+            >
+              {loopA === null
+                ? "A↔B"
+                : loopB === null
+                ? `A ${formatDuration(loopA) || "0:00"}`
+                : `${formatDuration(loopA) || "0:00"}↔${formatDuration(loopB)}`}
+            </button>
+          </div>
+
+          {/* Left Cluster: Prev/Next · Reload-in-Place · Settings · PiP · Focus · Theater */}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              title={prevItemTitle ? `قبلی: ${prevItemTitle} (Shift+P)` : "ویدیوی قبلی (Shift+P)"}
+              onClick={() => (onPrevOverride ? onPrevOverride() : playPrevMedia())}
+              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title={nextItemTitle ? `بعدی: ${nextItemTitle} (Shift+N)` : "ویدیوی بعدی (Shift+N)"}
+              onClick={() => (onNextOverride ? onNextOverride() : playNextMedia())}
+              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
+            >
+              <SkipBack className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => recoverFromPausedAd(true)}
+              title="رفرش همین ویدیو در همین ثانیه (بدون برگشت به خانه)"
+              className="h-8 px-2.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-2 hover:text-ink-1 text-[11px] font-bold inline-flex items-center gap-1 transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">رفرش پلیر</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsOpen((o) => !o);
+                setSettingsPanel("root");
+                setQuickNoteOpen(false);
+              }}
+              title="تنظیمات زیرنویس، سرعت و تکرار"
+              className={clsx(
+                "w-8 h-8 rounded-xl border inline-flex items-center justify-center transition",
+                settingsOpen
+                  ? "bg-accent-soft border-accent-border text-accent"
+                  : "bg-surface-2 hover:bg-elevated border-line text-ink-2 hover:text-ink-1"
+              )}
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleInstantPiP}
+              title="پنجره شناور فوری PiP (کلید I)"
+              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
+            >
+              <PictureInPicture2 className="w-3.5 h-3.5" />
+            </button>
+
+            {onToggleFocusCinema && (
+              <button
+                type="button"
+                onClick={onToggleFocusCinema}
+                title={focusCinema ? "نمایش پیشنهادها و نظرات" : "حالت تمرکز"}
+                className={clsx(
+                  "hidden sm:inline-flex w-8 h-8 rounded-xl border items-center justify-center transition",
+                  focusCinema
+                    ? "bg-accent-soft border-accent-border text-accent"
+                    : "bg-surface-2 hover:bg-elevated border-line text-ink-2 hover:text-ink-1"
+                )}
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            {onToggleTheater && (
+              <button
+                type="button"
+                onClick={onToggleTheater}
+                title={theaterMode ? "خروج از حالت تئاتر (T)" : "حالت تئاتر (T)"}
+                className={clsx(
+                  "hidden md:inline-flex w-8 h-8 rounded-xl border items-center justify-center transition",
+                  theaterMode
+                    ? "bg-accent-soft border-accent-border text-accent"
+                    : "bg-surface-2 hover:bg-elevated border-line text-ink-2 hover:text-ink-1"
+                )}
+              >
+                {theaterMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              </button>
+            )}
           </div>
         </div>
       )}

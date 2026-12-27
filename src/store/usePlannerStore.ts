@@ -529,7 +529,8 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       }
 
       applyThemeDom(loaded.settings.theme || "dark");
-      const hashRoute = window.location.hash.replace(/^#/, "") as RouteId;
+      const rawHash = window.location.hash.replace(/^#/, "");
+      const hashRoute = rawHash.split("/")[0].split("?")[0] as RouteId;
       const validRoutes: RouteId[] = ["today", "tasks", "calendar", "focus", "projects", "habits", "notes", "analytics", "youtube", "settings"];
       const initialRoute = validRoutes.includes(hashRoute) ? hashRoute : "today";
       const pomoSec = (Number(loaded.settings.pomodoroMin) || 25) * 60;
@@ -618,7 +619,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     },
 
     setRoute(r) {
-      if (window.location.hash !== `#${r}`) window.history.replaceState(null, "", `#${r}`);
+      const curHash = window.location.hash || "";
+      const keepSubPath = r === "youtube" && curHash.startsWith("#youtube/");
+      if (!keepSubPath && curHash !== `#${r}`) {
+        window.history.replaceState(null, "", `#${r}`);
+      }
       set({ route: r, mobileMenuOpen: false });
     },
 
