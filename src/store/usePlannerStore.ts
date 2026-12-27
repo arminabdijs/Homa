@@ -18,6 +18,7 @@ import type {
   ProjectStatus,
   RecurrenceType,
   RouteId,
+  StudyTrack,
   SyncStatus,
   Task,
   TaskPriority,
@@ -818,7 +819,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       if (patch.timezone !== undefined) {
         get().checkDayAndClock(true);
       }
-    }
+    },
 
     applyStudyTrackPreset(track, applyTemplateAndHabits = false) {
       const cfg = STUDY_TRACKS[track] || STUDY_TRACKS.lifestyle;
@@ -875,7 +876,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           ? `مسیر «${cfg.label}» همراه با برنامه روزانه و عادت‌های پیشنهادی فعال شد!`
           : `مسیر مطالعه روی «${cfg.label}» تنظیم شد.`
       );
-    },,
+    },
 
     updateDayFocus(dateKey, focus) {
       commit((d) => {
@@ -1540,10 +1541,15 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         const sec = getDurationForMode(data.settings, "pomodoro", timer.totalSec);
         const nextTimer: TimerState = { ...timer, mode: "pomodoro", linkedTaskId: taskId, totalSec: sec, remainingSec: sec };
         set({ route: "focus", timer: nextTimer });
-      const stAfter = get();
-      if (stAfter.data.settings.arenaOptIn !== false) {
-        syncArenaStats(stAfter.data, stAfter.universalUser, stAfter.googleProfile, { status: "studying", currentSubject: task?.title || "", force: true }).catch(() => {});
-      }
+        const stAfter = get();
+        if (stAfter.data.settings.arenaOptIn !== false) {
+          const linked = stAfter.data.tasks.find((t) => t.id === taskId);
+          syncArenaStats(stAfter.data, stAfter.universalUser, stAfter.googleProfile, {
+            status: "studying",
+            currentSubject: linked?.title || "",
+            force: true,
+          }).catch(() => {});
+        }
         saveTimerSnapshot(nextTimer);
         get().toggleTimerRun();
       } else {
@@ -1560,7 +1566,20 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         const nextTimer: TimerState = { ...timer, running: false, endAt: null, startedAt: null };
         set({ timer: nextTimer });
         saveTimerSnapshot(nextTimer);
+        const stRun = get();
+        if (stRun.data.settings.arenaOptIn !== false) {
+          const linked = stRun.data.tasks.find((t) => t.id === nextTimer.linkedTaskId);
+          syncArenaStats(stRun.data, stRun.universalUser, stRun.googleProfile, {
+            status: "studying",
+            currentSubject: linked?.title || "",
+            force: true,
+          }).catch(() => {});
+        }
         document.title = "مدار — فضای هوشمند زمان، تمرکز و یوتیوب";
+        const stPause = get();
+        if (stPause.data.settings.arenaOptIn !== false) {
+          syncArenaStats(stPause.data, stPause.universalUser, stPause.googleProfile, { status: "idle", force: true }).catch(() => {});
+        }
       } else {
         const now = getSyncedNowMs();
         const rem = timer.remainingSec > 0 ? timer.remainingSec : timer.totalSec;

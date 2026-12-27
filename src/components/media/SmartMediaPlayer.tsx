@@ -1795,7 +1795,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
-  const handleStageClick = (e?: React.MouseEvent<HTMLDivElement>) => {
+  const handleStageClick = (e?: React.MouseEvent<HTMLElement>) => {
     if (suppressStageClickRef.current) {
       suppressStageClickRef.current = false;
       return;

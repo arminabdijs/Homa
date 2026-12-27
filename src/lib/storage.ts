@@ -126,7 +126,6 @@ export const DEFAULT_TEMPLATES: RoutineTemplate[] = [
       { start: "18:30", end: "19:30", title: "ورزش و پیاده‌روی", type: "fitness" },
     ],
   },
-,
   {
     id: "tpl_konkoor",
     name: "برنامه حرفه‌ای کنکور (مطالعه + تست + مرور)",

@@ -235,7 +235,7 @@ export const WelcomeOnboarding: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => completeOnboarding({ displayName, theme: currentTheme })}
+                onClick={() => { completeOnboarding({ displayName, theme: currentTheme }); applyStudyTrackPreset(selectedTrack, true); }}
                 className="w-full h-10 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 text-xs font-bold inline-flex items-center justify-center gap-2 transition"
               >
                 <span>ادامه سریع بدون حساب (دسترسی به همه امکانات)</span>
