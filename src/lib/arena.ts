@@ -1,4 +1,4 @@
-import type { GoogleProfile, PlannerState, StudyTrack, UniversalUser } from "../types/planner";
+import type { GoogleProfile, PlannerState, UniversalUser } from "../types/planner";
 import { addDays, blockDurationMinutes, todayKey } from "./jalali";
 import { getUniversalSession } from "./universalAuth";
 import { getEffectiveProxyUrl } from "./youtube";
@@ -9,8 +9,8 @@ export interface ArenaLeaderboardEntry {
   rank: number;
   uid: string;
   name: string;
-  track: StudyTrack;
   avatarColor: string;
+  avatarUrl?: string;
   verified: boolean;
   minutes: number;
   sessions: number;
@@ -28,8 +28,8 @@ export interface ArenaLeaderboardEntry {
 export interface ArenaLiveUser {
   uid: string;
   name: string;
-  track: StudyTrack;
   avatarColor: string;
+  avatarUrl?: string;
   minutes: number;
   currentSubject: string;
   cheers: number;
@@ -41,16 +41,15 @@ export interface ArenaLeaderboardResponse {
   ok: boolean;
   hasCloudKV: boolean;
   period: ArenaPeriod;
-  track: string;
   totalParticipants: number;
   totalCommunityMinutes: number;
   studyingNow: ArenaLiveUser[];
-  trackCounts: Record<string, number>;
   entries: ArenaLeaderboardEntry[];
   serverTime?: number;
 }
 
 export interface ArenaRankSnapshot {
+  canonicalUid?: string;
   myRankToday: number;
   totalParticipantsToday: number;
   myRankWeek: number;
@@ -72,6 +71,7 @@ export interface LocalStudyMetrics {
 
 const ARENA_RANK_CACHE_KEY = "sb_arena_rank_cache_v1";
 const ARENA_LOCAL_UID_KEY = "sb_arena_local_uid_v1";
+const ARENA_CANONICAL_UID_KEY = "sb_arena_canonical_uid_v1";
 
 export function loadCachedArenaRank(): ArenaRankSnapshot | null {
   try {
@@ -86,6 +86,9 @@ export function loadCachedArenaRank(): ArenaRankSnapshot | null {
 function saveCachedArenaRank(snap: ArenaRankSnapshot) {
   try {
     localStorage.setItem(ARENA_RANK_CACHE_KEY, JSON.stringify(snap));
+    if (snap.canonicalUid) {
+      localStorage.setItem(ARENA_CANONICAL_UID_KEY, snap.canonicalUid);
+    }
   } catch {}
 }
 
@@ -103,35 +106,87 @@ export function getCompetitorIdentity(
   state: PlannerState,
   universalUser: UniversalUser | null,
   googleProfile: GoogleProfile | null
-): { uid: string; name: string; verified: boolean; track: StudyTrack; avatarColor: string } {
-  let uid = universalUser?.uid || "";
-  if (!uid && googleProfile?.sub) uid = `g_${googleProfile.sub.slice(0, 20)}`;
-  if (!uid && googleProfile?.email) uid = `g_${googleProfile.email.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 20)}`;
-  if (!uid) {
-    try {
-      let stored = localStorage.getItem(ARENA_LOCAL_UID_KEY) || "";
-      if (!stored || stored.length < 6) {
-        stored = `m_${(state.deviceId || Math.random().toString(36).slice(2)).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 22)}`;
-        localStorage.setItem(ARENA_LOCAL_UID_KEY, stored);
-      }
-      uid = stored;
-    } catch {
-      uid = `m_${Date.now().toString(36)}`;
+): {
+  uid: string;
+  name: string;
+  accountEmail: string;
+  avatarUrl: string;
+  verified: boolean;
+  isSignedIn: boolean;
+  avatarColor: string;
+  mergeFromUids: string[];
+} {
+  const mergeSet = new Set<string>();
+  let localGuestUid = "";
+  let cachedCanonical = "";
+  try {
+    localGuestUid = localStorage.getItem(ARENA_LOCAL_UID_KEY) || "";
+    cachedCanonical = localStorage.getItem(ARENA_CANONICAL_UID_KEY) || "";
+  } catch {}
+
+  const accountEmail = (
+    googleProfile?.email ||
+    (universalUser?.identifier?.includes("@") ? universalUser.identifier : "") ||
+    ""
+  )
+    .trim()
+    .toLowerCase();
+
+  const isSignedIn = Boolean(
+    googleProfile?.email ||
+    googleProfile?.sub ||
+    universalUser?.mode === "cloud"
+  );
+
+  // Build deterministic single canonical UID across ALL devices (Phone, Tablet, Laptop)
+  let uid = "";
+  if (cachedCanonical.startsWith("ga_") && accountEmail) {
+    uid = cachedCanonical;
+  } else if (state.settings.arenaUid && (state.settings.arenaUid.startsWith("ga_") || state.settings.arenaUid.startsWith("u_"))) {
+    uid = state.settings.arenaUid;
+  } else if (universalUser?.mode === "cloud" && universalUser.uid) {
+    uid = universalUser.uid;
+  } else if (googleProfile?.sub) {
+    uid = `g_${googleProfile.sub.slice(0, 20)}`;
+  } else if (googleProfile?.email) {
+    uid = `g_${googleProfile.email.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 20)}`;
+  } else {
+    if (!localGuestUid || localGuestUid.length < 6) {
+      localGuestUid = `m_${(state.deviceId || Math.random().toString(36).slice(2)).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 22)}`;
+      try { localStorage.setItem(ARENA_LOCAL_UID_KEY, localGuestUid); } catch {}
     }
+    uid = localGuestUid;
+  }
+
+  // Collect any old/legacy UIDs from this device so the server merges & deletes duplicates!
+  if (localGuestUid && localGuestUid !== uid) mergeSet.add(localGuestUid);
+  if (googleProfile?.sub) {
+    const legacySub = `g_${googleProfile.sub.slice(0, 20)}`;
+    if (legacySub !== uid) mergeSet.add(legacySub);
+  }
+  if (googleProfile?.email) {
+    const legacyEm = `g_${googleProfile.email.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 20)}`;
+    if (legacyEm !== uid) mergeSet.add(legacyEm);
+  }
+  if (state.settings.arenaUid && state.settings.arenaUid !== uid) {
+    mergeSet.add(state.settings.arenaUid);
   }
 
   const name =
     state.settings.displayName?.trim() ||
-    universalUser?.displayName?.trim() ||
     googleProfile?.name?.trim() ||
+    universalUser?.displayName?.trim() ||
     "کاربر مدار";
 
   return {
     uid,
     name,
-    verified: Boolean(universalUser?.mode === "cloud"),
-    track: state.settings.studyTrack || "lifestyle",
-    avatarColor: state.settings.arenaAvatarColor || "#4285f4",
+    accountEmail,
+    avatarUrl: googleProfile?.picture || "",
+    verified: isSignedIn,
+    isSignedIn,
+    avatarColor: state.settings.arenaAvatarColor || "#2b6e61",
+    mergeFromUids: Array.from(mergeSet),
   };
 }
 
@@ -207,17 +262,23 @@ export async function syncArenaStats(
   state: PlannerState,
   universalUser: UniversalUser | null,
   googleProfile: GoogleProfile | null,
-  opts: { status?: "studying" | "idle"; currentSubject?: string; force?: boolean } = {}
+  opts: { status?: "studying" | "idle"; currentSubject?: string; force?: boolean; allowGuestZero?: boolean } = {}
 ): Promise<ArenaRankSnapshot | null> {
   const base = getEffectiveProxyUrl(state.settings.ytProxyUrl);
   if (!base || !navigator.onLine) return null;
+
+  const identity = getCompetitorIdentity(state, universalUser, googleProfile);
+  const metrics = computeLocalStudyMetrics(state);
+
+  // Prevent unauthenticated 0-minute guest tabs from creating duplicate empty entries in the global league!
+  if (!identity.isSignedIn && metrics.todayMinutes <= 0 && !opts.allowGuestZero && state.settings.arenaOptIn !== false) {
+    return loadCachedArenaRank();
+  }
 
   const now = Date.now();
   if (!opts.force && now - lastAutoSyncAt < 20000) return loadCachedArenaRank();
   lastAutoSyncAt = now;
 
-  const identity = getCompetitorIdentity(state, universalUser, googleProfile);
-  const metrics = computeLocalStudyMetrics(state);
   const session = getUniversalSession();
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (session?.token && session.user.mode === "cloud") {
@@ -233,9 +294,12 @@ export async function syncArenaStats(
       signal: ctrl.signal,
       body: JSON.stringify({
         uid: identity.uid,
+        accountEmail: identity.accountEmail,
+        mergeFromUids: identity.mergeFromUids,
+        verified: identity.verified,
         name: identity.name,
-        track: identity.track,
         avatarColor: identity.avatarColor,
+        avatarUrl: identity.avatarUrl,
         optIn: state.settings.arenaOptIn !== false,
         dailyGoalMin: state.settings.dailyStudyGoalMin || 240,
         examTitle: state.settings.examTitle || "",
@@ -256,6 +320,7 @@ export async function syncArenaStats(
     const d = (await res.json()) as Partial<ArenaRankSnapshot> & { ok?: boolean };
     if (d?.ok && typeof d.myRankToday === "number") {
       const snap: ArenaRankSnapshot = {
+        canonicalUid: d.canonicalUid || identity.uid,
         myRankToday: d.myRankToday,
         totalParticipantsToday: d.totalParticipantsToday || 1,
         myRankWeek: d.myRankWeek || d.myRankToday,
@@ -275,7 +340,6 @@ export async function syncArenaStats(
 
 export async function fetchArenaLeaderboard(
   period: ArenaPeriod,
-  track: string,
   userProxyUrl?: string,
   dayKey = todayKey()
 ): Promise<ArenaLeaderboardResponse> {
@@ -284,16 +348,14 @@ export async function fetchArenaLeaderboard(
     ok: false,
     hasCloudKV: false,
     period,
-    track,
     totalParticipants: 0,
     totalCommunityMinutes: 0,
     studyingNow: [],
-    trackCounts: {},
     entries: [],
   };
   if (!base || !navigator.onLine) return empty;
 
-  const qs = new URLSearchParams({ period, track, dayKey, weekKey: getIsoWeekKey() });
+  const qs = new URLSearchParams({ period, dayKey, weekKey: getIsoWeekKey() });
   const ctrl = new AbortController();
   const tid = window.setTimeout(() => ctrl.abort(), 7000);
   try {
@@ -304,11 +366,9 @@ export async function fetchArenaLeaderboard(
       ok: Boolean(d.ok),
       hasCloudKV: d.hasCloudKV !== false,
       period,
-      track,
       totalParticipants: Number(d.totalParticipants) || 0,
       totalCommunityMinutes: Number(d.totalCommunityMinutes) || 0,
       studyingNow: Array.isArray(d.studyingNow) ? d.studyingNow : [],
-      trackCounts: d.trackCounts || {},
       entries: Array.isArray(d.entries) ? d.entries : [],
       serverTime: d.serverTime,
     };

@@ -1,3 +1,4 @@
+import { bridgeGoogleToUniversalCloud, logoutUniversalAccount } from "./universalAuth";
 import type { CloudSnapshot, GoogleProfile, PlannerState, SyncMeta, SyncStatus } from "../types/planner";
 import { todayKey } from "./jalali";
 import { mergeStates, normalizeState } from "./storage";
@@ -21,6 +22,7 @@ const DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
 const YOUTUBE_FULL_SCOPE = "https://www.googleapis.com/auth/youtube";
 const YT_SCOPE_HINT_KEY = "sb_google_yt_scope_v1";
 // Unified Google OAuth Scope: requests Google Drive AppData + YouTube access in ONE single sign-in screen!
+const GOOGLE_BASIC_SCOPES = "openid email profile";
 const GOOGLE_SCOPES = `${DRIVE_APPDATA_SCOPE} ${YOUTUBE_FULL_SCOPE} openid email profile`;
 
 interface TokenResponse {
@@ -206,14 +208,17 @@ function loadGisScript(): Promise<boolean> {
   });
 }
 
-async function ensureTokenClient(includeYouTube = true): Promise<TokenClient | null> {
+let tokenClientScope = "";
+
+async function ensureTokenClient(scopeStr = GOOGLE_BASIC_SCOPES): Promise<TokenClient | null> {
   if (!SITE_GOOGLE_CLIENT_ID) return null;
   const ok = await loadGisScript();
   if (!ok || !window.google?.accounts?.oauth2) return null;
-  if (!tokenClient) {
+  if (!tokenClient || tokenClientScope !== scopeStr) {
+    tokenClientScope = scopeStr;
     tokenClient = window.google.accounts.oauth2.initTokenClient({
       client_id: SITE_GOOGLE_CLIENT_ID,
-      scope: includeYouTube ? GOOGLE_SCOPES : `${DRIVE_APPDATA_SCOPE} openid email profile`,
+      scope: scopeStr,
       include_granted_scopes: true,
       callback: () => {},
     });
@@ -221,10 +226,10 @@ async function ensureTokenClient(includeYouTube = true): Promise<TokenClient | n
   return tokenClient;
 }
 
-function requestToken(promptMode = "", includeYouTube = true): Promise<string> {
+function requestToken(promptMode = "", scopeStr = GOOGLE_BASIC_SCOPES): Promise<string> {
   if (activeAuthPromise) return activeAuthPromise;
   activeAuthPromise = new Promise<string>(async (resolve, reject) => {
-    const client = await ensureTokenClient(includeYouTube);
+    const client = await ensureTokenClient(scopeStr);
     if (!client) {
       activeAuthPromise = null;
       return reject(new Error("دسترسی به accounts.google.com از این شبکه ممکن نیست. از «حساب کاربری مدار» استفاده کنید که از هر کشوری بدون VPN کار می‌کند."));
@@ -275,7 +280,7 @@ async function getValidToken(interactive = false, forceConsent = false): Promise
     return null;
   }
   const promptMode = forceConsent ? "consent" : "";
-  return await requestToken(promptMode, true);
+  return await requestToken(promptMode, GOOGLE_SCOPES);
 }
 
 async function parseGoogleApiError(res: Response, fallback: string): Promise<Error> {
@@ -578,21 +583,22 @@ export async function signInGoogle(): Promise<GoogleProfile | null> {
     return null;
   }
   try {
-    emitStatus("syncing", "در حال ورود با حساب گوگل...");
-    // Smart Single-Popup Sign-In: uses `prompt: ""` (skips repeated consent & double account chooser!)
-    // and passes `userInitiated: false` to pullAndReconcile so a second OAuth popup can NEVER open.
-    await requestToken("", true);
+    emitStatus("syncing", "در حال ورود خودکار با گوگل...");
+    // Pure `openid email profile` + `prompt: ""`:
+    // ZERO permission questions or consent checkboxes; instant sign-in with 1 email, or simple email choice if 2+ emails!
+    const tok = await requestToken("", GOOGLE_BASIC_SCOPES);
     const profile = await fetchUserProfile();
-    if (grantedDriveScope) {
-      await pullAndReconcile(false, false);
-    }
-    if (profile) {
-      if (grantedDriveScope && grantedYouTubeScope) {
-        callbacks?.onToast(`خوش آمدید ${profile.name}! همگام‌سازی ابری گوگل و اتصال یوتیوب هم‌زمان فعال شدند.`);
-      } else if (grantedYouTubeScope) {
-        callbacks?.onToast(`خوش آمدید ${profile.name}! حساب یوتیوب شما متصل شد.`);
+    if (profile && tok) {
+      const bridged = await bridgeGoogleToUniversalCloud(tok, profile);
+      if (bridged.ok) {
+        emitStatus("synced", "همگام‌سازی ابری فعال");
+        callbacks?.onToast(`خوش آمدید ${profile.name}! حساب و ویدیوهای شما روی همه دستگاه‌ها همگام شدند.`);
       } else if (grantedDriveScope) {
-        callbacks?.onToast(`خوش آمدید ${profile.name}! همگام‌سازی ابری گوگل فعال شد.`);
+        await pullAndReconcile(false, false);
+        callbacks?.onToast(`خوش آمدید ${profile.name}! همگام‌سازی ابری فعال شد.`);
+      } else {
+        emitStatus("synced", "ورود انجام شد");
+        callbacks?.onToast(`خوش آمدید ${profile.name}!`);
       }
     }
     return profile;
@@ -617,7 +623,8 @@ export function signOutGoogle() {
   setStoredProfile(null);
   setSyncMeta({ fileId: null, lastSyncedAt: null });
   emitStatus("disconnected", "ذخیره روی این دستگاه");
-  callbacks?.onToast("از حساب گوگل خارج شدید. اطلاعات محلی همچنان محفوظ هستند.");
+  logoutUniversalAccount(true);
+  callbacks?.onToast("از حساب کاربری خارج شدید. اطلاعات محلی همچنان محفوظ هستند.");
 }
 
 export async function getYouTubeAccessToken(interactive = false): Promise<string | null> {
@@ -631,7 +638,7 @@ export async function getYouTubeAccessToken(interactive = false): Promise<string
 
   // Interactive consent request (links Google + Drive + YouTube Readonly in one clean popup)
   const promptMode = "";
-  const tok = await requestToken(promptMode, true);
+  const tok = await requestToken(promptMode, GOOGLE_SCOPES);
   if (!getStoredProfile()) {
     try {
       await fetchUserProfile();

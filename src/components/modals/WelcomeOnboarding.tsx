@@ -1,8 +1,6 @@
 import React, { useState } from "react";
-import { ArrowLeft, Globe, KeyRound, Loader2, ShieldCheck, UserPlus, X } from "lucide-react";
+import { ArrowLeft, Globe, KeyRound, Loader2, Moon, ShieldCheck, Sun, UserPlus, X } from "lucide-react";
 import clsx from "clsx";
-import type { StudyTrack } from "../../types/planner";
-import { STUDY_TRACK_LIST, THEME_LIST } from "../../lib/constants";
 import { GoogleLogo } from "../ui/Primitives";
 import { BrandLogo } from "../ui/BrandLogo";
 import { usePlannerStore } from "../../store/usePlannerStore";
@@ -14,7 +12,6 @@ export const WelcomeOnboarding: React.FC = () => {
   const setAuthModalOpen = usePlannerStore((s) => s.setAuthModalOpen);
   const setTheme = usePlannerStore((s) => s.setTheme);
   const completeOnboarding = usePlannerStore((s) => s.completeOnboarding);
-  const applyStudyTrackPreset = usePlannerStore((s) => s.applyStudyTrackPreset);
   const connectGoogleAccount = usePlannerStore((s) => s.connectGoogleAccount);
   const registerUniversal = usePlannerStore((s) => s.registerUniversal);
   const loginUniversal = usePlannerStore((s) => s.loginUniversal);
@@ -28,7 +25,6 @@ export const WelcomeOnboarding: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [loadingGoogle, setLoadingGoogle] = useState(false);
-  const [selectedTrack, setSelectedTrack] = useState<StudyTrack>("konkoor");
 
   const isFirstVisit = !onboarded && !googleProfile && !universalUser;
   const visible = isFirstVisit || authModalOpen;
@@ -87,25 +83,12 @@ export const WelcomeOnboarding: React.FC = () => {
         <div className="flex flex-col items-center text-center gap-1.5 pt-1">
           <BrandLogo className="w-14 h-14 shadow-lg" />
           <h2 className="text-xl font-bold text-ink-1 tracking-tight">
-            {isFirstVisit ? "به مدار خوش آمدید" : "ورود و همگام‌سازی سراسری"}
+            {isFirstVisit ? "به مدار خوش آمدید" : "ورود به حساب"}
           </h2>
           <p className="text-xs text-ink-2 leading-6 max-w-xs">
             حساب کاربری مستقل و آزاد — قابل دسترس از هر کشور و هر آی‌پی بدون نیاز به VPN و بدون محدودیت.
           </p>
         </div>
-
-        {isFirstVisit && (
-          <div className="flex flex-col gap-1.5">
-            <div className="text-[11px] font-bold text-ink-2 text-right">مسیر اصلی خود را انتخاب کنید:</div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {STUDY_TRACK_LIST.map((tr) => (
-                <button key={tr.id} type="button" onClick={() => setSelectedTrack(tr.id)} className={clsx("py-2 px-2 rounded-xl border text-[11px] font-bold transition text-center", selectedTrack === tr.id ? "bg-accent-soft border-accent text-accent" : "bg-surface-2 border-line text-ink-2 hover:text-ink-1")}>
-                  {tr.shortLabel}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
 
         {/* Auth Mode Switcher: Register vs Login */}
         <div className="grid grid-cols-2 bg-surface-2 border border-line rounded-xl p-1 gap-1">
@@ -209,33 +192,38 @@ export const WelcomeOnboarding: React.FC = () => {
         <div className="flex flex-col gap-2.5">
           {isFirstVisit && (
             <>
-              <div className="grid grid-cols-3 gap-1.5">
-                {THEME_LIST.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setTheme(t.id)}
-                    className={clsx(
-                      "h-9 px-2 rounded-xl border text-[11px] font-bold inline-flex items-center justify-center gap-1.5 transition",
-                      currentTheme === t.id
-                        ? "bg-accent-soft border-accent-border text-ink-1"
-                        : "bg-app border-line text-ink-2 hover:border-line-strong"
-                    )}
-                  >
-                    <span
-                      className="w-4 h-4 rounded-full border border-black/15 shrink-0 flex items-center justify-center"
-                      style={{ backgroundColor: t.previewBg }}
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: t.previewAccent }} />
-                    </span>
-                    <span className="truncate">{t.label}</span>
-                  </button>
-                ))}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTheme("dark")}
+                  className={clsx(
+                    "h-9 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition",
+                    currentTheme === "dark"
+                      ? "bg-accent-soft border-accent-border text-accent"
+                      : "bg-app border-line text-ink-2 hover:border-line-strong"
+                  )}
+                >
+                  <Moon className="w-3.5 h-3.5" />
+                  <span>تم تاریک</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTheme("light")}
+                  className={clsx(
+                    "h-9 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition",
+                    currentTheme === "light"
+                      ? "bg-accent-soft border-accent-border text-accent"
+                      : "bg-app border-line text-ink-2 hover:border-line-strong"
+                  )}
+                >
+                  <Sun className="w-3.5 h-3.5" />
+                  <span>تم روشن</span>
+                </button>
               </div>
 
               <button
                 type="button"
-                onClick={() => { completeOnboarding({ displayName, theme: currentTheme }); applyStudyTrackPreset(selectedTrack, true); }}
+                onClick={() => completeOnboarding({ displayName, theme: currentTheme })}
                 className="w-full h-10 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 text-xs font-bold inline-flex items-center justify-center gap-2 transition"
               >
                 <span>ادامه سریع بدون حساب (دسترسی به همه امکانات)</span>

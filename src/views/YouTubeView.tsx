@@ -1898,15 +1898,19 @@ export const YouTubeView: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const histBootTid = window.setTimeout(() => {
+      runLiveYouTubeHistorySync(false);
+    }, 1100);
     const bootTid = window.setTimeout(() => {
       runFullYouTubeAccountSync(false);
     }, 2200);
-    const intervalId = window.setInterval(() => runLiveYouTubeHistorySync(false), 3 * 60 * 1000);
+    const intervalId = window.setInterval(() => runLiveYouTubeHistorySync(false), 2 * 60 * 1000);
     const onVis = () => {
       if (document.visibilityState === "visible") runLiveYouTubeHistorySync(false);
     };
     document.addEventListener("visibilitychange", onVis);
     return () => {
+      window.clearTimeout(histBootTid);
       window.clearTimeout(bootTid);
       window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", onVis);
@@ -3420,7 +3424,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v5.2.0)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v5.5.0)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -3569,15 +3573,7 @@ export const YouTubeView: React.FC = () => {
                   <span className="hidden sm:inline">{hasPersonalProfile ? "تازه‌سازی" : "تصادفی جدید"}</span>
                 </button>
 
-                {!universalUser && !googleProfile && (
-                  <button
-                    type="button"
-                    onClick={() => setAuthModalOpen(true)}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-ink-1 text-app hover:opacity-90 text-xs font-bold transition"
-                  >
-                    <span>ورود ابری</span>
-                  </button>
-                )}
+
               </div>
             </div>
 
@@ -3961,7 +3957,7 @@ export const YouTubeView: React.FC = () => {
           PAGE 1: PRO CINEMA WATCH PAGE
          ========================================================= */}
       {page === "watch" && watchItem && (
-        <div className={clsx("grid grid-cols-1 gap-5 items-start", !focusCinema && "xl:grid-cols-12")}>
+        <div className={clsx("grid grid-cols-1 gap-5 items-start", !focusCinema && "xl:grid-cols-12 xl:grid-rows-[auto_auto_1fr]")}>
           {/* PERSISTENT SINGLE-MOUNT PLAYER: Toggling Theater or Focus NEVER unmounts or reloads the video! */}
           <div
             className={clsx(
@@ -4431,7 +4427,7 @@ export const YouTubeView: React.FC = () => {
               <aside
                 className={clsx(
                   "xl:col-span-4 xl:col-start-9 flex flex-col gap-4",
-                  theaterMode ? "xl:row-start-2" : "xl:row-start-1 xl:row-span-2"
+                  theaterMode ? "xl:row-start-2 xl:row-span-2" : "xl:row-start-1 xl:row-span-3"
                 )}
               >
                 {ytQueue && ytQueue.items.length > 0 && (() => {
@@ -6353,41 +6349,11 @@ export const YouTubeView: React.FC = () => {
               </div>
             )}
 
-            {/* METHOD 1: Official 1-Click Google YouTube OAuth */}
-            <div className="rounded-2xl surface-card p-4 flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div>
-                  <div className="text-xs sm:text-sm font-bold text-ink-1 flex items-center gap-2">
-                    <span>۱. اتصال رسمی ۱ کلیکی با اکانت گوگل</span>
-                    <span className="px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[10px] font-bold">پیشنهادی</span>
-                  </div>
-                  <p className="text-[11.5px] text-ink-3 mt-1 leading-5">
-                    تمام <strong>پلی‌لیست‌ها (حتی خصوصی)</strong>، همه <strong>اشتراک‌ها</strong> و <strong>ویدیوهای لایک‌شده</strong> را فوراً می‌آورد و هر لایک، عضویت یا ساخت پلی‌لیست جدید را مستقیم در یوتیوب ثبت می‌کند.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  disabled={connectingOAuth}
-                  onClick={handleConnectGoogleYouTube}
-                  className="h-10 px-5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-2 transition disabled:opacity-60"
-                >
-                  {connectingOAuth ? <Loader2 className="w-4 h-4 animate-spin" /> : <Youtube className="w-4 h-4" />}
-                  <span>{oauthConnected ? "تازه‌سازی اتصال رسمی گوگل" : "اتصال با اکانت گوگل (یوتیوب)"}</span>
-                </button>
-                {oauthConnected && (
-                  <span className="text-[11px] font-bold text-ok">متصل به API رسمی یوتیوب</span>
-                )}
-              </div>
-            </div>
-
             {/* METHOD 2: Full Session Sync via YouTube Cookie (History, Watch Later, Home Mixes & Watch Progress) */}
             <div className="rounded-2xl surface-card p-4 flex flex-col gap-3">
               <div>
                 <div className="text-xs sm:text-sm font-bold text-ink-1">
-                  ۲. همگام‌سازی کامل تاریخچه، تماشای بعدی و میکس‌های صفحه خانه
+                  همگام‌سازی دوطرفه تاریخچه، درصد تماشا، تماشای بعدی و میکس‌های یوتیوب
                 </div>
                 <p className="text-[11.5px] text-ink-3 mt-1 leading-5">
                   گوگل در API رسمی اجازه خواندن «تاریخچه تماشا»، «تماشای بعدی» و «میکس‌های صفحه خانه» را نمی‌دهد. برای همگام‌سازی ۱۰۰٪ این موارد و ثبت دقیق ثانیه تماشا در اکانتتان، هدر <code className="font-en px-1 py-0.5 rounded bg-surface-2 text-ink-1" dir="ltr">Cookie</code> تب <code className="font-en" dir="ltr">youtube.com</code> را اینجا بگذارید (فقط روی مرورگر خودتان ذخیره و مستقیم به ورکر کلودفلر خودتان ارسال می‌شود):

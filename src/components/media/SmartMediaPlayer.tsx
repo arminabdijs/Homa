@@ -2552,11 +2552,24 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   try { e.currentTarget.currentTime = resumeStartRef.current; } catch {}
                 }
               }}
-              onPlay={() => setMediaPlaying(true)}
+              onPlay={(e) => {
+                setMediaPlaying(true);
+                if (item.videoId) {
+                  reportYouTubeWatchProgress(
+                    item.videoId,
+                    e.currentTarget.currentTime || 0,
+                    e.currentTarget.duration || item.durationSec || 0,
+                    "start",
+                    ytProxyUrl
+                  );
+                }
+              }}
               onPause={(e) => {
                 setMediaPlaying(false);
                 if (item.videoId && e.currentTarget.currentTime > 1.5) {
-                  recordVideoWatchProgress(item.videoId, e.currentTarget.currentTime, e.currentTarget.duration || item.durationSec || 0);
+                  const dur = e.currentTarget.duration || item.durationSec || 0;
+                  recordVideoWatchProgress(item.videoId, e.currentTarget.currentTime, dur);
+                  reportYouTubeWatchProgress(item.videoId, e.currentTarget.currentTime, dur, "paused", ytProxyUrl);
                 }
               }}
               onTimeUpdate={(e) => handleNativeTimeUpdate(e.currentTarget)}
@@ -2564,6 +2577,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 if (item.videoId) {
                   const d = videoRef.current?.duration || item.durationSec || 60;
                   recordVideoWatchProgress(item.videoId, d, d);
+                  reportYouTubeWatchProgress(item.videoId, d, d, "ended", ytProxyUrl);
                 }
                 triggerNextOrEnd();
               }}

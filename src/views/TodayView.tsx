@@ -26,7 +26,7 @@ import {
 import clsx from "clsx";
 import { TimelineCanvas } from "../components/ui/TimelineCanvas";
 import { ProgressRing } from "../components/ui/Primitives";
-import { PRIORITY_META, STUDY_TRACK_LIST, STUDY_TRACKS } from "../lib/constants";
+import { PRIORITY_META } from "../lib/constants";
 import { computeLocalStudyMetrics, formatStudyHoursFa, loadCachedArenaRank } from "../lib/arena";
 import {
   blockDurationMinutes,
@@ -77,7 +77,6 @@ export const TodayView: React.FC = () => {
   const incrementHabit = usePlannerStore((s) => s.incrementHabit);
   const startFocusWithTask = usePlannerStore((s) => s.startFocusWithTask);
   const setRoute = usePlannerStore((s) => s.setRoute);
-  const applyStudyTrackPreset = usePlannerStore((s) => s.applyStudyTrackPreset);
   const updateSettings = usePlannerStore((s) => s.updateSettings);
 
   const [quickInput, setQuickInput] = useState("");
@@ -139,9 +138,8 @@ export const TodayView: React.FC = () => {
   });
   const habitsDone = applicableHabits.filter((h) => (Number(h.logs[dateKey]) || 0) >= (Number(h.targetPerDay) || 1)).length;
   const projectsMap = useMemo(() => new Map(data.projects.map((p) => [p.id, p])), [data.projects]);
-  const activeTrackCfg = STUDY_TRACKS[data.settings.studyTrack || "lifestyle"] || STUDY_TRACKS.lifestyle;
   const studyMetrics = useMemo(() => computeLocalStudyMetrics(data, dateKey), [data, dateKey]);
-  const dailyGoalMin = data.settings.dailyStudyGoalMin || activeTrackCfg.defaultDailyGoalMin;
+  const dailyGoalMin = data.settings.dailyStudyGoalMin || 240;
   const studyPct = Math.min(100, Math.round((studyMetrics.todayMinutes / Math.max(30, dailyGoalMin)) * 100));
   const cachedRank = useMemo(() => loadCachedArenaRank(), [studyMetrics.todayMinutes]);
   const examDaysLeft = useMemo(() => {
@@ -225,7 +223,7 @@ export const TodayView: React.FC = () => {
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-bold text-ink-2 flex items-center gap-1.5">
                   <Target className="w-3.5 h-3.5 text-accent" />
-                  <span>مطالعه و کار عمیق امروز</span>
+                  <span>تمرکز و کار عمیق امروز</span>
                 </span>
                 <span className="font-tnum font-bold text-accent">
                   {formatStudyHoursFa(studyMetrics.todayMinutes, toFaDigits)} / {formatStudyHoursFa(dailyGoalMin, toFaDigits)}
@@ -243,18 +241,20 @@ export const TodayView: React.FC = () => {
 
           <button type="button" onClick={() => setShowTrackQuickPanel((v) => !v)} className="md:col-span-4 rounded-2xl bg-app/80 hover:bg-surface-2/60 border border-line hover:border-line-strong px-3.5 py-2.5 flex items-center justify-between gap-2 text-right transition">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className={clsx("px-2 py-0.5 rounded-full border text-[10px] font-bold", activeTrackCfg.badgeCls)}>
-                  {activeTrackCfg.shortLabel}
-                </span>
-                {examDaysLeft !== null && examDaysLeft >= 0 && (
-                  <span className="text-[11px] font-bold text-purple font-tnum truncate">
-                    {toFaDigits(examDaysLeft)} روز تا {data.settings.examTitle || "آزمون"}
+              <div className="text-xs font-bold text-ink-1 truncate flex items-center gap-1.5">
+                <Target className="w-3.5 h-3.5 text-accent shrink-0" />
+                {examDaysLeft !== null && examDaysLeft >= 0 ? (
+                  <span className="font-tnum truncate">
+                    {toFaDigits(examDaysLeft)} روز تا {data.settings.examTitle || "هدف بعدی"}
                   </span>
+                ) : (
+                  <span>تنظیم هدف روزانه و شمارش معکوس</span>
                 )}
               </div>
-              <div className="text-[11px] text-ink-3 truncate mt-1">
-                {examDaysLeft !== null && examDaysLeft >= 0 ? "تغییر مسیر، هدف مطالعه یا تاریخ آزمون" : "تنظیم مسیر (کنکور، المپیاد، دانشگاه، مدرسه...) و شمارش معکوس"}
+              <div className="text-[11px] text-ink-3 truncate mt-0.5">
+                {examDaysLeft !== null && examDaysLeft >= 0
+                  ? "ویرایش ساعت هدف روزانه یا تاریخ رویداد"
+                  : "هدف ساعت تمرکز و تاریخ رویداد مهم خود را ثبت کنید"}
               </div>
             </div>
             <SlidersHorizontal className="w-4 h-4 text-ink-3 shrink-0" />
@@ -275,43 +275,19 @@ export const TodayView: React.FC = () => {
         </div>
 
         {showTrackQuickPanel && (
-          <div className="rounded-2xl bg-app border border-line p-4 flex flex-col gap-3.5 animate-fade">
+          <div className="rounded-2xl bg-app border border-line p-4 flex flex-col gap-3 animate-fade">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="text-xs font-bold text-ink-1">مسیر خود را انتخاب کنید تا برنامه روزانه، هدف مطالعه و تایمر دقیقاً برایتان چیده شود:</div>
+              <div className="text-xs font-bold text-ink-1">تنظیم هدف تمرکز روزانه و شمارش معکوس رویداد مهم</div>
               <button type="button" onClick={() => setShowTrackQuickPanel(false)} className="text-[11px] font-bold text-ink-3 hover:text-ink-1">بستن</button>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-              {STUDY_TRACK_LIST.map((tr) => {
-                const isCur = (data.settings.studyTrack || "lifestyle") === tr.id;
-                return (
-                  <button
-                    key={tr.id}
-                    type="button"
-                    onClick={() => {
-                      applyStudyTrackPreset(tr.id, true);
-                      setGoalHoursDraft(Math.round((tr.defaultDailyGoalMin / 60) * 2) / 2);
-                      if (tr.defaultExamTitle) setExamTitleDraft(tr.defaultExamTitle);
-                    }}
-                    className={clsx("p-2.5 rounded-xl border text-right flex flex-col gap-1 transition", isCur ? "bg-accent-soft border-accent text-ink-1" : "bg-surface-1 border-line text-ink-2 hover:border-line-strong hover:text-ink-1")}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-bold">{tr.shortLabel}</span>
-                      {isCur && <Check className="w-3.5 h-3.5 text-accent shrink-0" />}
-                    </div>
-                    <span className="text-[10px] text-ink-3 line-clamp-2 leading-4">{tr.tagline}</span>
-                    <span className="text-[10px] font-bold text-accent font-tnum mt-auto pt-1">هدف: {toFaDigits(tr.defaultDailyGoalMin / 60)} ساعت</span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-1 border-t border-line/70 items-end">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
               <div className="flex flex-col gap-1">
                 <label className="text-[11px] font-bold text-ink-2">هدف روزانه (ساعت)</label>
                 <input type="number" step="0.5" min={0.5} max={16} value={goalHoursDraft} onChange={(e) => setGoalHoursDraft(Number(e.target.value) || 4)} className="sb-field-sm font-tnum" />
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[11px] font-bold text-ink-2">عنوان آزمون / هدف بزرگ</label>
-                <input value={examTitleDraft} onChange={(e) => setExamTitleDraft(e.target.value)} placeholder="مثلاً کنکور ریاضی یا المپیاد" className="sb-field-sm" />
+                <input value={examTitleDraft} onChange={(e) => setExamTitleDraft(e.target.value)} placeholder="مثلاً تحویل پروژه یا آزمون" className="sb-field-sm" />
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[11px] font-bold text-ink-2">تاریخ شمسی (YYYY-MM-DD)</label>

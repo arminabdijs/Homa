@@ -18,7 +18,8 @@ import clsx from "clsx";
 import type { BlockType, HabitFrequency, ProjectStatus, RecurrenceType, RouteId, TaskPriority } from "../../types/planner";
 import { BLOCK_TYPES, COLOR_SWATCHES, PRIORITY_META, RECURRENCE_LABELS, ROUTE_META } from "../../lib/constants";
 import { formatFull, getNowParts, minutesToTime, normalizeDateKey, pad2, parseTimeToMinutes, todayKey, toFaDigits } from "../../lib/jalali";
-import { pullAndReconcile, resolveSyncConflict, signInGoogle } from "../../lib/googleSync";
+import { pullAndReconcile, resolveSyncConflict } from "../../lib/googleSync";
+import { pullUniversalCloud } from "../../lib/universalAuth";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
 const ModalShell: React.FC<{
@@ -95,7 +96,7 @@ export const GlobalModals: React.FC = () => {
   const openProjectModal = usePlannerStore((s) => s.openProjectModal);
   const toggleTheme = usePlannerStore((s) => s.toggleTheme);
   const googleProfile = usePlannerStore((s) => s.googleProfile);
-  const connectGoogleAccount = usePlannerStore((s) => s.connectGoogleAccount);
+  const universalUser = usePlannerStore((s) => s.universalUser);
   const autoScheduleDay = usePlannerStore((s) => s.autoScheduleDay);
 
   const addToast = usePlannerStore((s) => s.addToast);
@@ -242,12 +243,19 @@ export const GlobalModals: React.FC = () => {
       { label: "تعریف عادت جدید", hint: "", icon: <Flame className="w-4 h-4" />, run: () => openHabitModal("new") },
       { label: "تعریف پروژه جدید", hint: "", icon: <FolderPlus className="w-4 h-4" />, run: () => openProjectModal("new") },
       { label: "تغییر تم تاریک / روشن", hint: "", icon: <Contrast className="w-4 h-4" />, run: () => toggleTheme() },
-      {
-        label: "همگام‌سازی فوری با گوگل",
-        hint: "",
-        icon: <Cloud className="w-4 h-4" />,
-        run: () => (googleProfile ? pullAndReconcile(false, true) : connectGoogleAccount()),
-      },
+      ...(universalUser || googleProfile
+        ? [
+            {
+              label: "همگام‌سازی فوری ابری",
+              hint: "",
+              icon: <Cloud className="w-4 h-4" />,
+              run: () => {
+                if (universalUser?.mode === "cloud") pullUniversalCloud(false, true);
+                else if (googleProfile) pullAndReconcile(false, true);
+              },
+            },
+          ]
+        : []),
       ...(Object.keys(ROUTE_META) as RouteId[]).map((r) => ({
         label: `رفتن به بخش «${ROUTE_META[r].title}»`,
         hint: "",

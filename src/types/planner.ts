@@ -17,7 +17,7 @@ export type RecurrenceType = "none" | "daily" | "even" | "odd" | "weekly" | "mon
 export type BlockType = "deep" | "meeting" | "learning" | "fitness" | "routine" | "rest";
 export type ProjectStatus = "active" | "paused" | "completed" | "archived";
 export type HabitFrequency = "daily" | "even" | "odd" | "weekly";
-export type ThemeMode = "dark" | "midnight" | "forest" | "light" | "sand" | "nordic";
+export type ThemeMode = "dark" | "light";
 export type AlarmSoundType = "synth-bell" | "synth-digital" | "synth-zen" | "custom-file";
 export type TimerMode = "pomodoro" | "shortBreak" | "longBreak" | "custom" | "stopwatch";
 export type SyncStatus = "disconnected" | "synced" | "syncing" | "offline" | "error" | "conflict";
@@ -27,7 +27,6 @@ export type AmbienceKind = "rain" | "ocean" | "fire" | "brown" | "drone" | "cust
 export type MediaItemKind = "youtube" | "audio-url" | "video-url" | "local-audio" | "local-video";
 export type YouTubeEngineMode = "auto" | "proxy" | "direct";
 export type RepeatMode = "off" | "all" | "one";
-export type StudyTrack = "konkoor" | "olympiad" | "university" | "school" | "developer" | "lifestyle";
 
 export interface MediaItem {
   id: string;
@@ -272,7 +271,7 @@ export interface PlannerSettings {
   timezone: string;
   ytProxyUrl: string;
   ytMode: YouTubeEngineMode;
-  studyTrack?: StudyTrack;
+  arenaUid?: string;
   dailyStudyGoalMin?: number;
   examTitle?: string;
   examDate?: string;

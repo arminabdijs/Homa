@@ -225,12 +225,12 @@ export function createDefaultState(): PlannerState {
       timezone: "auto",
       ytProxyUrl: "",
       ytMode: "direct",
-      studyTrack: "lifestyle",
+      arenaUid: "",
       dailyStudyGoalMin: 240,
       examTitle: "",
       examDate: "",
       arenaOptIn: true,
-      arenaAvatarColor: "#4285f4",
+      arenaAvatarColor: "#2b6e61",
     },
     projects: [
       {
@@ -581,7 +581,14 @@ export function normalizeState(raw: any): PlannerState {
     ...raw,
     version: 2,
     deviceId: getDeviceId(),
-    settings: { ...def.settings, ...(raw.settings || {}) },
+    settings: {
+      ...def.settings,
+      ...(raw.settings || {}),
+      theme:
+        raw.settings?.theme === "light" || raw.settings?.theme === "nordic" || raw.settings?.theme === "sand"
+          ? "light"
+          : "dark",
+    },
     tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
     projects: Array.isArray(raw.projects) ? raw.projects : [],
     goals: Array.isArray(raw.goals) ? raw.goals : [],
@@ -697,7 +704,7 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
     notes: mergeArrayById(L.notes, R.notes, deletedIds),
     templates: mergeArrayById(L.templates, R.templates, deletedIds),
     playlists: mergeArrayById(L.playlists, R.playlists, deletedIds),
-    youtubeHistory: mergeArrayById(L.youtubeHistory, R.youtubeHistory, deletedIds).slice(0, 40),
+    youtubeHistory: mergeArrayById(L.youtubeHistory, R.youtubeHistory, deletedIds).slice(0, 200),
     youtubeWatchLater: mergeArrayById(L.youtubeWatchLater, R.youtubeWatchLater, deletedIds),
     youtubeSubscriptions: mergeArrayById(L.youtubeSubscriptions, R.youtubeSubscriptions, deletedIds),
     youtubeLikedVideos: mergeArrayById(L.youtubeLikedVideos, R.youtubeLikedVideos, deletedIds),
@@ -707,7 +714,26 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
       const merged = { ...(R.youtubeWatchProgress || {}), ...(L.youtubeWatchProgress || {}) };
       for (const [vid, rVal] of Object.entries(R.youtubeWatchProgress || {})) {
         const lVal = L.youtubeWatchProgress?.[vid];
-        if (!lVal || (rVal.watchedAt || 0) > (lVal.watchedAt || 0)) merged[vid] = rVal;
+        if (!lVal) {
+          merged[vid] = rVal;
+        } else {
+          const newer = (rVal.watchedAt || 0) >= (lVal.watchedAt || 0) ? rVal : lVal;
+          const completed = Boolean(lVal.completed || rVal.completed);
+          const durationSec = Math.max(Number(lVal.durationSec) || 0, Number(rVal.durationSec) || 0);
+          const progressSec = Math.max(Number(newer.progressSec) || 0, completed ? Math.max(Number(lVal.progressSec) || 0, Number(rVal.progressSec) || 0) : 0);
+          const percentWatched = completed
+            ? 100
+            : Math.max(Number(lVal.percentWatched) || 0, Number(rVal.percentWatched) || 0);
+          merged[vid] = {
+            ...newer,
+            videoId: vid,
+            durationSec,
+            progressSec,
+            percentWatched,
+            completed,
+            watchedAt: Math.max(Number(lVal.watchedAt) || 0, Number(rVal.watchedAt) || 0),
+          };
+        }
       }
       return merged;
     })(),

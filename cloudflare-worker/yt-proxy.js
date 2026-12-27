@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v5.2.0 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v5.5.0 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -401,59 +401,76 @@ async function fetchTrackingSession(videoId, env) {
   const auth = env?.YT_COOKIE ? await buildYouTubeAuthHeaders(env.YT_COOKIE, "https://www.youtube.com") : null;
   if (!auth) return { ok: false, reason: "no_cookie" };
 
-  const rtCfg = await getYouTubeRuntimeConfig(env.YT_COOKIE);
+  const [rtCfg, authCfg] = await Promise.all([
+    getYouTubeRuntimeConfig(env.YT_COOKIE),
+    getAuthenticatedYouTubeConfig(env.YT_COOKIE, false),
+  ]);
+  const webVer = authCfg.webVersion || rtCfg.webVersion;
+  const stsVal = authCfg.sts || rtCfg.sts;
   const chromeUa =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
+
+  const brandUserCtx = authCfg.delegatedSessionId ? { user: { onBehalfOfUser: authCfg.delegatedSessionId } } : {};
+  const visCtx = authCfg.visitorData ? { visitorData: authCfg.visitorData } : {};
+  const extraAuthHeaders = {
+    "X-Goog-AuthUser": authCfg.sessionIndex || "0",
+    ...(authCfg.delegatedSessionId ? { "X-Goog-PageId": authCfg.delegatedSessionId } : {}),
+    ...(authCfg.visitorData ? { "X-Goog-Visitor-Id": authCfg.visitorData } : {}),
+  };
 
   const attempts = [
     {
       name: "WEB",
-      cver: rtCfg.webVersion,
+      cver: webVer,
       ua: chromeUa,
       body: {
         videoId,
         playbackContext: {
           contentPlaybackContext: {
             html5Preference: "HTML5_PREF_WANTS",
-            signatureTimestamp: rtCfg.sts,
+            signatureTimestamp: stsVal,
           },
         },
         context: {
-          client: { clientName: "WEB", clientVersion: rtCfg.webVersion, hl: "en", gl: "US" },
+          client: { clientName: "WEB", clientVersion: webVer, hl: "en", gl: "US", ...visCtx },
+          ...brandUserCtx,
         },
         contentCheckOk: true,
         racyCheckOk: true,
       },
       headers: {
         ...auth.headers,
+        ...extraAuthHeaders,
         "User-Agent": chromeUa,
         "X-YouTube-Client-Name": "1",
-        "X-YouTube-Client-Version": rtCfg.webVersion,
+        "X-YouTube-Client-Version": webVer,
       },
     },
     {
       name: "WEB_SAFARI",
-      cver: rtCfg.webVersion,
+      cver: webVer,
       ua: SAFARI_UA,
       body: {
         videoId,
         playbackContext: {
           contentPlaybackContext: {
             html5Preference: "HTML5_PREF_WANTS",
-            signatureTimestamp: rtCfg.sts,
+            signatureTimestamp: stsVal,
           },
         },
         context: {
-          client: { clientName: "WEB", clientVersion: rtCfg.webVersion, hl: "en", gl: "US" },
+          client: { clientName: "WEB", clientVersion: webVer, hl: "en", gl: "US", ...visCtx },
+          ...brandUserCtx,
         },
         contentCheckOk: true,
         racyCheckOk: true,
       },
       headers: {
         ...auth.headers,
+        ...extraAuthHeaders,
         "User-Agent": SAFARI_UA,
         "X-YouTube-Client-Name": "1",
-        "X-YouTube-Client-Version": rtCfg.webVersion,
+        "X-YouTube-Client-Version": webVer,
       },
     },
     {
@@ -814,11 +831,25 @@ function mapInnerTubeVideo(originBase, v) {
     v.ownerBadges?.some((b) => /VERIFIED|ARTIST/i.test(b?.metadataBadgeRenderer?.style || ""))
   );
 
-  // Extract REAL YouTube watch progress bar & resume timestamp if present
+  // Extract REAL YouTube watch progress bar & resume timestamp across legacy & 2026 renderers
   let watchedPercent = 0;
   if (Array.isArray(v.thumbnailOverlays)) {
     for (const ov of v.thumbnailOverlays) {
-      const pct = Number(ov?.thumbnailOverlayResumePlaybackRenderer?.percentDurationWatched);
+      const pct = Number(
+        ov?.thumbnailOverlayResumePlaybackRenderer?.percentDurationWatched ??
+        ov?.thumbnailOverlayProgressBarViewModel?.startPercent ??
+        ov?.thumbnailOverlayProgressBarViewModel?.endPercent
+      );
+      if (Number.isFinite(pct) && pct > 0) {
+        watchedPercent = Math.min(100, Math.round(pct));
+        break;
+      }
+    }
+  }
+  if (!watchedPercent) {
+    const pNodes = collectRenderers(v, ["thumbnailOverlayResumePlaybackRenderer", "thumbnailOverlayProgressBarViewModel"]);
+    for (const pn of pNodes) {
+      const pct = Number(pn.data?.percentDurationWatched ?? pn.data?.startPercent ?? pn.data?.endPercent);
       if (Number.isFinite(pct) && pct > 0) {
         watchedPercent = Math.min(100, Math.round(pct));
         break;
@@ -1276,7 +1307,7 @@ function mapLockupVideo(originBase, vm, fallbackCh = null) {
     "thumbnailOverlayResumePlaybackRenderer",
   ]);
   for (const pn of progNodes) {
-    const pct = Number(pn.data?.startPercent ?? pn.data?.percentDurationWatched);
+    const pct = Number(pn.data?.startPercent ?? pn.data?.endPercent ?? pn.data?.percentDurationWatched);
     if (Number.isFinite(pct) && pct > 0) {
       watchedPercent = Math.min(100, Math.round(pct));
       break;
@@ -2912,10 +2943,9 @@ async function authenticateCloudRequest(request, env) {
 }
 
 // =========================================================================
-// GLOBAL STUDY ARENA & REAL-TIME COMPETITION ENGINE (Cloudflare KV `env.SB_KV`)
+// GLOBAL UNIFIED FOCUS ARENA ENGINE (Cloudflare KV `env.SB_KV`)
+// Single-Account Deduplication across ALL Devices (Google + Cloud + Guest Merge)
 // =========================================================================
-const VALID_ARENA_TRACKS = new Set(["konkoor", "olympiad", "university", "school", "developer", "lifestyle"]);
-
 function sanitizeArenaText(raw, maxLen = 40) {
   return String(raw || "")
     .replace(/[\r\n\t<>]+/g, " ")
@@ -2927,6 +2957,10 @@ function sanitizeArenaText(raw, maxLen = 40) {
 function sanitizeArenaUid(raw) {
   const clean = String(raw || "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
   return clean.length >= 4 ? clean : "";
+}
+
+function normalizeArenaName(raw) {
+  return String(raw || "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 async function readKvJsonMap(kv, key) {
@@ -2949,6 +2983,54 @@ function pruneArenaMap(map, maxEntries = 300) {
     if (item && item.uid) out[item.uid] = item;
   }
   return out;
+}
+
+// Merge & delete any duplicate entries for the same person (mergeFromUids, same emailHash, or stale guest duplicate)
+function absorbDuplicatesInMap(map, canonicalUid, emailHash, mergeFromUids, normName, isAuthenticated) {
+  let merged = { minutes: 0, sessions: 0, tasksDone: 0, cheers: 0, bestDayMin: 0, streak: 0 };
+  const toDelete = new Set();
+
+  for (const oldUid of mergeFromUids || []) {
+    if (oldUid && oldUid !== canonicalUid && map[oldUid]) {
+      toDelete.add(oldUid);
+    }
+  }
+
+  for (const [k, item] of Object.entries(map || {})) {
+    if (!item || k === canonicalUid) continue;
+    if (emailHash && item.emailHash && item.emailHash === emailHash) {
+      toDelete.add(k);
+      continue;
+    }
+    // Clean up legacy/orphan duplicate with exact same non-default name (e.g. before Google sign-in on another device!)
+    const itemNorm = normalizeArenaName(item.name);
+    if (
+      normName &&
+      normName !== "کاربر مدار" &&
+      itemNorm === normName &&
+      (isAuthenticated || !item.verified)
+    ) {
+      // Only absorb if the other record is unverified/legacy-guest OR shares no conflicting emailHash
+      if (!item.emailHash || !emailHash || item.emailHash === emailHash) {
+        toDelete.add(k);
+      }
+    }
+  }
+
+  for (const delKey of toDelete) {
+    const old = map[delKey];
+    if (old) {
+      merged.minutes = Math.max(merged.minutes, Number(old.minutes) || 0);
+      merged.sessions = Math.max(merged.sessions, Number(old.sessions) || 0);
+      merged.tasksDone = Math.max(merged.tasksDone, Number(old.tasksDone) || 0);
+      merged.cheers = Math.max(merged.cheers, Number(old.cheers) || 0);
+      merged.bestDayMin = Math.max(merged.bestDayMin, Number(old.bestDayMin) || 0);
+      merged.streak = Math.max(merged.streak, Number(old.streak) || 0);
+    }
+    delete map[delKey];
+  }
+
+  return merged;
 }
 
 export default {
@@ -2974,8 +3056,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "5.2.0",
-            engine: "madar-youtube-ios-arena-v5.2.0",
+            version: "5.5.0",
+            engine: "madar-yt-2way-sync-v5.5.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
@@ -3149,6 +3231,52 @@ export default {
         );
       }
 
+      if (path === "/api/auth/google" && request.method === "POST") {
+        if (!env?.SB_KV) {
+          return jsonResponse({ error: "KV_NOT_BOUND", message: "فضای ابری Cloudflare KV (SB_KV) هنوز متصل نشده است." }, request, 503, 0);
+        }
+        const body = await request.json().catch(() => ({}));
+        const accessToken = String(body.accessToken || "").trim();
+        if (!accessToken || accessToken.length < 16) {
+          return jsonResponse({ error: "MISSING_TOKEN", message: "توکن ورود گوگل معتبر نیست." }, request, 400, 0);
+        }
+        const uRes = await fetchWithTimeout(
+          "https://www.googleapis.com/oauth2/v3/userinfo",
+          { headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" } },
+          6000
+        );
+        if (!uRes.ok) {
+          return jsonResponse({ error: "INVALID_GOOGLE_TOKEN", message: "احراز هویت گوگل تایید نشد." }, request, 401, 0);
+        }
+        const info = await uRes.json();
+        const email = normalizeIdentifier(info.email || "");
+        const sub = String(info.sub || "").trim();
+        if (!email && !sub) {
+          return jsonResponse({ error: "INVALID_PROFILE", message: "اطلاعات حساب گوگل کامل نیست." }, request, 400, 0);
+        }
+        const canonicalKey = email || sub;
+        const hashHex = await sha1Hex(`madar_google_uid:${canonicalKey}`);
+        const uidVal = `g_${hashHex.slice(0, 20)}`;
+        const displayName = String(info.name || email.split("@")[0] || "کاربر مدار").trim().slice(0, 48);
+        const picture = typeof info.picture === "string" && info.picture.startsWith("https://") ? info.picture.slice(0, 320) : "";
+
+        const secret = await getJwtSecret(env);
+        const token = await signJwt(
+          { uid: uidVal, identifier: email || sub, displayName, provider: "google", exp: Math.floor(Date.now() / 1000) + 90 * 86400 },
+          secret
+        );
+        return jsonResponse(
+          {
+            ok: true,
+            token,
+            user: { uid: uidVal, identifier: email || sub, displayName, picture },
+          },
+          request,
+          200,
+          0
+        );
+      }
+
       if (path === "/api/auth/me" && request.method === "GET") {
         if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND" }, request, 503, 0);
         const session = await authenticateCloudRequest(request, effEnv);
@@ -3226,7 +3354,7 @@ export default {
       }
 
       // ===================================================================
-      // 0.85. GLOBAL STUDY ARENA & LIVE COMPETITION ROUTES (/api/arena/*)
+      // 0.85. GLOBAL UNIFIED FOCUS ARENA ROUTES (/api/arena/*)
       // ===================================================================
       if (path === "/api/arena/sync" && request.method === "POST") {
         if (!env?.SB_KV) {
@@ -3235,10 +3363,27 @@ export default {
         const session = await authenticateCloudRequest(request, effEnv).catch(() => null);
         const body = await request.json().catch(() => ({}));
 
-        const uid = session?.uid || sanitizeArenaUid(body.uid);
+        const rawEmail = String(body.accountEmail || (session?.identifier?.includes("@") ? session.identifier : "") || "")
+          .trim()
+          .toLowerCase();
+        const emailHash = rawEmail && rawEmail.includes("@") ? (await sha1Hex(`madar_arena:${rawEmail}`)).slice(0, 20) : "";
+
+        // Deterministic canonical UID across ALL devices:
+        // 1) Google/Email hash (`ga_<hash>`) -> 100% identical on Phone, Tablet, Laptop & every browser!
+        // 2) Universal Cloud session UID (`session.uid`)
+        // 3) Provided sanitized UID
+        const uid = emailHash
+          ? `ga_${emailHash}`
+          : session?.uid || sanitizeArenaUid(body.uid);
         if (!uid) {
           return jsonResponse({ ok: false, error: "INVALID_UID", message: "شناسه کاربری معتبر نیست." }, request, 400, 0);
         }
+
+        const mergeFromUids = Array.isArray(body.mergeFromUids)
+          ? body.mergeFromUids.map((x) => sanitizeArenaUid(x)).filter((x) => x && x !== uid)
+          : [];
+        const bodyUid = sanitizeArenaUid(body.uid);
+        if (bodyUid && bodyUid !== uid) mergeFromUids.push(bodyUid);
 
         const now = Date.now();
         const optOut = body.optIn === false;
@@ -3254,83 +3399,110 @@ export default {
           readKvJsonMap(env.SB_KV, allKvKey),
         ]);
 
+        const displayName = sanitizeArenaText(body.name || session?.displayName || "", 30) || "کاربر مدار";
+        const normName = normalizeArenaName(displayName);
+        const isAuthenticated = Boolean(session?.uid || emailHash || body.verified);
+
         if (optOut) {
           delete dayMap[uid];
           delete weekMap[uid];
           delete allMap[uid];
+          for (const oldUid of mergeFromUids) {
+            delete dayMap[oldUid];
+            delete weekMap[oldUid];
+            delete allMap[oldUid];
+          }
           await Promise.all([
             env.SB_KV.put(dayKvKey, JSON.stringify(dayMap), { expirationTtl: 14 * 86400 }),
             env.SB_KV.put(weekKvKey, JSON.stringify(weekMap), { expirationTtl: 45 * 86400 }),
             env.SB_KV.put(allKvKey, JSON.stringify(allMap)),
           ]);
-          return jsonResponse({ ok: true, hidden: true }, request, 200, 0);
+          return jsonResponse({ ok: true, hidden: true, canonicalUid: uid }, request, 200, 0);
         }
 
-        const displayName =
-          sanitizeArenaText(body.name || session?.displayName || "", 30) || "کاربر مدار";
-        const track = VALID_ARENA_TRACKS.has(String(body.track || "")) ? String(body.track) : "lifestyle";
-        const avatarColor = /^#[0-9a-fA-F]{6}$/.test(String(body.avatarColor || "")) ? String(body.avatarColor) : "#638cff";
-        const todayMinutes = Math.max(0, Math.min(1440, Math.round(Number(body.todayMinutes) || 0)));
-        const todaySessions = Math.max(0, Math.min(100, Math.round(Number(body.todaySessions) || 0)));
-        const todayTasksDone = Math.max(0, Math.min(200, Math.round(Number(body.todayTasksDone) || 0)));
-        const weekMinutes = Math.max(todayMinutes, Math.min(10080, Math.round(Number(body.weekMinutes) || 0)));
-        const totalMinutes = Math.max(weekMinutes, Math.min(600000, Math.round(Number(body.totalMinutes) || 0)));
-        const totalSessions = Math.max(todaySessions, Math.min(50000, Math.round(Number(body.totalSessions) || 0)));
+        // Absorb & delete any duplicate guest/old-device entries for this same user!
+        const dupDay = absorbDuplicatesInMap(dayMap, uid, emailHash, mergeFromUids, normName, isAuthenticated);
+        const dupWeek = absorbDuplicatesInMap(weekMap, uid, emailHash, mergeFromUids, normName, isAuthenticated);
+        const dupAll = absorbDuplicatesInMap(allMap, uid, emailHash, mergeFromUids, normName, isAuthenticated);
+
+        const avatarColor = /^#[0-9a-fA-F]{6}$/.test(String(body.avatarColor || "")) ? String(body.avatarColor) : "#2b6e61";
+        const avatarUrl =
+          typeof body.avatarUrl === "string" && body.avatarUrl.startsWith("https://") && isAllowedHost(body.avatarUrl)
+            ? body.avatarUrl.slice(0, 320)
+            : "";
+        const incomingTodayMin = Math.max(0, Math.min(1440, Math.round(Number(body.todayMinutes) || 0)));
+        const incomingTodaySess = Math.max(0, Math.min(100, Math.round(Number(body.todaySessions) || 0)));
+        const incomingTodayTasks = Math.max(0, Math.min(200, Math.round(Number(body.todayTasksDone) || 0)));
+        const incomingWeekMin = Math.max(incomingTodayMin, Math.min(10080, Math.round(Number(body.weekMinutes) || 0)));
+        const incomingTotalMin = Math.max(incomingWeekMin, Math.min(600000, Math.round(Number(body.totalMinutes) || 0)));
+        const incomingTotalSess = Math.max(incomingTodaySess, Math.min(50000, Math.round(Number(body.totalSessions) || 0)));
         const streak = Math.max(0, Math.min(3650, Math.round(Number(body.streak) || 0)));
         const dailyGoalMin = Math.max(30, Math.min(960, Math.round(Number(body.dailyGoalMin) || 240)));
         const status = body.status === "studying" ? "studying" : "idle";
         const currentSubject = sanitizeArenaText(body.currentSubject || "", 44);
-        const examTitle = sanitizeArenaText(body.examTitle || "", 32);
-        const verified = Boolean(session?.uid);
+        const goalTitle = sanitizeArenaText(body.examTitle || "", 32);
 
         const prevDay = dayMap[uid] || {};
-        const cheers = Number(prevDay.cheers) || 0;
+        const prevWeek = weekMap[uid] || {};
+        const prevAll = allMap[uid] || {};
+
+        // Multi-device safe Math.max merge so a secondary device never resets real progress to 0!
+        const finalTodayMin = Math.max(incomingTodayMin, Number(prevDay.minutes) || 0, dupDay.minutes);
+        const finalTodaySess = Math.max(incomingTodaySess, Number(prevDay.sessions) || 0, dupDay.sessions);
+        const finalTodayTasks = Math.max(incomingTodayTasks, Number(prevDay.tasksDone) || 0, dupDay.tasksDone);
+        const finalCheers = Math.max(Number(prevDay.cheers) || 0, dupDay.cheers);
+        const finalWeekMin = Math.max(finalTodayMin, incomingWeekMin, Number(prevWeek.minutes) || 0, dupWeek.minutes);
+        const finalTotalMin = Math.max(finalWeekMin, incomingTotalMin, Number(prevAll.minutes) || 0, dupAll.minutes);
+        const finalTotalSess = Math.max(finalTodaySess, incomingTotalSess, Number(prevAll.sessions) || 0, dupAll.sessions);
+        const finalStreak = Math.max(streak, Number(prevDay.streak) || 0, dupDay.streak);
 
         dayMap[uid] = {
           uid,
+          ...(emailHash ? { emailHash } : {}),
           name: displayName,
-          track,
           avatarColor,
-          verified,
-          minutes: todayMinutes,
-          sessions: todaySessions,
-          tasksDone: todayTasksDone,
-          streak,
+          ...(avatarUrl ? { avatarUrl } : prevDay.avatarUrl ? { avatarUrl: prevDay.avatarUrl } : {}),
+          verified: Boolean(isAuthenticated || prevDay.verified),
+          minutes: finalTodayMin,
+          sessions: finalTodaySess,
+          tasksDone: finalTodayTasks,
+          streak: finalStreak,
           dailyGoalMin,
           status,
           currentSubject,
-          examTitle,
-          cheers,
+          examTitle: goalTitle,
+          cheers: finalCheers,
           updatedAt: now,
         };
 
         weekMap[uid] = {
           uid,
+          ...(emailHash ? { emailHash } : {}),
           name: displayName,
-          track,
           avatarColor,
-          verified,
-          minutes: weekMinutes,
-          sessions: Math.max(todaySessions, Number(weekMap[uid]?.sessions) || 0),
-          tasksDone: Math.max(todayTasksDone, Number(weekMap[uid]?.tasksDone) || 0),
-          streak,
+          ...(avatarUrl ? { avatarUrl } : prevWeek.avatarUrl ? { avatarUrl: prevWeek.avatarUrl } : {}),
+          verified: Boolean(isAuthenticated || prevWeek.verified),
+          minutes: finalWeekMin,
+          sessions: Math.max(finalTodaySess, Number(prevWeek.sessions) || 0, dupWeek.sessions),
+          tasksDone: Math.max(finalTodayTasks, Number(prevWeek.tasksDone) || 0, dupWeek.tasksDone),
+          streak: finalStreak,
           dailyGoalMin,
-          examTitle,
+          examTitle: goalTitle,
           updatedAt: now,
         };
 
-        const prevAll = allMap[uid] || {};
         allMap[uid] = {
           uid,
+          ...(emailHash ? { emailHash } : {}),
           name: displayName,
-          track,
           avatarColor,
-          verified,
-          minutes: Math.max(totalMinutes, Number(prevAll.minutes) || 0),
-          sessions: Math.max(totalSessions, Number(prevAll.sessions) || 0),
-          bestDayMin: Math.max(todayMinutes, Number(prevAll.bestDayMin) || 0),
-          streak: Math.max(streak, Number(prevAll.streak) || 0),
-          examTitle,
+          ...(avatarUrl ? { avatarUrl } : prevAll.avatarUrl ? { avatarUrl: prevAll.avatarUrl } : {}),
+          verified: Boolean(isAuthenticated || prevAll.verified),
+          minutes: finalTotalMin,
+          sessions: finalTotalSess,
+          bestDayMin: Math.max(finalTodayMin, Number(prevAll.bestDayMin) || 0, dupAll.bestDayMin),
+          streak: Math.max(finalStreak, Number(prevAll.streak) || 0, dupAll.streak),
+          examTitle: goalTitle,
           updatedAt: now,
         };
 
@@ -3355,6 +3527,7 @@ export default {
         return jsonResponse(
           {
             ok: true,
+            canonicalUid: uid,
             myRankToday,
             totalParticipantsToday: sortedDay.length,
             myRankWeek,
@@ -3369,12 +3542,11 @@ export default {
 
       if (path === "/api/arena/leaderboard" && request.method === "GET") {
         if (!env?.SB_KV) {
-          return jsonResponse({ ok: false, hasCloudKV: false, entries: [], studyingNow: [], trackCounts: {} }, request, 200, 0);
+          return jsonResponse({ ok: false, hasCloudKV: false, entries: [], studyingNow: [] }, request, 200, 0);
         }
         const period = ["today", "week", "all"].includes(url.searchParams.get("period") || "")
           ? url.searchParams.get("period")
           : "today";
-        const trackFilter = String(url.searchParams.get("track") || "all").trim();
         const dayKey = String(url.searchParams.get("dayKey") || new Date().toISOString().slice(0, 10)).replace(/[^0-9-]/g, "").slice(0, 12);
         const weekKey = String(url.searchParams.get("weekKey") || dayKey.slice(0, 7)).replace(/[^0-9W-]/gi, "").slice(0, 12);
 
@@ -3386,16 +3558,51 @@ export default {
         const liveSource = dayMap || rawMap;
         const now = Date.now();
 
+        // Read-time deduplication by emailHash & identical unverified names so NO user ever appears twice!
+        const dedupeList = (sourceMap) => {
+          const byKey = new Map();
+          const rawVals = Object.values(sourceMap || {}).filter((x) => x && x.uid);
+          rawVals.sort(
+            (a, b) =>
+              (Number(Boolean(b.verified)) - Number(Boolean(a.verified))) ||
+              ((Number(b.minutes) || 0) - (Number(a.minutes) || 0)) ||
+              ((Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))
+          );
+          for (const it of rawVals) {
+            const norm = normalizeArenaName(it.name);
+            const dedupeKey = it.emailHash
+              ? `e:${it.emailHash}`
+              : norm && norm !== "کاربر مدار"
+              ? `n:${norm}`
+              : `u:${it.uid}`;
+            if (!byKey.has(dedupeKey)) {
+              byKey.set(dedupeKey, { ...it });
+            } else {
+              const cur = byKey.get(dedupeKey);
+              cur.minutes = Math.max(Number(cur.minutes) || 0, Number(it.minutes) || 0);
+              cur.sessions = Math.max(Number(cur.sessions) || 0, Number(it.sessions) || 0);
+              cur.tasksDone = Math.max(Number(cur.tasksDone) || 0, Number(it.tasksDone) || 0);
+              cur.cheers = Math.max(Number(cur.cheers) || 0, Number(it.cheers) || 0);
+              cur.streak = Math.max(Number(cur.streak) || 0, Number(it.streak) || 0);
+              if (it.status === "studying" && now - (Number(it.updatedAt) || 0) < 20 * 60 * 1000) {
+                cur.status = "studying";
+                if (it.currentSubject) cur.currentSubject = it.currentSubject;
+              }
+            }
+          }
+          return Array.from(byKey.values());
+        };
+
         const liveByUid = new Map();
         const studyingNow = [];
-        for (const item of Object.values(liveSource || {})) {
-          if (item && item.uid && item.status === "studying" && now - (Number(item.updatedAt) || 0) < 20 * 60 * 1000) {
+        for (const item of dedupeList(liveSource)) {
+          if (item.status === "studying" && now - (Number(item.updatedAt) || 0) < 20 * 60 * 1000) {
             liveByUid.set(item.uid, item);
             studyingNow.push({
               uid: item.uid,
               name: item.name,
-              track: item.track || "lifestyle",
-              avatarColor: item.avatarColor || "#638cff",
+              avatarColor: item.avatarColor || "#2b6e61",
+              avatarUrl: item.avatarUrl || "",
               minutes: Number(item.minutes) || 0,
               currentSubject: item.currentSubject || "",
               cheers: Number(item.cheers) || 0,
@@ -3406,35 +3613,25 @@ export default {
         }
         studyingNow.sort((a, b) => b.minutes - a.minutes);
 
-        const allItems = Object.values(rawMap || {}).filter((x) => x && x.uid);
-        const trackCounts = { all: allItems.length };
+        const allItems = dedupeList(rawMap);
         let totalCommunityMinutes = 0;
-        for (const it of allItems) {
-          const tr = VALID_ARENA_TRACKS.has(it.track) ? it.track : "lifestyle";
-          trackCounts[tr] = (trackCounts[tr] || 0) + 1;
-          totalCommunityMinutes += Number(it.minutes) || 0;
-        }
+        for (const it of allItems) totalCommunityMinutes += Number(it.minutes) || 0;
 
-        const filtered =
-          trackFilter && trackFilter !== "all" && VALID_ARENA_TRACKS.has(trackFilter)
-            ? allItems.filter((it) => (it.track || "lifestyle") === trackFilter)
-            : allItems;
-
-        filtered.sort(
+        allItems.sort(
           (a, b) =>
             (Number(b.minutes) || 0) - (Number(a.minutes) || 0) ||
             (Number(b.sessions) || 0) - (Number(a.sessions) || 0) ||
             (Number(b.tasksDone) || 0) - (Number(a.tasksDone) || 0)
         );
 
-        const entries = filtered.slice(0, 100).map((it, idx) => {
+        const entries = allItems.slice(0, 100).map((it, idx) => {
           const live = liveByUid.get(it.uid);
           return {
             rank: idx + 1,
             uid: it.uid,
             name: it.name || "کاربر مدار",
-            track: it.track || "lifestyle",
-            avatarColor: it.avatarColor || "#638cff",
+            avatarColor: it.avatarColor || "#2b6e61",
+            avatarUrl: it.avatarUrl || "",
             verified: Boolean(it.verified),
             minutes: Number(it.minutes) || 0,
             sessions: Number(it.sessions) || 0,
@@ -3455,11 +3652,9 @@ export default {
             ok: true,
             hasCloudKV: true,
             period,
-            track: trackFilter,
-            totalParticipants: filtered.length,
+            totalParticipants: allItems.length,
             totalCommunityMinutes,
             studyingNow: studyingNow.slice(0, 24),
-            trackCounts,
             entries,
             serverTime: now,
           },
@@ -3519,40 +3714,64 @@ export default {
 
 
       // 0.9. REAL-TIME YOUTUBE ACCOUNT WATCH HISTORY SYNC (/api/yt-history)
-      // Fetches user's real YouTube Watch History (FEhistory, 2 pages = ~80-100 videos) with exact watched % & seconds!
+      // Always uses strict auth + HTML /feed/history fallback + 3 pages (~150 videos) with exact watched % & seconds!
       if (path === "/api/yt-history" && request.method === "GET") {
-        if (!effEnv?.YT_COOKIE) {
+        const cleanCookie = sanitizeCookieString(effEnv?.YT_COOKIE);
+        if (!cleanCookie) {
           return jsonResponse({ ok: false, hasCookie: false, items: [], reason: "YT_COOKIE not set" }, request, 200, 0);
         }
         try {
-          const page1 = await ytInnerTubeSmart("browse", { browseId: "FEhistory", context: WEB_CONTEXT }, effEnv, 5000);
-          let items = extractVideosFromBrowse(page1, originBase, null, 60);
-          const cont = extractContinuationToken(page1);
-          if (cont && items.length < 75) {
+          const histRes = await ytInnerTubeAuthStrict("browse", { browseId: "FEhistory" }, effEnv, 5000);
+          let page1 = histRes.ok ? histRes.data : null;
+          let items = page1 ? extractVideosFromBrowse(page1, originBase, null, 70) : [];
+
+          if (!items.length) {
+            const htmlPage = await fetchAuthYouTubePageData("/feed/history", effEnv, 4800);
+            if (htmlPage?.data) {
+              page1 = htmlPage.data;
+              items = extractVideosFromBrowse(page1, originBase, null, 70);
+            }
+          }
+
+          let cont = page1 ? extractContinuationToken(page1) : "";
+          const seen = new Set(items.map((x) => x.videoId));
+          for (let pg = 0; pg < 2 && cont && items.length < 150; pg++) {
             try {
-              const page2 = await ytInnerTubeSmart("browse", { continuation: cont, context: WEB_CONTEXT }, effEnv, 4200);
-              const more = extractVideosFromBrowse(page2, originBase, null, 50);
-              const seen = new Set(items.map((x) => x.videoId));
+              const nextRes = await ytInnerTubeAuthStrict("browse", { continuation: cont }, effEnv, 4200);
+              if (!nextRes.ok || !nextRes.data) break;
+              const more = extractVideosFromBrowse(nextRes.data, originBase, null, 60);
+              let added = 0;
               for (const m of more) {
-                if (!seen.has(m.videoId)) {
+                if (m.videoId && !seen.has(m.videoId)) {
                   seen.add(m.videoId);
                   items.push(m);
+                  added++;
                 }
               }
-            } catch {}
+              if (added === 0) break;
+              cont = extractContinuationToken(nextRes.data);
+            } catch {
+              break;
+            }
           }
-          // Every video inside FEhistory WAS watched on YouTube (if percent wasn't on overlay, default to 100%)
-          items = items.map((it) => ({
-            ...it,
-            watchedPercent: it.watchedPercent && it.watchedPercent > 0 ? it.watchedPercent : 100,
-            watchedSec:
+
+          // Preserve exact YouTube watched % (e.g., 32%, 67%, 100%) and exact watchedSec!
+          // If a video is inside FEhistory with no partial red bar overlay, YouTube treats it as watched (100%).
+          items = items.map((it) => {
+            const pct = it.watchedPercent && it.watchedPercent > 0 ? Math.min(100, Math.round(it.watchedPercent)) : 100;
+            const sec =
               it.watchedSec && it.watchedSec > 0
-                ? it.watchedSec
+                ? Math.round(it.watchedSec)
                 : it.durationSec > 0
-                ? Math.round((it.durationSec * (it.watchedPercent || 100)) / 100)
-                : 0,
-          }));
-          return jsonResponse({ ok: true, hasCookie: true, count: items.length, items }, request, 200, 45);
+                ? Math.round((it.durationSec * pct) / 100)
+                : 0;
+            return {
+              ...it,
+              watchedPercent: pct,
+              watchedSec: sec,
+            };
+          });
+          return jsonResponse({ ok: items.length > 0, hasCookie: true, count: items.length, items }, request, 200, items.length ? 30 : 0);
         } catch (err) {
           return jsonResponse({ ok: false, hasCookie: true, items: [], error: String(err?.message || err) }, request, 200, 0);
         }

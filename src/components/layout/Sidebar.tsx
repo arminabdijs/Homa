@@ -200,7 +200,7 @@ export const Sidebar: React.FC = () => {
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              title="ورود یا ساخت حساب"
+              title="ورود به حساب"
               className={clsx(
                 "flex-1 min-w-0 flex items-center gap-2 p-1.5 rounded-xl bg-surface-2/80 hover:bg-elevated text-ink-1 transition text-right",
                 collapsed && "lg:justify-center"
@@ -209,7 +209,7 @@ export const Sidebar: React.FC = () => {
               <div className="w-7 h-7 rounded-full bg-accent-soft text-accent flex items-center justify-center shrink-0">
                 <User className="w-3.5 h-3.5" />
               </div>
-              <span className={clsx("text-xs font-bold truncate", collapsed && "lg:hidden")}>ورود / حساب</span>
+              <span className={clsx("text-xs font-bold truncate", collapsed && "lg:hidden")}>ورود به حساب</span>
             </button>
           )}
 

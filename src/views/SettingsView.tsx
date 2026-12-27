@@ -1,4 +1,3 @@
-import { THEME_LIST } from "../lib/constants";
 import React, { useEffect, useRef, useState } from "react";
 import {
   Cloud,
@@ -11,7 +10,9 @@ import {
   LocateFixed,
   Lock,
   LogOut,
+  Moon,
   Palette,
+  Sun,
   RefreshCw,
   ShieldCheck,
   Table,
@@ -23,7 +24,7 @@ import {
 } from "lucide-react";
 import clsx from "clsx";
 import type { AlarmSoundType, CloudSnapshot } from "../types/planner";
-import { GoogleLogo, Switch } from "../components/ui/Primitives";
+import { Switch } from "../components/ui/Primitives";
 import { playChimeOnce } from "../lib/audio";
 import {
   getSyncMeta,
@@ -76,7 +77,6 @@ export const SettingsView: React.FC = () => {
   const deleteTemplate = usePlannerStore((s) => s.deleteTemplate);
   const applyTemplateToDay = usePlannerStore((s) => s.applyTemplateToDay);
   const importJsonBackup = usePlannerStore((s) => s.importJsonBackup);
-  const connectGoogleAccount = usePlannerStore((s) => s.connectGoogleAccount);
   const setRoute = usePlannerStore((s) => s.setRoute);
   const addToast = usePlannerStore((s) => s.addToast);
   const syncStatus = usePlannerStore((s) => s.syncStatus);
@@ -84,7 +84,6 @@ export const SettingsView: React.FC = () => {
   const googleProfile = usePlannerStore((s) => s.googleProfile);
   const universalUser = usePlannerStore((s) => s.universalUser);
   const logoutUniversal = usePlannerStore((s) => s.logoutUniversal);
-  const setAuthModalOpen = usePlannerStore((s) => s.setAuthModalOpen);
   const checkDayAndClock = usePlannerStore((s) => s.checkDayAndClock);
 
   const [passphraseInput, setPassphraseInput] = useState("");
@@ -93,7 +92,6 @@ export const SettingsView: React.FC = () => {
   const [uSnapshots, setUSnapshots] = useState<CloudSnapshot[]>([]);
   const [loadingUSnaps, setLoadingUSnaps] = useState(false);
   const [loadingSnaps, setLoadingSnaps] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
   const [clockSt, setClockSt] = useState(() => getClockState());
   const [liveTimeStr, setLiveTimeStr] = useState(() => {
     const p = getNowParts();
@@ -126,12 +124,6 @@ export const SettingsView: React.FC = () => {
 
   const cfg = data.settings;
   const meta = getSyncMeta();
-
-  const handleConnectGoogle = async () => {
-    setSigningIn(true);
-    await connectGoogleAccount();
-    setSigningIn(false);
-  };
 
   const handleLoadSnapshots = async () => {
     setLoadingSnaps(true);
@@ -209,84 +201,105 @@ export const SettingsView: React.FC = () => {
 
   return (
     <div className="max-w-4xl mx-auto flex flex-col gap-6">
-      {/* 0. Universal Cross-Border Account (Works from EVERY country & IP without VPN!) */}
+      {/* 0. Unified Account & Cross-Device Cloud Sync (Single Entry Point via Sidebar «ورود به حساب») */}
       <section className="rounded-3xl surface-card p-6">
         <div className="flex flex-col gap-1.5 mb-4">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
               <ShieldCheck className="w-5 h-5 text-ok shrink-0" />
-              <span>حساب کاربری سراسری مدار (آزاد و بدون نیاز به VPN)</span>
+              <span>حساب کاربری و همگام‌سازی ابری</span>
             </h2>
             <span
               className={clsx(
                 "px-3 py-1 rounded-full text-xs font-bold shrink-0",
-                universalUser
-                  ? universalUser.mode === "cloud"
-                    ? "bg-ok-soft text-ok"
-                    : "bg-accent-soft text-accent"
+                universalUser || googleProfile
+                  ? syncStatus === "error"
+                    ? "bg-danger-soft text-danger"
+                    : "bg-ok-soft text-ok"
                   : "bg-surface-2 text-ink-2"
               )}
             >
-              {universalUser
-                ? universalUser.mode === "cloud"
-                  ? "متصل به ابر کلودفلر"
-                  : "حساب فعال روی دستگاه"
+              {universalUser || googleProfile
+                ? syncStatus === "error"
+                  ? "خطا در همگام‌سازی"
+                  : syncMessage || "همگام‌سازی ابری فعال"
                 : "وارد نشده"}
             </span>
           </div>
           <p className="text-xs text-ink-2 leading-6">
-            با این حساب از هر کشور و هر آی‌پی (حتی بدون VPN و بدون نیاز به سرویس‌های گوگل) می‌توانید وارد شوید و کل وظایف، تقویم و علایق یوتیوب خود را همگام نگه دارید.
+            تمام ویدیوهای دیده‌شده، درصد تماشا، وظایف، تقویم و عادت‌های شما به‌صورت یکپارچه روی یک حساب بین همه دستگاه‌ها همگام می‌شوند.
           </p>
         </div>
 
-        {universalUser ? (
+        {syncStatus === "error" && syncMessage && (
+          <div className="mb-4 px-4 py-3 rounded-2xl bg-danger-soft border border-danger-border text-xs text-danger leading-6">
+            {syncMessage}
+          </div>
+        )}
+
+        {universalUser || googleProfile ? (
           <div className="flex flex-col gap-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-app border border-line">
               <div className="flex items-center gap-3.5 min-w-0">
-                <div className="w-12 h-12 rounded-full bg-accent-soft text-accent border border-accent-border flex items-center justify-center font-bold text-base shrink-0">
-                  {universalUser.displayName.charAt(0).toUpperCase()}
+                <div className="w-12 h-12 rounded-full bg-accent-soft text-accent border border-accent-border flex items-center justify-center font-bold text-base overflow-hidden shrink-0">
+                  {googleProfile?.picture ? (
+                    <img src={googleProfile.picture} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                  ) : (
+                    (googleProfile?.name || universalUser?.displayName || "U").charAt(0).toUpperCase()
+                  )}
                 </div>
                 <div className="min-w-0">
-                  <div className="text-sm font-bold text-ink-1 truncate">{universalUser.displayName}</div>
-                  <div className="text-xs text-ink-2 font-tnum truncate" dir="ltr">{universalUser.identifier}</div>
+                  <div className="text-sm font-bold text-ink-1 truncate">
+                    {googleProfile?.name || universalUser?.displayName}
+                  </div>
+                  <div className="text-xs text-ink-2 font-tnum truncate" dir="ltr">
+                    {googleProfile?.email || universalUser?.identifier}
+                  </div>
                   <div className="text-[11px] text-ink-3 mt-0.5">
-                    {universalUser.mode === "cloud"
-                      ? `آخرین همگام‌سازی ابری: ${formatSyncTime(getUniversalLastSync())}`
-                      : "ذخیره‌سازی محلی فعال (برای همگام‌سازی بین دستگاه‌ها، Cloudflare KV را متصل کنید)"}
+                    آخرین همگام‌سازی ابری:{" "}
+                    {formatSyncTime(
+                      universalUser?.mode === "cloud" ? getUniversalLastSync() : meta.lastSyncedAt
+                    )}
                   </div>
                 </div>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap shrink-0">
-                {universalUser.mode === "cloud" && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => pullUniversalCloud(false, true)}
-                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>همگام‌سازی فوری</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setLoadingUSnaps(true);
-                        const list = await listUniversalSnapshots();
-                        setUSnapshots(list);
-                        setLoadingUSnaps(false);
-                        if (!list.length) addToast("هنوز بکاپ روزانه‌ای ثبت نشده است.");
-                      }}
-                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
-                    >
-                      <History className="w-3.5 h-3.5" />
-                      <span>بکاپ‌های ابری</span>
-                    </button>
-                  </>
-                )}
                 <button
                   type="button"
-                  onClick={logoutUniversal}
+                  onClick={() => {
+                    if (universalUser?.mode === "cloud") pullUniversalCloud(false, true);
+                    else if (googleProfile) pullAndReconcile(false, true);
+                  }}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>همگام‌سازی فوری</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (universalUser?.mode === "cloud") {
+                      setLoadingUSnaps(true);
+                      const list = await listUniversalSnapshots();
+                      setUSnapshots(list);
+                      setLoadingUSnaps(false);
+                      if (!list.length) addToast("هنوز بکاپ روزانه‌ای ثبت نشده است.");
+                    } else {
+                      await handleLoadSnapshots();
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>بکاپ‌های ابری</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (googleProfile) signOutGoogle();
+                    logoutUniversal();
+                  }}
                   className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-danger-soft text-danger hover:bg-danger hover:text-white text-xs font-bold transition"
                 >
                   <LogOut className="w-3.5 h-3.5" />
@@ -318,108 +331,10 @@ export const SettingsView: React.FC = () => {
                 )}
               </div>
             )}
-          </div>
-        ) : (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-app border border-line">
-            <div>
-              <div className="text-sm font-bold text-ink-1">ساخت حساب آزاد یا ورود با ایمیل / نام کاربری</div>
-              <div className="text-xs text-ink-2 mt-1">
-                از هر کشوری و بدون نیاز به VPN وارد شوید و همه اطلاعات خود را همیشه همراه داشته باشید.
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setAuthModalOpen(true)}
-              className="inline-flex items-center justify-center gap-2 h-10 px-5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition shrink-0"
-            >
-              <User className="w-4 h-4" />
-              <span>ورود / ثبت‌نام</span>
-            </button>
-          </div>
-        )}
-      </section>
-
-      {/* 1. Optional Google Drive Backup Sync */}
-      <section className="rounded-3xl surface-card p-6">
-        <div className="flex flex-col gap-1.5 mb-5">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
-              <Cloud className="w-5 h-5 text-accent shrink-0" />
-              <span>همگام‌سازی با گوگل درایو (اختیاری)</span>
-            </h2>
-            <span
-              className={clsx(
-                "px-3 py-1 rounded-full text-xs font-bold shrink-0",
-                syncStatus === "synced"
-                  ? "bg-ok-soft text-ok"
-                  : syncStatus === "error"
-                  ? "bg-danger-soft text-danger"
-                  : "bg-surface-2 text-ink-2"
-              )}
-            >
-              {syncStatus === "error" ? "خطا در همگام‌سازی" : syncMessage}
-            </span>
-          </div>
-          <p className="text-xs text-ink-2 leading-6">
-            با اتصال به حساب گوگل، تمام برنامه‌ها، وظایف و عادات شما به‌صورت خودکار و خصوصی همگام می‌شوند تا روی گوشی و سیستم‌های دیگر همیشه در دسترس باشند.
-          </p>
-        </div>
-
-        {syncStatus === "error" && syncMessage && (
-          <div className="mb-4 px-4 py-3 rounded-2xl bg-danger-soft border border-danger-border text-xs text-danger leading-6">
-            {syncMessage}
-          </div>
-        )}
-
-        {googleProfile ? (
-          <div className="flex flex-col gap-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-app border border-line">
-              <div className="flex items-center gap-3.5 min-w-0">
-                <div className="w-12 h-12 rounded-full bg-accent-soft text-accent border border-line flex items-center justify-center font-bold overflow-hidden shrink-0">
-                  {googleProfile.picture ? (
-                    <img src={googleProfile.picture} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                  ) : (
-                    googleProfile.name.charAt(0).toUpperCase()
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-bold text-ink-1 truncate">{googleProfile.name}</div>
-                  <div className="text-xs text-ink-2 font-tnum truncate">{googleProfile.email}</div>
-                  <div className="text-[11px] text-ink-3 mt-0.5">آخرین همگام‌سازی: {formatSyncTime(meta.lastSyncedAt)}</div>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap shrink-0">
-                <button
-                  type="button"
-                  onClick={() => pullAndReconcile(false, true)}
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>همگام‌سازی فوری</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLoadSnapshots}
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
-                >
-                  <History className="w-3.5 h-3.5" />
-                  <span>نسخه‌های پشتیبان</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={signOutGoogle}
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-danger-soft text-danger hover:bg-danger hover:text-white text-xs font-bold transition"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>خروج</span>
-                </button>
-              </div>
-            </div>
 
             {(loadingSnaps || snapshots.length > 0) && (
               <div className="p-4 rounded-2xl bg-app border border-line">
-                <div className="text-xs font-bold text-ink-1 mb-2.5">نسخه‌های پشتیبان خودکار ابری (۵ روز اخیر)</div>
+                <div className="text-xs font-bold text-ink-1 mb-2.5">بکاپ‌های گوگل درایو</div>
                 {loadingSnaps ? (
                   <div className="text-xs text-ink-3">در حال بارگذاری...</div>
                 ) : (
@@ -442,22 +357,11 @@ export const SettingsView: React.FC = () => {
             )}
           </div>
         ) : (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-app border border-line">
-            <div>
-              <div className="text-sm font-bold text-ink-1">حساب گوگل خود را متصل کنید</div>
-              <div className="text-xs text-ink-2 mt-1">
-                تنها با یک کلیک، همگام‌سازی ابری گوگل درایو و اتصال اکانت یوتیوب (پلی‌لیست‌ها، اشتراک‌ها، لایک‌ها و میکس‌ها) هم‌زمان فعال می‌شوند.
-              </div>
-            </div>
-            <button
-              type="button"
-              disabled={signingIn}
-              onClick={handleConnectGoogle}
-              className="inline-flex items-center justify-center gap-2.5 h-10 px-5 rounded-xl bg-ink-1 text-app hover:opacity-90 text-xs font-bold shadow-md transition disabled:opacity-60 shrink-0"
-            >
-              <GoogleLogo className="w-4 h-4" />
-              <span>{signingIn ? "در حال اتصال..." : "ورود با گوگل (درایو + یوتیوب)"}</span>
-            </button>
+          <div className="flex items-center gap-3 p-4 rounded-2xl bg-app border border-line text-xs text-ink-2 leading-6">
+            <User className="w-5 h-5 text-accent shrink-0" />
+            <span>
+              هنوز وارد حساب کاربری نشده‌اید. برای ورود یکپارچه (گوگل یا ایمیل) و همگام‌سازی ویدیوهای دیده‌شده بین تمام دستگاه‌ها، از دکمه <strong className="text-ink-1">«ورود به حساب»</strong> در پایین منوی کناری استفاده کنید.
+            </span>
           </div>
         )}
       </section>
@@ -683,33 +587,35 @@ export const SettingsView: React.FC = () => {
           <div className="mt-auto pt-2">
             <span className="sb-label flex items-center gap-1.5">
               <Palette className="w-3.5 h-3.5 text-accent" />
-              <span>پوسته و حال‌وهوای رنگی رابط کاربری</span>
+              <span>پوسته رابط کاربری</span>
             </span>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {THEME_LIST.map((t) => {
-                const active = cfg.theme === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setTheme(t.id)}
-                    className={clsx(
-                      "flex items-center gap-2 p-2 rounded-xl border text-right transition",
-                      active
-                        ? "bg-accent-soft border-accent text-ink-1"
-                        : "bg-app border-line text-ink-2 hover:border-line-strong hover:text-ink-1"
-                    )}
-                  >
-                    <span
-                      className="w-6 h-6 rounded-lg border border-black/15 shrink-0 flex items-center justify-center"
-                      style={{ backgroundColor: t.previewBg }}
-                    >
-                      <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: t.previewAccent }} />
-                    </span>
-                    <span className="text-[11.5px] font-bold truncate">{t.label}</span>
-                  </button>
-                );
-              })}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setTheme("dark")}
+                className={clsx(
+                  "flex items-center justify-center gap-2 h-10 rounded-xl border text-xs font-bold transition",
+                  cfg.theme === "dark"
+                    ? "bg-accent-soft border-accent text-accent"
+                    : "bg-app border-line text-ink-2 hover:border-line-strong hover:text-ink-1"
+                )}
+              >
+                <Moon className="w-4 h-4" />
+                <span>تاریک</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTheme("light")}
+                className={clsx(
+                  "flex items-center justify-center gap-2 h-10 rounded-xl border text-xs font-bold transition",
+                  cfg.theme === "light"
+                    ? "bg-accent-soft border-accent text-accent"
+                    : "bg-app border-line text-ink-2 hover:border-line-strong hover:text-ink-1"
+                )}
+              >
+                <Sun className="w-4 h-4" />
+                <span>روشن (مه صبحگاهی)</span>
+              </button>
             </div>
           </div>
         </section>

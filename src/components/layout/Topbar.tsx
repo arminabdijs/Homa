@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Check, Cloud, Menu, Palette, Plus, Search, Timer } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Cloud, Menu, Moon, Plus, Search, Sun, Timer } from "lucide-react";
 import clsx from "clsx";
-import { ROUTE_META, THEME_LIST, THEME_PRESETS } from "../../lib/constants";
+import { ROUTE_META } from "../../lib/constants";
 import { getClockState, subscribeClock } from "../../lib/clock";
 import { getNowParts, pad2 } from "../../lib/jalali";
 import { pullAndReconcile } from "../../lib/googleSync";
+import { pullUniversalCloud } from "../../lib/universalAuth";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
 function formatClockSec(sec: number): string {
@@ -20,17 +21,14 @@ export const Topbar: React.FC = () => {
   const setRoute = usePlannerStore((s) => s.setRoute);
   const setMobileMenuOpen = usePlannerStore((s) => s.setMobileMenuOpen);
   const setCmdOpen = usePlannerStore((s) => s.setCmdOpen);
-  const setAuthModalOpen = usePlannerStore((s) => s.setAuthModalOpen);
   const openTaskModal = usePlannerStore((s) => s.openTaskModal);
-  const setTheme = usePlannerStore((s) => s.setTheme);
+  const toggleTheme = usePlannerStore((s) => s.toggleTheme);
   const theme = usePlannerStore((s) => s.data.settings.theme);
   const syncStatus = usePlannerStore((s) => s.syncStatus);
   const syncMessage = usePlannerStore((s) => s.syncMessage);
   const googleProfile = usePlannerStore((s) => s.googleProfile);
+  const universalUser = usePlannerStore((s) => s.universalUser);
   const timer = usePlannerStore((s) => s.timer);
-
-  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
-  const themeMenuRef = useRef<HTMLDivElement>(null);
 
   const [clockInfo, setClockInfo] = useState(() => getClockState());
   const [clock, setClock] = useState(() => {
@@ -55,21 +53,7 @@ export const Topbar: React.FC = () => {
     };
   }, []);
 
-  useEffect(() => {
-    if (!themeMenuOpen) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
-        setThemeMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDocDown);
-    return () => document.removeEventListener("mousedown", onDocDown);
-  }, [themeMenuOpen]);
-
   const meta = ROUTE_META[route];
-  const activeThemeMeta = THEME_PRESETS[theme] || THEME_PRESETS.dark;
-  const darkThemes = THEME_LIST.filter((t) => t.group === "dark");
-  const lightThemes = THEME_LIST.filter((t) => t.group === "light");
   const timerStr = timer.mode === "stopwatch" ? formatClockSec(timer.elapsedSec) : formatClockSec(timer.remainingSec);
 
   const syncDotCls =
@@ -92,8 +76,8 @@ export const Topbar: React.FC = () => {
   }`;
 
   return (
-    <header className="h-[52px] px-4 lg:px-6 border-b border-line bg-app flex items-center justify-between gap-3 shrink-0 z-30">
-      <div className="flex items-center gap-2.5 min-w-0">
+    <header className="h-[52px] px-3 sm:px-4 lg:px-6 border-b border-line bg-app flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-30">
+      <div className="flex items-center gap-2 min-w-0">
         <button
           type="button"
           onClick={() => setMobileMenuOpen(true)}
@@ -102,7 +86,7 @@ export const Topbar: React.FC = () => {
         >
           <Menu className="w-5 h-5" />
         </button>
-        <h1 className="text-[15px] font-bold text-ink-1 tracking-tight whitespace-nowrap truncate">
+        <h1 className="text-[14.5px] sm:text-[15px] font-bold text-ink-1 tracking-tight whitespace-nowrap truncate">
           {meta.title}
         </h1>
       </div>
@@ -137,22 +121,27 @@ export const Topbar: React.FC = () => {
           type="button"
           onClick={() => openTaskModal()}
           title="وظیفه جدید (N)"
-          className="inline-flex items-center gap-1 h-8 px-3 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition"
+          className="inline-flex items-center gap-1 h-8 px-2.5 sm:px-3 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition"
         >
           <Plus className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">جدید</span>
         </button>
 
         <div className="hidden sm:flex items-center h-8 rounded-xl bg-surface border border-line divide-x divide-x-reverse divide-line overflow-hidden">
-          <button
-            type="button"
-            onClick={() => (googleProfile ? pullAndReconcile(false, true) : setAuthModalOpen(true))}
-            title={googleProfile ? `${syncMessage} — همگام‌سازی فوری` : "ورود و همگام‌سازی"}
-            className="h-full px-2.5 inline-flex items-center gap-1.5 text-ink-2 hover:text-ink-1 hover:bg-surface-2 transition"
-          >
-            <span className={clsx("w-1.5 h-1.5 rounded-full", syncDotCls)} />
-            <Cloud className="w-3.5 h-3.5" />
-          </button>
+          {(universalUser || googleProfile) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (universalUser?.mode === "cloud") pullUniversalCloud(false, true);
+                else if (googleProfile) pullAndReconcile(false, true);
+              }}
+              title={`${syncMessage} — همگام‌سازی فوری`}
+              className="h-full px-2.5 inline-flex items-center gap-1.5 text-ink-2 hover:text-ink-1 hover:bg-surface-2 transition"
+            >
+              <span className={clsx("w-1.5 h-1.5 rounded-full", syncDotCls)} />
+              <Cloud className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setRoute("settings")}
@@ -163,117 +152,15 @@ export const Topbar: React.FC = () => {
           </button>
         </div>
 
-        {/* Hand-Crafted 6-Theme Studio Picker */}
-        <div ref={themeMenuRef} className="relative">
-          <button
-            type="button"
-            onClick={() => setThemeMenuOpen((o) => !o)}
-            title={`تغییر تم رنگی (فعال: ${activeThemeMeta.label})`}
-            aria-label="تغییر تم رنگی"
-            className={clsx(
-              "h-8 px-2 sm:px-2.5 rounded-xl border inline-flex items-center gap-1.5 text-xs font-bold transition",
-              themeMenuOpen
-                ? "bg-accent-soft border-accent-border text-accent"
-                : "bg-surface hover:bg-surface-2 border-line text-ink-2 hover:text-ink-1"
-            )}
-          >
-            <span
-              className="w-3.5 h-3.5 rounded-full border border-line-strong shrink-0 flex items-center justify-center"
-              style={{ backgroundColor: activeThemeMeta.previewBg }}
-            >
-              <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: activeThemeMeta.previewAccent }} />
-            </span>
-            <Palette className="w-3.5 h-3.5" />
-          </button>
-
-          {themeMenuOpen && (
-            <div
-              dir="rtl"
-              className="absolute left-0 top-10 z-50 w-72 rounded-2xl elevated-card p-3 flex flex-col gap-3 animate-pop"
-            >
-              <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-bold text-ink-1">انتخاب تم و حال‌وهوای رنگ</span>
-                <span className="text-[10.5px] text-ink-3">{activeThemeMeta.label}</span>
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <div className="text-[10.5px] font-bold text-ink-3 px-1">تم‌های تاریک و آرام</div>
-                <div className="flex flex-col gap-1">
-                  {darkThemes.map((t) => {
-                    const active = theme === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          setTheme(t.id);
-                          setThemeMenuOpen(false);
-                        }}
-                        className={clsx(
-                          "w-full px-2.5 py-2 rounded-xl border text-right flex items-center gap-2.5 transition",
-                          active
-                            ? "bg-accent-soft border-accent-border text-ink-1"
-                            : "bg-transparent border-transparent hover:bg-surface-2 text-ink-2 hover:text-ink-1"
-                        )}
-                      >
-                        <span
-                          className="w-7 h-7 rounded-lg border border-white/15 shrink-0 flex items-center justify-center gap-0.5"
-                          style={{ backgroundColor: t.previewBg }}
-                        >
-                          <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: t.previewAccent }} />
-                          <span className="w-1.5 h-2.5 rounded-sm opacity-75" style={{ backgroundColor: t.previewSurface }} />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-bold text-ink-1 leading-tight">{t.label}</div>
-                          <div className="text-[10px] text-ink-3 truncate mt-0.5">{t.vibe}</div>
-                        </div>
-                        {active && <Check className="w-4 h-4 text-accent shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-1.5 pt-2 border-t border-line">
-                <div className="text-[10.5px] font-bold text-ink-3 px-1">تم‌های روشن و کاغذی</div>
-                <div className="flex flex-col gap-1">
-                  {lightThemes.map((t) => {
-                    const active = theme === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          setTheme(t.id);
-                          setThemeMenuOpen(false);
-                        }}
-                        className={clsx(
-                          "w-full px-2.5 py-2 rounded-xl border text-right flex items-center gap-2.5 transition",
-                          active
-                            ? "bg-accent-soft border-accent-border text-ink-1"
-                            : "bg-transparent border-transparent hover:bg-surface-2 text-ink-2 hover:text-ink-1"
-                        )}
-                      >
-                        <span
-                          className="w-7 h-7 rounded-lg border border-black/15 shrink-0 flex items-center justify-center gap-0.5"
-                          style={{ backgroundColor: t.previewBg }}
-                        >
-                          <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: t.previewAccent }} />
-                          <span className="w-1.5 h-2.5 rounded-sm border border-black/10" style={{ backgroundColor: t.previewSurface }} />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-bold text-ink-1 leading-tight">{t.label}</div>
-                          <div className="text-[10px] text-ink-3 truncate mt-0.5">{t.vibe}</div>
-                        </div>
-                        {active && <Check className="w-4 h-4 text-accent shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={toggleTheme}
+          title={theme === "dark" ? "تغییر به تم روشن (مه صبحگاهی)" : "تغییر به تم تاریک"}
+          aria-label="تغییر تم روشن و تاریک"
+          className="w-8 h-8 rounded-xl bg-surface hover:bg-surface-2 border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
+        >
+          {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+        </button>
       </div>
     </header>
   );

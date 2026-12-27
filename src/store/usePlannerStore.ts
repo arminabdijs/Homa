@@ -1,4 +1,3 @@
-import { isDarkTheme, STUDY_TRACKS } from "../lib/constants";
 import { syncArenaStats } from "../lib/arena";
 import { create } from "zustand";
 import type {
@@ -18,7 +17,6 @@ import type {
   ProjectStatus,
   RecurrenceType,
   RouteId,
-  StudyTrack,
   SyncStatus,
   Task,
   TaskPriority,
@@ -46,7 +44,7 @@ import {
   persistStateLocally,
   uid,
 } from "../lib/storage";
-import { connectYouTubeAccount, getStoredProfile, getYouTubeAccessToken, hasYouTubeAccess, initGoogleSync, scheduleGooglePush, signInGoogle, subscribeYouTubeAuth } from "../lib/googleSync";
+import { connectYouTubeAccount, getStoredProfile, getYouTubeAccessToken, hasYouTubeAccess, initGoogleSync, scheduleGooglePush, signInGoogle, signOutGoogle, subscribeYouTubeAuth } from "../lib/googleSync";
 import { getUniversalUser, initUniversalAuth, loginUniversalAccount, logoutUniversalAccount, registerUniversalAccount, scheduleUniversalPush } from "../lib/universalAuth";
 import { playAlarmLoop, stopAlarm } from "../lib/audio";
 import { deleteLocalMediaFile } from "../lib/mediaVault";
@@ -226,7 +224,6 @@ interface PlannerStore {
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   updateSettings: (patch: Partial<PlannerSettings>) => void;
-  applyStudyTrackPreset: (track: StudyTrack, applyTemplateAndHabits?: boolean) => void;
 
   // Day, Auto-Schedule & Time Blocks
   updateDayFocus: (dateKey: string, focus: string) => void;
@@ -411,7 +408,10 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
     set({ data: next, undoStack });
     persistStateLocally(next);
-    if (opts.sync !== false) scheduleGooglePush();
+    if (opts.sync !== false) {
+      scheduleUniversalPush();
+      scheduleGooglePush();
+    }
   }
 
   function ensureDay(draft: PlannerState, dateKey: string): DayData {
@@ -597,18 +597,40 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         },
         onStatusChange: (status, message, user) => {
           set({ universalUser: user, syncStatus: status, syncMessage: message });
+          if (user && user.mode === "cloud") {
+            const stCur = get();
+            if (stCur.data.settings.arenaOptIn !== false) {
+              syncArenaStats(stCur.data, user, stCur.googleProfile, { force: true }).then((snap) => {
+                if (snap?.canonicalUid && snap.canonicalUid !== get().data.settings.arenaUid) {
+                  commit((d) => { d.settings.arenaUid = snap.canonicalUid; });
+                }
+              }).catch(() => {});
+            }
+          }
         },
         onToast: (message, type) => get().addToast(message, { type }),
       });
       initGoogleSync({
         getState: () => get().data,
         replaceState: (next, syncCloud = false) => get().replaceAllData(next, syncCloud),
-        onStatusChange: (status, message, profile) => set((s) => ({
-          googleProfile: profile,
-          youtubeConnected: hasYouTubeAccess(),
-          syncStatus: !profile && s.universalUser ? s.syncStatus : status,
-          syncMessage: !profile && s.universalUser ? s.syncMessage : message,
-        })),
+        onStatusChange: (status, message, profile) => {
+          set((s) => ({
+            googleProfile: profile,
+            youtubeConnected: hasYouTubeAccess(),
+            syncStatus: !profile && s.universalUser ? s.syncStatus : status,
+            syncMessage: !profile && s.universalUser ? s.syncMessage : message,
+          }));
+          if (profile && (profile.email || profile.sub)) {
+            const stCur = get();
+            if (stCur.data.settings.arenaOptIn !== false) {
+              syncArenaStats(stCur.data, stCur.universalUser, profile, { force: true }).then((snap) => {
+                if (snap?.canonicalUid && snap.canonicalUid !== get().data.settings.arenaUid) {
+                  commit((d) => { d.settings.arenaUid = snap.canonicalUid; });
+                }
+              }).catch(() => {});
+            }
+          }
+        },
         onConflict: (remote) => set({ conflictRemote: remote }),
         onToast: (message, type) => get().addToast(message, { type }),
       });
@@ -707,6 +729,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       restored.updatedAt = Date.now();
       set({ data: restored, undoStack: stack.slice(0, -1) });
       persistStateLocally(restored);
+      scheduleUniversalPush();
       scheduleGooglePush();
       applyThemeDom(restored.settings.theme);
       get().addToast(`عملیات «${last.label}» بازگردانی شد.`);
@@ -757,7 +780,10 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       applyThemeDom(normalized.settings.theme);
       set({ data: normalized });
       persistStateLocally(normalized);
-      if (syncCloud) scheduleGooglePush();
+      if (syncCloud) {
+        scheduleUniversalPush();
+        scheduleGooglePush();
+      }
     },
 
     async importJsonBackup(text, passphrase = "") {
@@ -807,7 +833,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
     toggleTheme() {
       const cur = get().data.settings.theme;
-      get().setTheme(isDarkTheme(cur) ? "light" : "dark");
+      get().setTheme(cur === "dark" ? "light" : "dark");
     },
 
     updateSettings(patch) {
@@ -819,63 +845,6 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       if (patch.timezone !== undefined) {
         get().checkDayAndClock(true);
       }
-    },
-
-    applyStudyTrackPreset(track, applyTemplateAndHabits = false) {
-      const cfg = STUDY_TRACKS[track] || STUDY_TRACKS.lifestyle;
-      commit((d) => {
-        d.settings.studyTrack = track;
-        d.settings.dailyStudyGoalMin = cfg.defaultDailyGoalMin;
-        d.settings.pomodoroMin = cfg.defaultPomodoroMin;
-        if (!d.settings.examTitle && cfg.defaultExamTitle) d.settings.examTitle = cfg.defaultExamTitle;
-        if (applyTemplateAndHabits) {
-          const tpl = d.templates.find((t) => t.id === cfg.templateId);
-          const dk = d.selectedDate || todayKey();
-          if (tpl) {
-            const day = ensureDay(d, dk);
-            if (!day.activeTemplateId && day.blocks.length > 0 && !day.savedPersonalBlocks) {
-              day.savedPersonalBlocks = day.blocks.map((b) => ({ ...b }));
-            }
-            day.blocks = tpl.blocks.map((b) => ({
-              id: uid("blk"),
-              start: b.start,
-              end: b.end,
-              title: b.title,
-              type: b.type,
-              taskId: null,
-              done: false,
-              notes: "",
-            }));
-            day.activeTemplateId = tpl.id;
-            day.updatedAt = Date.now();
-          }
-          for (const sh of cfg.starterHabits) {
-            if (!d.habits.some((h) => h.title === sh.title)) {
-              d.habits.push({
-                id: uid("hab"),
-                title: sh.title,
-                category: sh.category,
-                frequency: "daily",
-                targetPerDay: 1,
-                color: cfg.color,
-                logs: {},
-                bestStreak: 0,
-                createdAt: Date.now(),
-                updatedAt: Date.now(),
-              });
-            }
-          }
-        }
-      });
-      const stNow = get();
-      if (stNow.data.settings.arenaOptIn !== false) {
-        syncArenaStats(stNow.data, stNow.universalUser, stNow.googleProfile, { force: true }).catch(() => {});
-      }
-      get().addToast(
-        applyTemplateAndHabits
-          ? `مسیر «${cfg.label}» همراه با برنامه روزانه و عادت‌های پیشنهادی فعال شد!`
-          : `مسیر مطالعه روی «${cfg.label}» تنظیم شد.`
-      );
     },
 
     updateDayFocus(dateKey, focus) {
@@ -1816,7 +1785,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           updatedAt: Date.now(),
         };
         d.youtubeHistory = [merged, ...d.youtubeHistory.filter((x) => !keyMatch(x))].slice(0, 300);
-      }, { skipHistory: true });
+      });
     },
 
     clearYouTubeHistory() {
@@ -1956,7 +1925,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           fromYouTubeImport: prev?.fromYouTubeImport,
         };
         d.youtubeWatchProgress[videoId] = entry;
-      }, { skipHistory: true });
+      });
     },
 
     importTakeoutHistory(entries) {
@@ -2169,7 +2138,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       if (!changed) return;
       commit((d) => {
         d.youtubeSubscriptions = nextSubs;
-      }, { skipHistory: true });
+      });
     },
 
     markSubscriptionSeen(channelId, seenVideoId) {
@@ -2190,7 +2159,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
               }
             : s
         );
-      }, { skipHistory: true });
+      });
     },
 
     markAllSubscriptionsSeen() {
@@ -2203,7 +2172,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           hasNewContent: false,
           newCount: 0,
         }));
-      }, { skipHistory: true });
+      });
       get().addToast("نشان «جدید» تمام کانال‌های اشتراکی پاک شد.");
     },
 
@@ -2274,9 +2243,9 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         }
 
         if (appendToHistory && toPrepend.length) {
-          d.youtubeHistory = [...d.youtubeHistory, ...toPrepend].slice(0, 300);
+          d.youtubeHistory = [...toPrepend, ...d.youtubeHistory].slice(0, 300);
         }
-      }, { skipHistory: true });
+      });
       return updatedCount;
     },
 
@@ -2355,7 +2324,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           }
         }
         if (newLk.length) d.youtubeLikedVideos = [...d.youtubeLikedVideos, ...newLk].slice(0, 150);
-      }, { skipHistory: true });
+      });
 
       const addedHistory = get().syncYouTubeWatchedCards(
         [...(res.history || []), ...(res.homeVideos || []), ...(res.watchLater || []), ...(res.likedVideos || [])],
@@ -2492,7 +2461,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
               }
               return sub;
             });
-          }, { skipHistory: true });
+          });
         }
       }
     },

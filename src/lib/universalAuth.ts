@@ -229,11 +229,40 @@ export async function loginUniversalAccount(input: {
   return { ok: true, user, message: "ورود انجام شد." };
 }
 
-export function logoutUniversalAccount() {
+export async function bridgeGoogleToUniversalCloud(
+  accessToken: string,
+  profile: { sub?: string; name: string; email: string; picture?: string } | null
+): Promise<{ ok: boolean; user?: UniversalUser }> {
+  const base = getApiBase();
+  if (!base || !accessToken || !navigator.onLine) return { ok: false };
+  try {
+    const { res, data } = await fetchJsonWithTimeout(`${base}/api/auth/google`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accessToken }),
+    });
+    if (res.ok && data?.token && data?.user) {
+      const user: UniversalUser = {
+        uid: data.user.uid,
+        identifier: data.user.identifier || profile?.email || "",
+        displayName: data.user.displayName || profile?.name || "کاربر مدار",
+        mode: "cloud",
+      };
+      saveSession({ user, token: data.token });
+      await pullUniversalCloud(true, false);
+      return { ok: true, user };
+    }
+  } catch {}
+  return { ok: false };
+}
+
+export function logoutUniversalAccount(silent = false) {
   saveSession(null);
   lastUploadedHash = "";
   emit("disconnected", "ذخیره روی این دستگاه");
-  cbs?.onToast("از حساب کاربری خارج شدید. اطلاعات محلی همچنان محفوظ هستند.");
+  if (!silent) {
+    cbs?.onToast("از حساب کاربری خارج شدید. اطلاعات محلی همچنان محفوظ هستند.");
+  }
 }
 
 export async function pushUniversalCloudNow(force = false) {
@@ -333,25 +362,28 @@ export async function pullUniversalCloud(isSignIn = false, userInitiated = false
     const remoteTs = Number(remote.updatedAt) || 0;
     const localTs = Number(local.updatedAt) || 0;
 
+    const merged = mergeStates(local, remote);
     if (isSignIn) {
-      const merged = mergeStates(local, remote);
       merged.settings.onboarded = true;
       cbs.replaceState(merged, false);
       await pushUniversalCloudNow(true);
       return;
     }
 
-    if (remoteTs > localTs) {
-      cbs.replaceState({ ...remote, selectedDate: local.selectedDate || todayKey() }, false);
-      localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
-      emit("synced", "همگام‌سازی ابری سراسری فعال");
-      if (userInitiated) cbs.onToast("اطلاعات از ابر به‌روزرسانی شد.");
-    } else if (localTs > remoteTs) {
+    const localHash = await sha256Hex(JSON.stringify({ ...local, updatedAt: 0 }));
+    const mergedHash = await sha256Hex(JSON.stringify({ ...merged, updatedAt: 0 }));
+    const remoteHash = await sha256Hex(JSON.stringify({ ...remote, updatedAt: 0 }));
+
+    if (mergedHash !== localHash) {
+      cbs.replaceState({ ...merged, selectedDate: local.selectedDate || todayKey() }, false);
+    }
+    if (mergedHash !== remoteHash || localTs > remoteTs) {
       await pushUniversalCloudNow(true);
-      if (userInitiated) cbs.onToast("تغییرات شما در ابر ذخیره شد.");
+      if (userInitiated) cbs.onToast("همه ویدیوها و اطلاعات بین دستگاه‌ها همگام‌سازی شدند.");
     } else {
+      lastUploadedHash = mergedHash;
       localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
-      emit("synced", "همگام‌سازی ابری سراسری فعال");
+      emit("synced", "همگام‌سازی ابری فعال");
       if (userInitiated) cbs.onToast("اطلاعات شما کاملاً همگام است.");
     }
   } catch (err) {
@@ -414,7 +446,33 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
       pullUniversalCloud(false, false);
     }
   }
+  let lastVisPullAt = 0;
   window.addEventListener("online", () => {
     if (getUniversalUser()?.mode === "cloud") pullUniversalCloud(false, false);
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      const sess = getUniversalSession();
+      const base = getApiBase();
+      if (pushTimer && sess && sess.user.mode === "cloud" && sess.token && base && cbs && navigator.onLine && !cloudPassphrase) {
+        window.clearTimeout(pushTimer);
+        pushTimer = null;
+        try {
+          const st = cbs.getState();
+          fetch(`${base}/api/cloud/state`, {
+            method: "PUT",
+            keepalive: true,
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+            body: JSON.stringify({ state: st, dayTag: todayKey().replaceAll("/", "-") }),
+          }).catch(() => {});
+        } catch {}
+      }
+    } else if (document.visibilityState === "visible") {
+      const now = Date.now();
+      if (getUniversalUser()?.mode === "cloud" && navigator.onLine && now - lastVisPullAt > 45000) {
+        lastVisPullAt = now;
+        pullUniversalCloud(false, false);
+      }
+    }
   });
 }
