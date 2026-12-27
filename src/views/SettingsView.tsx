@@ -1,3 +1,4 @@
+import { THEME_LIST } from "../lib/constants";
 import React, { useEffect, useRef, useState } from "react";
 import {
   Cloud,
@@ -10,11 +11,9 @@ import {
   LocateFixed,
   Lock,
   LogOut,
-  Moon,
   Palette,
   RefreshCw,
   ShieldCheck,
-  Sun,
   Table,
   Timer,
   Trash2,
@@ -681,38 +680,36 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
 
-          <div className="mt-auto">
+          <div className="mt-auto pt-2">
             <span className="sb-label flex items-center gap-1.5">
-              <Palette className="w-3.5 h-3.5 text-purple" />
-              <span>پوسته رنگی رابط کاربری</span>
+              <Palette className="w-3.5 h-3.5 text-accent" />
+              <span>پوسته و حال‌وهوای رنگی رابط کاربری</span>
             </span>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setTheme("dark")}
-                className={clsx(
-                  "flex items-center justify-center gap-2 h-10 rounded-xl border text-xs font-bold transition",
-                  cfg.theme === "dark"
-                    ? "bg-accent-soft border-accent text-accent"
-                    : "bg-app border-line text-ink-2 hover:border-line-strong"
-                )}
-              >
-                <Moon className="w-4 h-4" />
-                <span>تاریک</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTheme("light")}
-                className={clsx(
-                  "flex items-center justify-center gap-2 h-10 rounded-xl border text-xs font-bold transition",
-                  cfg.theme === "light"
-                    ? "bg-accent-soft border-accent text-accent"
-                    : "bg-app border-line text-ink-2 hover:border-line-strong"
-                )}
-              >
-                <Sun className="w-4 h-4" />
-                <span>روشن</span>
-              </button>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {THEME_LIST.map((t) => {
+                const active = cfg.theme === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setTheme(t.id)}
+                    className={clsx(
+                      "flex items-center gap-2 p-2 rounded-xl border text-right transition",
+                      active
+                        ? "bg-accent-soft border-accent text-ink-1"
+                        : "bg-app border-line text-ink-2 hover:border-line-strong hover:text-ink-1"
+                    )}
+                  >
+                    <span
+                      className="w-6 h-6 rounded-lg border border-black/15 shrink-0 flex items-center justify-center"
+                      style={{ backgroundColor: t.previewBg }}
+                    >
+                      <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: t.previewAccent }} />
+                    </span>
+                    <span className="text-[11.5px] font-bold truncate">{t.label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </section>

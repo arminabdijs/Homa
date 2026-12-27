@@ -1,4 +1,4 @@
-import type { BlockType, HabitFrequency, ProjectStatus, RecurrenceType, RouteId, StudyTrack, TaskPriority, TaskStatus } from "../types/planner";
+import type { BlockType, HabitFrequency, ProjectStatus, RecurrenceType, RouteId, StudyTrack, TaskPriority, TaskStatus, ThemeMode } from "../types/planner";
 
 export const ROUTE_META: Record<RouteId, { title: string; subtitle: string }> = {
   today: { title: "امروز", subtitle: "برنامه‌ریزی روزانه و تایم‌باکسینگ" },
@@ -190,3 +190,90 @@ export const STUDY_TRACK_LIST: StudyTrackConfig[] = [
   STUDY_TRACKS.developer,
   STUDY_TRACKS.lifestyle,
 ];
+
+export interface ThemePresetMeta {
+  id: ThemeMode;
+  label: string;
+  vibe: string;
+  group: "dark" | "light";
+  previewBg: string;
+  previewSurface: string;
+  previewAccent: string;
+  previewInk: string;
+}
+
+export const THEME_PRESETS: Record<ThemeMode, ThemePresetMeta> = {
+  dark: {
+    id: "dark",
+    label: "شب گرم (اسپرسو)",
+    vibe: "تیره گرم و مخملی با رنگ سفالی؛ بدون خستگی چشم",
+    group: "dark",
+    previewBg: "#151311",
+    previewSurface: "#1f1b18",
+    previewAccent: "#d97757",
+    previewInk: "#efeae2",
+  },
+  forest: {
+    id: "forest",
+    label: "جنگل آرام",
+    vibe: "سبز یشمی تیره؛ آرامش مطلق برای مطالعه طولانی",
+    group: "dark",
+    previewBg: "#111614",
+    previewSurface: "#1a211d",
+    previewAccent: "#79b48f",
+    previewInk: "#e8eee9",
+  },
+  midnight: {
+    id: "midnight",
+    label: "گرافیت طلایی",
+    vibe: "خاکستری زغالی خنثی با لهجه شنی گرم و مینیمال",
+    group: "dark",
+    previewBg: "#121315",
+    previewSurface: "#1b1d21",
+    previewAccent: "#cfa76e",
+    previewInk: "#eceef0",
+  },
+  light: {
+    id: "light",
+    label: "کاغذ گرم (لینن)",
+    vibe: "حس دفترچه یادداشت واقعی؛ گرم، لطیف و بدون زنندگی",
+    group: "light",
+    previewBg: "#f5f1e9",
+    previewSurface: "#fffdf9",
+    previewAccent: "#b85437",
+    previewInk: "#24201c",
+  },
+  sand: {
+    id: "sand",
+    label: "سپیا مطالعه",
+    vibe: "الهام‌گرفته از کاغذ کتاب و کیندل؛ صفر نور آبی",
+    group: "light",
+    previewBg: "#ede5d4",
+    previewSurface: "#faf5ea",
+    previewAccent: "#9c4a2d",
+    previewInk: "#2b2319",
+  },
+  nordic: {
+    id: "nordic",
+    label: "مه صبحگاهی",
+    vibe: "روشن خنک و هواخور با رنگ سبز کاج ملایم",
+    group: "light",
+    previewBg: "#f2f4f2",
+    previewSurface: "#ffffff",
+    previewAccent: "#2b6e61",
+    previewInk: "#1c2220",
+  },
+};
+
+export const THEME_LIST: ThemePresetMeta[] = [
+  THEME_PRESETS.dark,
+  THEME_PRESETS.forest,
+  THEME_PRESETS.midnight,
+  THEME_PRESETS.light,
+  THEME_PRESETS.sand,
+  THEME_PRESETS.nordic,
+];
+
+export function isDarkTheme(theme?: string): boolean {
+  return theme === "dark" || theme === "forest" || theme === "midnight" || !theme;
+}

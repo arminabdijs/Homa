@@ -1,4 +1,4 @@
-import { STUDY_TRACKS } from "../lib/constants";
+import { isDarkTheme, STUDY_TRACKS } from "../lib/constants";
 import { syncArenaStats } from "../lib/arena";
 import { create } from "zustand";
 import type {
@@ -807,7 +807,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
     toggleTheme() {
       const cur = get().data.settings.theme;
-      get().setTheme(cur === "dark" ? "light" : "dark");
+      get().setTheme(isDarkTheme(cur) ? "light" : "dark");
     },
 
     updateSettings(patch) {

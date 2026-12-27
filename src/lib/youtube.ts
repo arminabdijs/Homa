@@ -1986,9 +1986,9 @@ export async function resolveYouTubePlayable(
   // Primary: Cloudflare Worker v3.0 (already races 3 InnerTube clients + Piped/Invidious!)
   if (proxy) {
     try {
-      const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
+      const d = await fetchJsonWithAuthTimeout<Partial<ResolvedYouTubeStream>>(
         `${proxy}/api/streams/${encodeURIComponent(videoId)}${bypassCache ? "?fresh=1" : ""}`,
-        5500
+        10500
       );
       if (d?.videoUrl || d?.audioUrl || d?.hlsUrl) {
         const out: ResolvedYouTubeStream = {

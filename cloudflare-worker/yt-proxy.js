@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v5.1.0 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v5.2.0 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -2428,7 +2428,42 @@ async function buildStreamProbes(vid, originBase, env) {
     });
   }
 
-  // 3. Anonymous Backup (ANDROID_VR + TV_EMBEDDED with live STS)
+  // 3. Anonymous Backup (IOS HLS + ANDROID_VR + TV_EMBEDDED with live STS)
+  // iOS InnerTube client issues clean HLS manifests even on embed-restricted music videos!
+  probes.push({
+    name: "anon-ios-hls",
+    run: async () => {
+      const data = await ytInnerTube(
+        "player",
+        {
+          videoId: vid,
+          context: {
+            client: {
+              clientName: "IOS",
+              clientVersion: "20.10.4",
+              deviceMake: "Apple",
+              deviceModel: "iPhone16,2",
+              osName: "iPhone",
+              osVersion: "18.3.0.22D63",
+              hl: "en",
+              gl: "US",
+            },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        {
+          "User-Agent": "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3 like Mac OS X)",
+          "X-YouTube-Client-Name": "5",
+          "X-YouTube-Client-Version": "20.10.4",
+        },
+        4200,
+        false
+      );
+      return parsePlayerResponse(data, vid, "anon-ios-hls", originBase);
+    },
+  });
+
   probes.push({
     name: "anon-android-vr",
     run: async () => {
@@ -2573,11 +2608,57 @@ async function verifyAndRefineStream(stream) {
   return refined;
 }
 
+const SERVER_PIPED_FALLBACKS = [
+  "https://pipedapi.kavin.rocks",
+  "https://pipedapi.adminforge.de",
+  "https://api.piped.private.coffee",
+];
+
+async function resolveViaServerPiped(vid, originBase) {
+  const wrapMedia = (u) => (isAllowedHost(u) ? `${originBase}/api/media?url=${encodeURIComponent(u)}` : u);
+  const wrapHls = (u) => (isAllowedHost(u) ? `${originBase}/api/hls?url=${encodeURIComponent(u)}` : u);
+
+  const runs = SERVER_PIPED_FALLBACKS.map(async (base) => {
+    const res = await fetchWithTimeout(
+      `${base}/streams/${encodeURIComponent(vid)}`,
+      { headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" } },
+      4200
+    );
+    if (!res.ok) throw new Error(`Piped ${base} HTTP ${res.status}`);
+    const d = await res.json();
+    const hlsRaw = typeof d?.hls === "string" && d.hls ? d.hls : "";
+    const muxed = (Array.isArray(d?.videoStreams) ? d.videoStreams : [])
+      .filter((v) => v?.url && !v.videoOnly)
+      .sort((a, b) => (parseInt(String(b.quality || "0"), 10) || 0) - (parseInt(String(a.quality || "0"), 10) || 0));
+    const audios = (Array.isArray(d?.audioStreams) ? d.audioStreams : [])
+      .filter((a) => a?.url)
+      .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+    if (!hlsRaw && !muxed.length && !audios.length) throw new Error("Piped returned 0 streams");
+    return {
+      source: "worker",
+      engine: `piped-fallback`,
+      videoId: vid,
+      title: d.title || "",
+      description: d.description || "",
+      channel: d.uploader || "",
+      durationSec: Number(d.duration) || 0,
+      isLive: Boolean(d.livestream),
+      thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
+      videoUrl: muxed[0]?.url ? wrapMedia(muxed[0].url) : undefined,
+      audioUrl: audios[0]?.url ? wrapMedia(audios[0].url) : muxed[0]?.url ? wrapMedia(muxed[0].url) : undefined,
+      hlsUrl: hlsRaw ? wrapHls(hlsRaw) : undefined,
+      qualities: muxed.map((v) => ({ label: v.quality || "360p", url: wrapMedia(v.url), hasAudio: true })),
+      fallbackVideoUrls: muxed.slice(1).map((v) => wrapMedia(v.url)),
+    };
+  });
+
+  return await Promise.any(runs);
+}
+
 async function resolveBestStream(vid, originBase, env) {
   const { probes } = await buildStreamProbes(vid, originBase, env);
 
-  // Race all probes in parallel and verify actual stream playability (HTTP 200/206)!
-  // Returns the FIRST genuinely playable stream (typically auth-web-safari HLS in ~300ms OR cobalt-bridge MP4!)
+  // Race InnerTube probes in parallel and verify actual stream playability (HTTP 200/206)!
   const verifiedRuns = probes.map(async (p) => {
     const raw = await p.run();
     return await verifyAndRefineStream(raw);
@@ -2586,6 +2667,10 @@ async function resolveBestStream(vid, originBase, env) {
   try {
     return await Promise.any(verifiedRuns);
   } catch (aggErr) {
+    // Secondary safety net: server-side Piped federation for embed-blocked / datacenter-throttled videos!
+    try {
+      return await resolveViaServerPiped(vid, originBase);
+    } catch {}
     const errs = Array.isArray(aggErr?.errors) ? aggErr.errors : [aggErr];
     const msg = errs.map((e) => String(e?.message || e)).join(" | ");
     throw new Error(msg || "All stream probes failed");
@@ -2889,8 +2974,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "5.1.0",
-            engine: "madar-youtube-arena-v5.1.0",
+            version: "5.2.0",
+            engine: "madar-youtube-ios-arena-v5.2.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),

@@ -260,7 +260,7 @@ export const TodayView: React.FC = () => {
             <SlidersHorizontal className="w-4 h-4 text-ink-3 shrink-0" />
           </button>
 
-          <button type="button" onClick={() => setRoute("arena")} className="md:col-span-3 rounded-2xl bg-warn-soft/35 hover:bg-warn-soft/60 border border-warn/35 px-3.5 py-2.5 flex items-center justify-between gap-2 text-right transition">
+          <button type="button" onClick={() => setRoute("arena")} className="md:col-span-3 rounded-2xl bg-app/80 hover:bg-surface-2/70 border border-line hover:border-line-strong px-3.5 py-2.5 flex items-center justify-between gap-2 text-right transition">
             <div className="min-w-0">
               <div className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Trophy className="w-4 h-4 text-warn shrink-0" />

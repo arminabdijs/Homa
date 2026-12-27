@@ -938,13 +938,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       resolveYouTubePlayable(vid, item.playlistId, "proxy", ytProxyUrl, reloadTick > 0)
         .then((resolved) => {
           if (cancelled) return;
+          const hasPlayable = Boolean(resolved.videoUrl || resolved.audioUrl || resolved.hlsUrl);
+          setRelayBypassing(false);
+          if (!hasPlayable && forceRelayForVid === vid) {
+            setForceRelayForVid(null);
+            setEmbedErrorCode(150);
+            return;
+          }
           setYtStream(resolved);
           if (resolved.subtitles?.length) {
             setSubtitleTracks(resolved.subtitles);
             setCaptionsFetched(true);
           }
-          setRelayBypassing(false);
-          if (resolved.hlsUrl && (!resolved.videoUrl || resolved.engine === "auth-web-safari")) {
+          if (resolved.hlsUrl && (!resolved.videoUrl || resolved.engine === "auth-web-safari" || resolved.engine === "anon-ios-hls")) {
             setPreferHls(true);
           } else if (resolved.videoUrl) {
             setSelectedQualityUrl(resolved.videoUrl);
@@ -2425,47 +2431,55 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Embed Error Recovery */}
+        {/* Embed Error Recovery (100% Opaque — ZERO YouTube broken text bleed-through!) */}
         {embedErrorCode !== null && useOfficialEmbed && (
-          <div className="absolute inset-0 z-40 bg-black/88 p-6 text-center flex flex-col items-center justify-center gap-3">
-            <WifiOff className="w-7 h-7 text-warn" />
-            <div className="text-xs sm:text-sm font-bold text-white max-w-md">
-              {embedErrorCode === 101 || embedErrorCode === 150 || embedErrorCode === 153
-                ? "صاحب این ویدیو پخش Embed را محدود کرده است."
-                : "پخش این ویدیو با خطا مواجه شد."}
+          <div className="absolute inset-0 z-40 bg-surface p-6 text-center flex flex-col items-center justify-center gap-3.5">
+            {posterThumb && (
+              <img src={posterThumb} alt="" className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-12" />
+            )}
+            <div className="relative z-10 w-12 h-12 rounded-2xl bg-warn-soft border border-warn-border text-warn flex items-center justify-center">
+              <WifiOff className="w-6 h-6" />
             </div>
-            <div className="flex items-center flex-wrap justify-center gap-2">
+            <div className="relative z-10 flex flex-col gap-1 max-w-md">
+              <div className="text-sm font-bold text-ink-1">
+                {embedErrorCode === 101 || embedErrorCode === 150 || embedErrorCode === 153
+                  ? "صاحب این ویدیو پخش داخل سایت‌های دیگر (Embed) را بسته است"
+                  : "در بارگذاری پخش این ویدیو خطا رخ داد"}
+              </div>
+              <p className="text-xs text-ink-2 leading-6">
+                می‌توانید مجدداً از سرور رله (پخش مستقیم بدون محدودیت) تلاش کنید یا ویدیو را در پنجره شناور یوتیوب باز کنید.
+              </p>
+            </div>
+            <div className="relative z-10 flex items-center flex-wrap justify-center gap-2 pt-1">
               {item.videoId && (
                 <button
                   type="button"
-                  onClick={() => triggerRelayBypass("در حال پخش مستقیم از سرور رله (بدون محدودیت Embed)...")}
-                  className="h-9 px-4 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5 transition"
+                  onClick={() => triggerRelayBypass("در حال دریافت استریم مستقیم از سرور رله...")}
+                  className="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5 transition"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>پخش از سرور رله (رفع محدودیت)</span>
+                  <span>تلاش پخش از سرور رله</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setEmbedErrorCode(null);
-                  setReloadTick((t) => t + 1);
-                }}
-                className="h-9 px-4 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>تلاش مجدد</span>
-              </button>
               {item.videoId && (
-                <a
-                  href={`https://www.youtube.com/watch?v=${item.videoId}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="h-9 px-4 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                <button
+                  type="button"
+                  onClick={() => {
+                    const w = 920;
+                    const h = 560;
+                    const left = Math.max(0, Math.round((window.screen.width - w) / 2));
+                    const top = Math.max(0, Math.round((window.screen.height - h) / 2));
+                    window.open(
+                      `https://www.youtube.com/watch?v=${item.videoId}`,
+                      "madar_yt_popup",
+                      `width=${w},height=${h},left=${left},top=${top},noopener,noreferrer`
+                    );
+                  }}
+                  className="h-9 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 text-xs font-bold inline-flex items-center gap-1.5 transition"
                 >
-                  <Youtube className="w-3.5 h-3.5 text-red-400" />
-                  <span>مشاهده در یوتیوب</span>
-                </a>
+                  <Youtube className="w-3.5 h-3.5 text-red-500" />
+                  <span>پخش در پنجره پاپ‌آپ</span>
+                </button>
               )}
               {(onNextOverride || onEndedOverride) && (
                 <button
@@ -2475,7 +2489,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     if (onNextOverride) onNextOverride();
                     else onEndedOverride?.();
                   }}
-                  className="h-9 px-4 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-bold"
+                  className="h-9 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-2 hover:text-ink-1 text-xs font-bold transition"
                 >
                   ویدیوی بعدی
                 </button>
@@ -2639,7 +2653,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               بازگردانی ویدیو به صفحه
             </button>
           </div>
-        ) : useOfficialEmbed && officialEmbedSrc ? (
+        ) : useOfficialEmbed && officialEmbedSrc && embedErrorCode === null ? (
           <div
             className="relative z-10 overflow-hidden bg-black"
             style={

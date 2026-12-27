@@ -1,8 +1,8 @@
 import React, { useState } from "react";
-import { ArrowLeft, Globe, KeyRound, Loader2, Moon, ShieldCheck, Sun, UserPlus, X } from "lucide-react";
+import { ArrowLeft, Globe, KeyRound, Loader2, ShieldCheck, UserPlus, X } from "lucide-react";
 import clsx from "clsx";
-import type { StudyTrack, ThemeMode } from "../../types/planner";
-import { STUDY_TRACK_LIST } from "../../lib/constants";
+import type { StudyTrack } from "../../types/planner";
+import { STUDY_TRACK_LIST, THEME_LIST } from "../../lib/constants";
 import { GoogleLogo } from "../ui/Primitives";
 import { BrandLogo } from "../ui/BrandLogo";
 import { usePlannerStore } from "../../store/usePlannerStore";
@@ -209,26 +209,26 @@ export const WelcomeOnboarding: React.FC = () => {
         <div className="flex flex-col gap-2.5">
           {isFirstVisit && (
             <>
-              <div className="grid grid-cols-2 gap-2">
-                {(
-                  [
-                    ["dark", "تم تاریک", Moon],
-                    ["light", "تم روشن", Sun],
-                  ] as Array<[ThemeMode, string, React.FC<{ className?: string }>]>
-                ).map(([m, label, Icon]) => (
+              <div className="grid grid-cols-3 gap-1.5">
+                {THEME_LIST.map((t) => (
                   <button
-                    key={m}
+                    key={t.id}
                     type="button"
-                    onClick={() => setTheme(m)}
+                    onClick={() => setTheme(t.id)}
                     className={clsx(
-                      "h-9 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition",
-                      currentTheme === m
-                        ? "bg-accent-soft border-accent-border text-accent"
+                      "h-9 px-2 rounded-xl border text-[11px] font-bold inline-flex items-center justify-center gap-1.5 transition",
+                      currentTheme === t.id
+                        ? "bg-accent-soft border-accent-border text-ink-1"
                         : "bg-app border-line text-ink-2 hover:border-line-strong"
                     )}
                   >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span>{label}</span>
+                    <span
+                      className="w-4 h-4 rounded-full border border-black/15 shrink-0 flex items-center justify-center"
+                      style={{ backgroundColor: t.previewBg }}
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: t.previewAccent }} />
+                    </span>
+                    <span className="truncate">{t.label}</span>
                   </button>
                 ))}
               </div>

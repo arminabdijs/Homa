@@ -3420,7 +3420,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v5.1.0)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v5.2.0)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -4085,10 +4085,10 @@ export const YouTubeView: React.FC = () => {
                       type="button"
                       onClick={() => toggleYouTubeLike({ ...watchItem, title: mergedTitle || watchItem.title, channel: mergedChannel })}
                       className={clsx(
-                        "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-xs font-bold font-tnum transition",
+                        "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-bold font-tnum transition",
                         likedIdSet.has(watchItem.videoId || watchItem.id)
-                          ? "bg-danger-soft border-danger-border text-danger"
-                          : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
+                          ? "bg-danger-soft text-danger"
+                          : "bg-surface-2 hover:bg-elevated text-ink-1"
                       )}
                     >
                       <ThumbsUp className={clsx("w-3.5 h-3.5", likedIdSet.has(watchItem.videoId || watchItem.id) && "fill-current")} />
@@ -4099,10 +4099,10 @@ export const YouTubeView: React.FC = () => {
                       type="button"
                       onClick={() => toggleWatchLater(watchItem)}
                       className={clsx(
-                        "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-xs font-bold transition",
+                        "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-bold transition",
                         watchLaterIdSet.has(watchItem.videoId || watchItem.id)
-                          ? "bg-accent-soft border-accent-border text-accent"
-                          : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
+                          ? "bg-accent-soft text-accent"
+                          : "bg-surface-2 hover:bg-elevated text-ink-1"
                       )}
                     >
                       {watchLaterIdSet.has(watchItem.videoId || watchItem.id) ? (
@@ -4117,10 +4117,10 @@ export const YouTubeView: React.FC = () => {
                       type="button"
                       onClick={() => toggleVideoWatched(watchItem)}
                       className={clsx(
-                        "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-xs font-bold transition",
+                        "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-bold transition",
                         isVideoWatched(watchItem.videoId)
-                          ? "bg-ok-soft border-ok-border text-ok"
-                          : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
+                          ? "bg-ok-soft text-ok"
+                          : "bg-surface-2 hover:bg-elevated text-ink-1"
                       )}
                     >
                       <Eye className="w-3.5 h-3.5" />
@@ -4134,7 +4134,7 @@ export const YouTubeView: React.FC = () => {
                         disabled={loadingMix}
                         onClick={() => openAutoMixForVideo(watchItem.videoId, mergedTitle)}
                         title="ساخت میکس خودکار یوتیوب (Mix / Radio) مشابه این ویدیو"
-                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-purple-soft hover:bg-purple border border-purple-border text-purple hover:text-app text-xs font-bold transition disabled:opacity-60"
+                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-surface-2 hover:bg-elevated text-ink-1 text-xs font-bold transition disabled:opacity-60"
                       >
                         {loadingMix ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Radio className="w-3.5 h-3.5" />}
                         <span>میکس (Mix)</span>
@@ -4151,10 +4151,10 @@ export const YouTubeView: React.FC = () => {
                             setShowSendToFocus(false);
                           }}
                           className={clsx(
-                            "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-xs font-bold transition",
+                            "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-bold transition",
                             showSaveToYtPl
-                              ? "bg-accent text-accent-fg border-accent"
-                              : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
+                              ? "bg-accent text-accent-fg"
+                              : "bg-surface-2 hover:bg-elevated text-ink-1"
                           )}
                         >
                           <ListPlus className="w-3.5 h-3.5 text-accent" />
