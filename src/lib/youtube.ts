@@ -283,14 +283,15 @@ export function buildDirectEmbedUrl(
   playlistId?: string,
   autoplay = true,
   startSec = 0,
-  _preferredQuality?: string
+  preferredQuality?: string
 ): string {
-  // Pure 100% native YouTube embed: full hardware GPU speed, zero black-screen resize,
-  // native Ad Pause/Resume/Skip, and YouTube's real Quality Gear (144p–4K)!
+  // Official www.youtube.com/embed with Cinema floating HUD overlay (`-180px` clip hides native chrome during video,
+  // while `controls=1` ensures native Play/Pause & Skip Ad are 100% usable whenever an ad plays!)
   const params = new URLSearchParams({
     enablejsapi: "1",
     controls: "1",
-    fs: "1",
+    fs: "0",
+    disablekb: "0",
     rel: "0",
     hl: "fa",
     cc_lang_pref: "fa",
@@ -303,6 +304,7 @@ export function buildDirectEmbedUrl(
     params.set("origin", window.location.origin);
   }
   if (startSec > 2) params.set("start", String(Math.floor(startSec)));
+  if (preferredQuality && preferredQuality !== "auto") params.set("vq", preferredQuality);
   // Play the EXACT videoId without `list=` — our app manages the Mix/Playlist queue cleanly,
   // avoiding YouTube's playlist hijack (wrong track #1 playing + giant center |< ▶ >| buttons)!
   if (videoId) {

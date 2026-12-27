@@ -1327,6 +1327,8 @@ export const YouTubeView: React.FC = () => {
     () => initialBootWatchItem || (activeMediaItem?.kind === "youtube" ? activeMediaItem : null)
   );
   const [watchMeta, setWatchMeta] = useState<YouTubeWatchMetadata | null>(null);
+  const [watchRefreshNonce, setWatchRefreshNonce] = useState<number>(0);
+  const [refreshingCurrentPage, setRefreshingCurrentPage] = useState<boolean>(false);
   const [watchStreamMeta, setWatchStreamMeta] = useState<ResolvedYouTubeStream | null>(null);
   const [loadingWatchMeta, setLoadingWatchMeta] = useState(false);
   const [relatedExtra, setRelatedExtra] = useState<YouTubeVideoCard[]>([]);
@@ -2399,7 +2401,7 @@ export const YouTubeView: React.FC = () => {
       });
 
     return () => { cancelled = true; };
-  }, [page, watchItem?.videoId, data.settings.ytProxyUrl]);
+  }, [page, watchItem?.videoId, watchRefreshNonce, data.settings.ytProxyUrl]);
 
   // Fast Comments Effect: waits briefly for watchMeta.commentsToken (saves a full InnerTube round-trip!)
   // and yields initial 180ms bandwidth to the video player so playback starts immediately.
@@ -2434,7 +2436,7 @@ export const YouTubeView: React.FC = () => {
       cancelled = true;
       window.clearTimeout(tid);
     };
-  }, [page, watchItem?.videoId, commentsSort, preCommentsToken, loadingWatchMeta, data.settings.ytProxyUrl]);
+  }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, preCommentsToken, loadingWatchMeta, data.settings.ytProxyUrl]);
 
   // Subscriptions Feed
   useEffect(() => {
@@ -3201,6 +3203,31 @@ export const YouTubeView: React.FC = () => {
     );
   };
 
+  // In-place Refresh for the EXACT active YouTube page (Watch video at same second, Channel, Search, Home, Playlists, etc.)
+  const handleRefreshCurrentPage = async () => {
+    if (refreshingCurrentPage) return;
+    setRefreshingCurrentPage(true);
+    try {
+      if (page === "watch" && watchItem?.videoId) {
+        setWatchRefreshNonce((n) => n + 1);
+        addToast("پلیر و اطلاعات همین ویدیو رفرش شد.");
+      } else if (page === "channel" && channelData?.channelId) {
+        await openChannel(channelData.channelId, false);
+      } else if (page === "search" && query.trim()) {
+        await runSearch(query, { pushHistory: false });
+      } else if (page === "myPlaylists") {
+        await Promise.allSettled([refreshAutoYouTubeMixes([], true), refreshSmartPlaylists(true)]);
+      } else if (page === "subscriptions" || page === "liked" || page === "watchLater" || page === "history") {
+        await runFullYouTubeAccountSync({ showToast: true, forceFresh: true, openModalOnFail: false });
+      } else {
+        if (hasPersonalProfile) await loadForYouFeed(region);
+        else await loadRandomFeed(region);
+      }
+    } finally {
+      window.setTimeout(() => setRefreshingCurrentPage(false), 380);
+    }
+  };
+
   return (
     <div className="max-w-[1480px] mx-auto flex flex-col gap-4 sm:gap-5">
       {/* =========================================================
@@ -3210,8 +3237,8 @@ export const YouTubeView: React.FC = () => {
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           {/* Right: Back/Forward + Brand + Scrollable Tabs */}
           <div className="flex items-center gap-2 min-w-0">
-            {/* Full Browser-Grade Back & Forward Controls */}
-            <div className="flex items-center gap-1 bg-surface border border-line rounded-full p-0.5 shrink-0">
+            {/* Full Browser-Grade Back · Refresh · Forward Controls */}
+            <div className="flex items-center gap-0.5 bg-surface border border-line rounded-full p-0.5 shrink-0">
               <button
                 type="button"
                 disabled={!canGoBack}
@@ -3220,6 +3247,15 @@ export const YouTubeView: React.FC = () => {
                 className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ink-1 hover:bg-surface-2 disabled:opacity-30 disabled:pointer-events-none transition"
               >
                 <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRefreshCurrentPage}
+                title="رفرش همین صفحه (بدون برگشت به خانه)"
+                aria-label="رفرش همین صفحه"
+                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ink-2 hover:text-ink-1 hover:bg-surface-2 transition"
+              >
+                <RefreshCw className={clsx("w-3.5 h-3.5", refreshingCurrentPage && "animate-spin text-accent")} />
               </button>
               <button
                 type="button"
@@ -3910,6 +3946,7 @@ export const YouTubeView: React.FC = () => {
               item={watchItem}
               chapters={mergedChapters}
               seekRequest={seekRequest}
+              reloadNonce={watchRefreshNonce}
               theaterMode={theaterMode}
               onToggleTheater={() => setTheaterMode((v) => !v)}
               focusCinema={focusCinema}
