@@ -79,6 +79,8 @@ export interface SavedYouTubePlaylist {
   channel?: string;
   thumbnail?: string;
   videosCount?: number;
+  isMix?: boolean;
+  startVideoId?: string;
   addedAt: number;
   updatedAt: number;
 }

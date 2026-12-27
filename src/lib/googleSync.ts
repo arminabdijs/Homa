@@ -18,7 +18,7 @@ const GIS_SCRIPT_URL = "https://accounts.google.com/gsi/client";
 const CLOUD_FILE_NAME = "second-brain-cloud-v2.json";
 const CLOUD_SNAPSHOT_PREFIX = "sb-snapshot-";
 const DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
-const YOUTUBE_READONLY_SCOPE = "https://www.googleapis.com/auth/youtube.readonly";
+const YOUTUBE_FULL_SCOPE = "https://www.googleapis.com/auth/youtube";
 const YT_SCOPE_HINT_KEY = "sb_google_yt_scope_v1";
 const GOOGLE_SCOPES = `${DRIVE_APPDATA_SCOPE} openid email profile`;
 
@@ -63,6 +63,7 @@ export interface SyncCallbacks {
 
 let callbacks: SyncCallbacks | null = null;
 let tokenClient: TokenClient | null = null;
+let ytTokenClient: TokenClient | null = null;
 const SESSION_TOKEN_KEY = "sb_google_access_session_v1";
 
 function loadSessionToken(): { token: string; exp: number; drive: boolean; yt: boolean } | null {
@@ -203,10 +204,20 @@ function loadGisScript(): Promise<boolean> {
   });
 }
 
-async function ensureTokenClient(): Promise<TokenClient | null> {
+async function ensureTokenClient(includeYouTube = false): Promise<TokenClient | null> {
   if (!SITE_GOOGLE_CLIENT_ID) return null;
   const ok = await loadGisScript();
   if (!ok || !window.google?.accounts?.oauth2) return null;
+  if (includeYouTube) {
+    if (!ytTokenClient) {
+      ytTokenClient = window.google.accounts.oauth2.initTokenClient({
+        client_id: SITE_GOOGLE_CLIENT_ID,
+        scope: `${GOOGLE_SCOPES} ${YOUTUBE_FULL_SCOPE}`,
+        callback: () => {},
+      });
+    }
+    return ytTokenClient;
+  }
   if (!tokenClient) {
     tokenClient = window.google.accounts.oauth2.initTokenClient({
       client_id: SITE_GOOGLE_CLIENT_ID,
@@ -217,9 +228,9 @@ async function ensureTokenClient(): Promise<TokenClient | null> {
   return tokenClient;
 }
 
-function requestToken(promptMode = ""): Promise<string> {
+function requestToken(promptMode = "", includeYouTube = false): Promise<string> {
   return new Promise(async (resolve, reject) => {
-    const client = await ensureTokenClient();
+    const client = await ensureTokenClient(includeYouTube);
     if (!client) {
       return reject(new Error("دسترسی به accounts.google.com از این شبکه ممکن نیست. از «حساب کاربری ذهن دوم» استفاده کنید که از هر کشوری بدون VPN کار می‌کند."));
     }
@@ -606,7 +617,7 @@ export async function getYouTubeAccessToken(interactive = false): Promise<string
 
   // Interactive consent request (links Google + Drive + YouTube Readonly in one clean popup)
   const promptMode = getStoredProfile() ? "consent" : "select_account consent";
-  const tok = await requestToken(promptMode);
+  const tok = await requestToken(promptMode, true);
   if (!getStoredProfile()) {
     try {
       await fetchUserProfile();

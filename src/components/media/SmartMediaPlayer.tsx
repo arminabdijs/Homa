@@ -402,7 +402,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const curTimeRef = useRef<number>(0);
   const durRef = useRef<number>(item.durationSec || 0);
-  const maxMainDurRef = useRef<number>(item.durationSec || 0);
   const stateRef = useRef<number>(-1);
   const endedFiredRef = useRef<boolean>(false);
   const reportedStartRef = useRef<boolean>(false);
@@ -599,7 +598,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     lastUiTickSecRef.current = -1;
     curTimeRef.current = resumeStartRef.current;
     durRef.current = item.durationSec || 0;
-    maxMainDurRef.current = item.durationSec || 0;
     stateRef.current = -1;
 
     if (item.kind === "local-audio" || item.kind === "local-video") {
@@ -872,23 +870,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           videoData?: { video_id?: string; isAd?: boolean };
         };
 
-        // 5-SIGNAL REAL-TIME AD DETECTOR (snaps iframe back to 100% during ads so Skip Ad is always clickable!)
+        // STRICT AD DETECTOR (ZERO false positives! Only triggers on explicit YouTube adState / isAd flags)
         const deliveredVid = info.videoData?.video_id || "";
-        const refMainDur = Math.max(item.durationSec || 0, maxMainDurRef.current);
-
         let detectedAd: boolean | null = null;
         if (info.videoData?.isAd === true || info.adState === 1) {
           detectedAd = true;
-        } else if (deliveredVid && item.videoId) {
-          detectedAd = deliveredVid !== item.videoId;
-        } else if (typeof info.videoUrl === "string" && info.videoUrl && item.videoId) {
-          detectedAd = !info.videoUrl.includes(item.videoId);
-        }
-
-        if (detectedAd === null && typeof info.duration === "number" && info.duration > 0 && refMainDur > 60) {
-          const mismatch = Math.abs(info.duration - refMainDur) > Math.max(15, refMainDur * 0.15);
-          if (info.duration < 180 && mismatch) detectedAd = true;
-          else if (!mismatch) detectedAd = false;
+        } else if (info.videoData?.isAd === false || info.adState === 0 || (deliveredVid && deliveredVid === item.videoId)) {
+          detectedAd = false;
         }
 
         if (detectedAd !== null && detectedAd !== adActiveLocal) {
@@ -903,7 +891,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         if (typeof info.duration === "number" && info.duration > 0) {
           durRef.current = info.duration;
-          if (info.duration > maxMainDurRef.current) maxMainDurRef.current = info.duration;
         }
         if (typeof info.videoLoadedFraction === "number" && durRef.current > 0) {
           setBufferedSec(info.videoLoadedFraction * durRef.current);
@@ -1496,12 +1483,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Non-blocking Top-Left Ad Pill (Bottom HUD retracts completely so Skip Ad is 100% unobstructed!) */}
-        {isAdPlaying && useOfficialEmbed && !pipActive && (
-          <div className="pointer-events-none absolute top-3 left-3 z-30 px-3 py-1 rounded-full bg-black/75 backdrop-blur-md border border-white/15 text-[11px] font-bold text-amber-300 shadow-lg">
-            تبلیغ · دکمه Skip آزاد است
-          </div>
-        )}
+
 
         {/* Center Gesture Ripple Indicator */}
         {gestureFlash && !isAdPlaying && (

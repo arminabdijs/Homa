@@ -53,7 +53,6 @@
           widgetid: String(widgetId),
         });
         if (start > 1) embedParams.set("start", String(start));
-        if (list) embedParams.set("list", list);
 
         iframe.src = "https://www.youtube.com/embed/" + encodeURIComponent(vid) + "?" + embedParams.toString();
 

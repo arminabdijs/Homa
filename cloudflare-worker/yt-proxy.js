@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v4.8 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.9.1 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -43,7 +43,7 @@ function corsHeaders(request) {
   return {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, HEAD, OPTIONS",
-    "Access-Control-Allow-Headers": "Range, Content-Type, Authorization",
+    "Access-Control-Allow-Headers": "Range, Content-Type, Authorization, X-YT-Cookie",
     "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type",
     "Vary": "Origin",
   };
@@ -84,10 +84,13 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = 5000) {
 }
 
 function sanitizeCookieString(cookieStr) {
-  return String(cookieStr || "")
+  const s = String(cookieStr || "")
     .replace(/^cookie:\s*/i, "")
     .replace(/[\r\n]+/g, " ")
     .trim();
+  if (!s) return "";
+  // Ensure SOCS consent cookie is present so YouTube never redirects Cloudflare datacenter IPs to consent.youtube.com
+  return /(?:^|;\s*)SOCS=/.test(s) ? s : `${s}; ${YT_CONSENT_COOKIE}`;
 }
 
 async function sha1Hex(str) {
@@ -2378,6 +2381,8 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders(request) });
     }
 
+    const reqCookie = (request.headers.get("X-YT-Cookie") || "").trim();
+    const effEnv = reqCookie ? { ...(env || {}), YT_COOKIE: reqCookie } : env;
     const url = new URL(request.url);
     const originBase = `${url.protocol}//${url.host}`;
     const path = url.pathname;
@@ -2388,13 +2393,13 @@ export default {
     try {
       // 0. Health check
       if (path === "/" || path === "/health") {
-        const cleanCookie = sanitizeCookieString(env?.YT_COOKIE);
+        const cleanCookie = sanitizeCookieString(effEnv?.YT_COOKIE);
         const hasSapisid = /(?:^|;\s*)(?:__Secure-3P|__Secure-1P)?SAPISID=/.test(cleanCookie);
         return jsonResponse(
           {
             ok: true,
-            version: "4.8",
-            engine: "youtube-pro-live-ytcfg-twoway-v4.8",
+            version: "4.9.1",
+            engine: "youtube-pro-oauth-plus-cookie-v4.9.1",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -2411,7 +2416,7 @@ export default {
       const dbgMatch = path.match(/^\/api\/debug\/([a-zA-Z0-9_-]{11})$/);
       if (dbgMatch) {
         const vid = dbgMatch[1];
-        const { probes, hasSapisid, rtCfg } = await buildStreamProbes(vid, originBase, env);
+        const { probes, hasSapisid, rtCfg } = await buildStreamProbes(vid, originBase, effEnv);
         const results = await Promise.all(
           probes.map(async (p) => {
             const t0 = Date.now();
@@ -2437,7 +2442,7 @@ export default {
         return jsonResponse(
           {
             videoId: vid,
-            hasAuthCookie: Boolean(env?.YT_COOKIE),
+            hasAuthCookie: Boolean(effEnv?.YT_COOKIE),
             hasSapisid,
             sts: rtCfg.sts,
             webVersion: rtCfg.webVersion,
@@ -2461,9 +2466,9 @@ export default {
       if (dbgHistMatch) {
         const vid = dbgHistMatch[1];
         const testSec = Math.max(5, Number(url.searchParams.get("t")) || 35);
-        const cleanCookie = sanitizeCookieString(env?.YT_COOKIE);
+        const cleanCookie = sanitizeCookieString(effEnv?.YT_COOKIE);
         const hasSapisid = /(?:^|;\s*)(?:__Secure-3P|__Secure-1P)?SAPISID=/.test(cleanCookie);
-        const result = await reportWatchProgressToYouTube(vid, testSec, 0, "start", env);
+        const result = await reportWatchProgressToYouTube(vid, testSec, 0, "start", effEnv);
         return jsonResponse(
           {
             videoId: vid,
@@ -2569,7 +2574,7 @@ export default {
 
       if (path === "/api/auth/me" && request.method === "GET") {
         if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND" }, request, 503, 0);
-        const session = await authenticateCloudRequest(request, env);
+        const session = await authenticateCloudRequest(request, effEnv);
         if (!session) return jsonResponse({ error: "UNAUTHORIZED" }, request, 401, 0);
         return jsonResponse(
           { ok: true, user: { uid: session.uid, identifier: session.identifier, displayName: session.displayName } },
@@ -2581,7 +2586,7 @@ export default {
 
       if (path === "/api/cloud/state" && request.method === "GET") {
         if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND" }, request, 503, 0);
-        const session = await authenticateCloudRequest(request, env);
+        const session = await authenticateCloudRequest(request, effEnv);
         if (!session) return jsonResponse({ error: "UNAUTHORIZED" }, request, 401, 0);
         const raw = await env.SB_KV.get(`state:${session.uid}`);
         if (!raw) return jsonResponse({ ok: true, state: null, updatedAt: 0 }, request, 200, 0);
@@ -2593,7 +2598,7 @@ export default {
 
       if (path === "/api/cloud/state" && request.method === "PUT") {
         if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND" }, request, 503, 0);
-        const session = await authenticateCloudRequest(request, env);
+        const session = await authenticateCloudRequest(request, effEnv);
         if (!session) return jsonResponse({ error: "UNAUTHORIZED" }, request, 401, 0);
         const bodyText = await request.text();
         if (bodyText.length > 5 * 1024 * 1024) {
@@ -2617,7 +2622,7 @@ export default {
 
       if (path === "/api/cloud/snapshots" && request.method === "GET") {
         if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND" }, request, 503, 0);
-        const session = await authenticateCloudRequest(request, env);
+        const session = await authenticateCloudRequest(request, effEnv);
         if (!session) return jsonResponse({ error: "UNAUTHORIZED" }, request, 401, 0);
         const listed = await env.SB_KV.list({ prefix: `snap:${session.uid}:` });
         const snapshots = (listed.keys || [])
@@ -2629,7 +2634,7 @@ export default {
 
       if (path.startsWith("/api/cloud/snapshots/") && request.method === "GET") {
         if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND" }, request, 503, 0);
-        const session = await authenticateCloudRequest(request, env);
+        const session = await authenticateCloudRequest(request, effEnv);
         if (!session) return jsonResponse({ error: "UNAUTHORIZED" }, request, 401, 0);
         const snapKey = decodeURIComponent(path.slice("/api/cloud/snapshots/".length));
         if (!snapKey.startsWith(`snap:${session.uid}:`)) {
@@ -2655,10 +2660,10 @@ export default {
           return jsonResponse({ error: "Missing OAuth Bearer token" }, request, 401, 0);
         }
         const targetUrl = `https://www.googleapis.com/youtube/v3/${subPath}${url.search}`;
-        const method = ["GET", "POST", "DELETE"].includes(request.method) ? request.method : "GET";
+        const method = ["GET", "POST", "PUT", "DELETE"].includes(request.method) ? request.method : "GET";
         const upHeaders = { Authorization: authHeader, Accept: "application/json" };
         let upBody = undefined;
-        if (method === "POST") {
+        if (method === "POST" || method === "PUT") {
           upHeaders["Content-Type"] = request.headers.get("Content-Type") || "application/json";
           upBody = await request.text();
         }
@@ -2680,16 +2685,16 @@ export default {
       // 0.9. REAL-TIME YOUTUBE ACCOUNT WATCH HISTORY SYNC (/api/yt-history)
       // Fetches user's real YouTube Watch History (FEhistory, 2 pages = ~80-100 videos) with exact watched % & seconds!
       if (path === "/api/yt-history" && request.method === "GET") {
-        if (!env?.YT_COOKIE) {
+        if (!effEnv?.YT_COOKIE) {
           return jsonResponse({ ok: false, hasCookie: false, items: [], reason: "YT_COOKIE not set" }, request, 200, 0);
         }
         try {
-          const page1 = await ytInnerTubeSmart("browse", { browseId: "FEhistory", context: WEB_CONTEXT }, env, 5000);
+          const page1 = await ytInnerTubeSmart("browse", { browseId: "FEhistory", context: WEB_CONTEXT }, effEnv, 5000);
           let items = extractVideosFromBrowse(page1, originBase, null, 60);
           const cont = extractContinuationToken(page1);
           if (cont && items.length < 75) {
             try {
-              const page2 = await ytInnerTubeSmart("browse", { continuation: cont, context: WEB_CONTEXT }, env, 4200);
+              const page2 = await ytInnerTubeSmart("browse", { continuation: cont, context: WEB_CONTEXT }, effEnv, 4200);
               const more = extractVideosFromBrowse(page2, originBase, null, 50);
               const seen = new Set(items.map((x) => x.videoId));
               for (const m of more) {
@@ -2719,7 +2724,7 @@ export default {
 
       // 0.95. REAL-TIME NON-BLOCKING WATCH PROGRESS PUSH TO YOUTUBE (/api/yt-report-progress)
       if (path === "/api/yt-report-progress" && request.method === "POST") {
-        if (!env?.YT_COOKIE) {
+        if (!effEnv?.YT_COOKIE) {
           return jsonResponse({ ok: false, reason: "no_cookie" }, request, 200, 0);
         }
         const body = await request.json().catch(() => ({}));
@@ -2730,7 +2735,7 @@ export default {
         if (!/^[a-zA-Z0-9_-]{11}$/.test(vid)) {
           return jsonResponse({ ok: false, reason: "invalid_vid" }, request, 400, 0);
         }
-        const job = reportWatchProgressToYouTube(vid, curSec, durSec, st, env).catch(() => {});
+        const job = reportWatchProgressToYouTube(vid, curSec, durSec, st, effEnv).catch(() => {});
         if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(job);
         else await job;
         return jsonResponse({ ok: true, queued: true }, request, 200, 0);
@@ -2740,7 +2745,7 @@ export default {
       // 0.96. FULL YOUTUBE ACCOUNT READ SYNC (/api/yt-account-sync)
       // Dual-Path: Live ytcfg + /guide + Strict Authenticated InnerTube + Direct HTML ytInitialData Fallback!
       if (path === "/api/yt-account-sync" && request.method === "GET") {
-        const cleanCookie = sanitizeCookieString(env?.YT_COOKIE);
+        const cleanCookie = sanitizeCookieString(effEnv?.YT_COOKIE);
         const hasSapisid = /(?:^|;\s*)(?:__Secure-3P|__Secure-1P)?SAPISID=/.test(cleanCookie);
         if (!cleanCookie) {
           return jsonResponse({ ok: false, hasCookie: false, loggedIn: false, hasSapisid: false, reason: "YT_COOKIE not set" }, request, 200, 0);
@@ -2752,12 +2757,12 @@ export default {
 
           // 2. Parallel authenticated InnerTube calls (including /guide which holds ALL sidebar subscriptions & playlists!)
           const [guideRes, subsRes, plsRes, wlRes, likedRes, histRes] = await Promise.all([
-            ytInnerTubeAuthStrict("guide", {}, env, 4800),
-            ytInnerTubeAuthStrict("browse", { browseId: "FEchannels" }, env, 4800),
-            ytInnerTubeAuthStrict("browse", { browseId: "FEplaylist_aggregation" }, env, 4800),
-            ytInnerTubeAuthStrict("browse", { browseId: "VLWL" }, env, 4800),
-            ytInnerTubeAuthStrict("browse", { browseId: "VLLL" }, env, 4800),
-            ytInnerTubeAuthStrict("browse", { browseId: "FEhistory" }, env, 4800),
+            ytInnerTubeAuthStrict("guide", {}, effEnv, 4800),
+            ytInnerTubeAuthStrict("browse", { browseId: "FEchannels" }, effEnv, 4800),
+            ytInnerTubeAuthStrict("browse", { browseId: "FEplaylist_aggregation" }, effEnv, 4800),
+            ytInnerTubeAuthStrict("browse", { browseId: "VLWL" }, effEnv, 4800),
+            ytInnerTubeAuthStrict("browse", { browseId: "VLLL" }, effEnv, 4800),
+            ytInnerTubeAuthStrict("browse", { browseId: "FEhistory" }, effEnv, 4800),
           ]);
 
           // 3. Direct HTML ytInitialData fallbacks if any authenticated POST came back empty or loggedOut
@@ -2792,35 +2797,35 @@ export default {
           const htmlFallbacks = [];
           if (!subscriptions.length && cfg.loggedIn) {
             htmlFallbacks.push(
-              fetchAuthYouTubePageData("/feed/channels", env, 4500).then((p) => {
+              fetchAuthYouTubePageData("/feed/channels", effEnv, 4500).then((p) => {
                 if (p?.data) subscriptions = extractChannelsFromGuideOrBrowse(p.data, originBase, 80);
               })
             );
           }
           if (!playlists.length && cfg.loggedIn) {
             htmlFallbacks.push(
-              fetchAuthYouTubePageData("/feed/playlists", env, 4500).then((p) => {
+              fetchAuthYouTubePageData("/feed/playlists", effEnv, 4500).then((p) => {
                 if (p?.data) playlists = extractPlaylistsFromGuideOrBrowse(p.data, originBase, 60);
               })
             );
           }
           if (!watchLater.length && cfg.loggedIn) {
             htmlFallbacks.push(
-              fetchAuthYouTubePageData("/playlist?list=WL", env, 4500).then((p) => {
+              fetchAuthYouTubePageData("/playlist?list=WL", effEnv, 4500).then((p) => {
                 if (p?.data) watchLater = extractVideosFromBrowse(p.data, originBase, null, 80);
               })
             );
           }
           if (!likedVideos.length && cfg.loggedIn) {
             htmlFallbacks.push(
-              fetchAuthYouTubePageData("/playlist?list=LL", env, 4500).then((p) => {
+              fetchAuthYouTubePageData("/playlist?list=LL", effEnv, 4500).then((p) => {
                 if (p?.data) likedVideos = extractVideosFromBrowse(p.data, originBase, null, 80);
               })
             );
           }
           if (!rawHistory.length && cfg.loggedIn) {
             htmlFallbacks.push(
-              fetchAuthYouTubePageData("/feed/history", env, 4500).then((p) => {
+              fetchAuthYouTubePageData("/feed/history", effEnv, 4500).then((p) => {
                 if (p?.data) rawHistory = extractVideosFromBrowse(p.data, originBase, null, 80);
               })
             );
@@ -2830,7 +2835,7 @@ export default {
           // 4. Home feed & Real Personalized Mixes directly from authenticated `ytInitialData`!
           let homeData = cfg.initialHomeData;
           if (!homeData && cfg.loggedIn) {
-            const hRes = await ytInnerTubeAuthStrict("browse", { browseId: "FEwhat_to_watch" }, env, 4500);
+            const hRes = await ytInnerTubeAuthStrict("browse", { browseId: "FEwhat_to_watch" }, effEnv, 4500);
             homeData = hRes.data;
           }
           const mixes = homeData ? extractMixesFromBrowse(homeData, originBase, 16) : [];
@@ -2906,7 +2911,7 @@ export default {
         return cachedGet(request, ctx, 300, async () => {
           const settled = await Promise.allSettled(
             vids.map(async (vid) => {
-              const mix = await fetchYouTubeMixQueue(`RD${vid}`, vid, originBase, env);
+              const mix = await fetchYouTubeMixQueue(`RD${vid}`, vid, originBase, effEnv);
               if (!mix.items || mix.items.length < 3) return null;
               const artists = Array.from(new Set(mix.items.slice(0, 6).map((x) => x.channel).filter(Boolean))).slice(0, 3);
               return {
@@ -2930,7 +2935,7 @@ export default {
       // 0.97. FULL TWO-WAY REAL-TIME YOUTUBE ACCOUNT WRITE ACTIONS (/api/yt-action)
       // Mirrors Like, Unlike, Subscribe, Unsubscribe, Watch Later, Playlist Add/Remove & Create Playlist directly to YouTube!
       if (path === "/api/yt-action" && request.method === "POST") {
-        if (!env?.YT_COOKIE) {
+        if (!effEnv?.YT_COOKIE) {
           return jsonResponse({ ok: false, reason: "no_cookie" }, request, 200, 0);
         }
         const body = await request.json().catch(() => ({}));
@@ -2942,36 +2947,36 @@ export default {
         let result = { ok: false, reason: "unknown_action" };
 
         if (action === "like" && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
-          result = await ytInnerTubeAuthWrite("like/like", { target: { videoId } }, env);
+          result = await ytInnerTubeAuthWrite("like/like", { target: { videoId } }, effEnv);
         } else if (action === "unlike" && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
-          result = await ytInnerTubeAuthWrite("like/removelike", { target: { videoId } }, env);
+          result = await ytInnerTubeAuthWrite("like/removelike", { target: { videoId } }, effEnv);
         } else if (action === "subscribe" && /^UC[a-zA-Z0-9_-]{18,30}$/.test(channelId)) {
-          result = await ytInnerTubeAuthWrite("subscription/subscribe", { channelIds: [channelId] }, env);
+          result = await ytInnerTubeAuthWrite("subscription/subscribe", { channelIds: [channelId] }, effEnv);
         } else if (action === "unsubscribe" && /^UC[a-zA-Z0-9_-]{18,30}$/.test(channelId)) {
-          result = await ytInnerTubeAuthWrite("subscription/unsubscribe", { channelIds: [channelId] }, env);
+          result = await ytInnerTubeAuthWrite("subscription/unsubscribe", { channelIds: [channelId] }, effEnv);
         } else if (action === "watch_later_add" && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
           result = await ytInnerTubeAuthWrite(
             "browse/edit_playlist",
             { playlistId: "WL", actions: [{ action: "ACTION_ADD_VIDEO", addedVideoId: videoId }] },
-            env
+            effEnv
           );
         } else if (action === "watch_later_remove" && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
           result = await ytInnerTubeAuthWrite(
             "browse/edit_playlist",
             { playlistId: "WL", actions: [{ action: "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", removedVideoId: videoId }] },
-            env
+            effEnv
           );
         } else if (action === "playlist_add" && playlistId && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
           result = await ytInnerTubeAuthWrite(
             "browse/edit_playlist",
             { playlistId, actions: [{ action: "ACTION_ADD_VIDEO", addedVideoId: videoId }] },
-            env
+            effEnv
           );
         } else if (action === "playlist_remove" && playlistId && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
           result = await ytInnerTubeAuthWrite(
             "browse/edit_playlist",
             { playlistId, actions: [{ action: "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", removedVideoId: videoId }] },
-            env
+            effEnv
           );
         } else if (action === "playlist_create") {
           const title = String(body.title || "").trim();
@@ -2989,7 +2994,7 @@ export default {
           const created = await ytInnerTubeAuthWrite(
             "playlist/create",
             { title, privacyStatus: privacy, ...(videoIds.length ? { videoIds } : {}) },
-            env
+            effEnv
           );
           return jsonResponse(
             {
@@ -3014,7 +3019,7 @@ export default {
         const pid = mixMatch[1];
         const vid = (url.searchParams.get("v") || "").trim();
         return cachedGet(request, ctx, 180, async () => {
-          const mix = await fetchYouTubeMixQueue(pid, vid, originBase, env);
+          const mix = await fetchYouTubeMixQueue(pid, vid, originBase, effEnv);
           return jsonResponse(mix, request, 200, 180);
         });
       }
@@ -3025,7 +3030,7 @@ export default {
         const queriesParam = (url.searchParams.get("queries") || "").trim();
         const region = (url.searchParams.get("region") || "US").toUpperCase().slice(0, 2);
 
-        return cachedGet(request, ctx, 120, async () => {
+        return cachedGet(request, ctx, reqCookie ? 0 : 120, async () => {
           const subIds = subsParam
             .split(",")
             .map((s) => s.trim())
@@ -3039,12 +3044,12 @@ export default {
 
           const PARAMS_VIDEOS = "EgZ2aWRlb3PyBgQKAjoA";
           let realHomeMixes = [];
-          const realHomePromise = env?.YT_COOKIE
-            ? getAuthenticatedYouTubeConfig(env.YT_COOKIE, false)
+          const realHomePromise = effEnv?.YT_COOKIE
+            ? getAuthenticatedYouTubeConfig(effEnv.YT_COOKIE, false)
                 .then(async (cfg) => {
                   let d = cfg.initialHomeData;
                   if (!d && cfg.loggedIn) {
-                    const r = await ytInnerTubeAuthStrict("browse", { browseId: "FEwhat_to_watch" }, env, 3400);
+                    const r = await ytInnerTubeAuthStrict("browse", { browseId: "FEwhat_to_watch" }, effEnv, 3400);
                     d = r.data;
                   }
                   if (!d) return [];
@@ -3057,12 +3062,12 @@ export default {
           const tasks = [
             realHomePromise,
             ...subIds.map(async (cid) => {
-              const d = await ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_VIDEOS, context: WEB_CONTEXT }, env, 3200);
+              const d = await ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_VIDEOS, context: WEB_CONTEXT }, effEnv, 3200);
               const chInfo = extractChannelHeaderInfo(d, cid, originBase);
               return extractVideosFromBrowse(d, originBase, chInfo, 8);
             }),
             ...queryList.map(async (q) => {
-              const d = await ytInnerTubeSmart("search", { query: q, params: "EgIQAQ==", context: WEB_CONTEXT }, env, 3200);
+              const d = await ytInnerTubeSmart("search", { query: q, params: "EgIQAQ==", context: WEB_CONTEXT }, effEnv, 3200);
               return extractVideosFromBrowse(d, originBase, null, 12);
             }),
           ];
@@ -3070,7 +3075,7 @@ export default {
           if (!tasks.length) {
             const clientCtx = { client: { ...WEB_CONTEXT.client, gl: region } };
             tasks.push(
-              ytInnerTubeSmart("browse", { browseId: "FEtrending", context: clientCtx }, env, 3200)
+              ytInnerTubeSmart("browse", { browseId: "FEtrending", context: clientCtx }, effEnv, 3200)
                 .then((d) => extractVideosFromBrowse(d, originBase, null, 32))
             );
           }
@@ -3206,7 +3211,7 @@ export default {
             if (sp) body.params = sp;
           }
 
-          const data = await ytInnerTubeSmart("search", body, env, 4800);
+          const data = await ytInnerTubeSmart("search", body, effEnv, 4800);
           const nodes = collectRenderers(data, ["videoRenderer", "channelRenderer", "playlistRenderer", "radioRenderer", "lockupViewModel"]);
           const seenVid = new Set();
           const seenCh = new Set();
@@ -3261,7 +3266,7 @@ export default {
         const vid = watchMatch[1];
         const cont = (url.searchParams.get("continuation") || "").trim();
         return cachedGet(request, ctx, 180, async () => {
-          const meta = await fetchWatchMetadata(vid, originBase, env, cont);
+          const meta = await fetchWatchMetadata(vid, originBase, effEnv, cont);
           return jsonResponse(meta, request, 200, 180);
         });
       }
@@ -3272,7 +3277,7 @@ export default {
         const vid = stMatch[1];
         const bypass = url.searchParams.get("fresh") === "1";
         return cachedGet(request, ctx, bypass ? 0 : 300, async () => {
-          const winner = await resolveBestStream(vid, originBase, env);
+          const winner = await resolveBestStream(vid, originBase, effEnv);
           return jsonResponse(winner, request, 200, 300);
         });
       }
@@ -3284,7 +3289,7 @@ export default {
         const vid = capMatch[1];
         return cachedGet(request, ctx, 600, async () => {
           try {
-            const rtCfg = await getYouTubeRuntimeConfig(env?.YT_COOKIE || "");
+            const rtCfg = await getYouTubeRuntimeConfig(effEnv?.YT_COOKIE || "");
             const data = await ytInnerTubeSmart(
               "player",
               {
@@ -3306,7 +3311,7 @@ export default {
                 contentCheckOk: true,
                 racyCheckOk: true,
               },
-              env,
+              effEnv,
               4500
             );
             const subtitles = extractCaptionTracks(data, originBase);
@@ -3485,7 +3490,7 @@ export default {
 
           // Continuation pagination for any tab (Load More!)
           if (continuation) {
-            const data = await ytInnerTubeSmart("browse", { continuation, context: WEB_CONTEXT }, env, 4800);
+            const data = await ytInnerTubeSmart("browse", { continuation, context: WEB_CONTEXT }, effEnv, 4800);
             const nextCont = extractContinuationToken(data);
             if (tab === "playlists") {
               return jsonResponse({ playlists: extractPlaylistsFromBrowse(data, originBase, null, 48), continuation: nextCont }, request, 200, 240);
@@ -3557,7 +3562,7 @@ export default {
 
           // Default `all` or `videos`: Fetch Videos + Playlists + Shorts IN PARALLEL!
           const [vidData, plData, shData] = await Promise.all([
-            ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_VIDEOS, context: WEB_CONTEXT }, env, 4800),
+            ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_VIDEOS, context: WEB_CONTEXT }, effEnv, 4800),
             tab === "all"
               ? ytInnerTube("browse", { browseId: cid, params: PARAMS_PLAYLISTS, context: WEB_CONTEXT }, {}, 5000, true).catch(() => null)
               : Promise.resolve(null),
@@ -3573,7 +3578,7 @@ export default {
             const sortTok = findSortContinuationToken(vidData, sort);
             if (sortTok) {
               try {
-                finalVidData = await ytInnerTubeSmart("browse", { continuation: sortTok, context: WEB_CONTEXT }, env, 4800);
+                finalVidData = await ytInnerTubeSmart("browse", { continuation: sortTok, context: WEB_CONTEXT }, effEnv, 4800);
               } catch {}
             }
           }
@@ -3632,7 +3637,7 @@ export default {
           )
         ).slice(0, 25);
         if (!ids.length) return jsonResponse({ updates: [] }, request, 200, 60);
-        return cachedGet(request, ctx, 120, async () => {
+        return cachedGet(request, ctx, reqCookie ? 0 : 120, async () => {
           const settled = await Promise.all(ids.map((cid) => fetchChannelLatestRssSummary(cid)));
           const updates = settled.filter(Boolean);
           return jsonResponse({ updates, checkedAt: Date.now() }, request, 200, 120);
@@ -3647,13 +3652,13 @@ export default {
         const continuation = (url.searchParams.get("continuation") || "").trim();
         return cachedGet(request, ctx, 240, async () => {
           if (!continuation && isMixPlaylistId(plId)) {
-            const mix = await fetchYouTubeMixQueue(plId, startVid, originBase, env);
+            const mix = await fetchYouTubeMixQueue(plId, startVid, originBase, effEnv);
             return jsonResponse(mix, request, 200, 180);
           }
           const body = continuation
             ? { continuation, context: WEB_CONTEXT }
             : { browseId: plId.startsWith("VL") ? plId : `VL${plId}`, context: WEB_CONTEXT };
-          const data = await ytInnerTubeSmart("browse", body, env, 4800);
+          const data = await ytInnerTubeSmart("browse", body, effEnv, 4800);
           const title =
             data?.metadata?.playlistMetadataRenderer?.title ||
             textOf(collectRenderers(data, ["playlistHeaderRenderer"])[0]?.data?.title) ||
