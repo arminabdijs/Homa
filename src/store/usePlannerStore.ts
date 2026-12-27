@@ -581,7 +581,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         replaceState: (next, syncToCloud = false) => {
           const normalized = normalizeState(next);
           persistStateLocally(normalized);
-          applyThemeToDom(normalized.settings.theme);
+          applyThemeDom(normalized.settings.theme);
           setPreferredTimezone(normalized.settings.timezone || "auto");
           set({ data: normalized });
           if (syncToCloud) scheduleUniversalPush();

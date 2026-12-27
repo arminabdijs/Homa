@@ -3910,7 +3910,7 @@ export const YouTubeView: React.FC = () => {
                           {ytQueue.items.map((it, idx) => {
                             const isNow = watchItem.videoId === it.videoId;
                             const qBidi = getBidiTextClasses(it.title);
-                            const qPct = getVideoWatchPercent(it.videoId);
+                            const qPct = getWatchPercent(it.videoId, it.durationSec || 0, 0);
                             const qThumb = getFastThumbnailUrl(it.videoId || "", ytMode, data.settings.ytProxyUrl) || it.thumbnail;
                             return (
                               <button
