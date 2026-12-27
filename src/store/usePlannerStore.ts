@@ -48,7 +48,7 @@ import { connectYouTubeAccount, getStoredProfile, getYouTubeAccessToken, hasYouT
 import { getUniversalUser, initUniversalAuth, loginUniversalAccount, logoutUniversalAccount, registerUniversalAccount, scheduleUniversalPush } from "../lib/universalAuth";
 import { playAlarmLoop, stopAlarm } from "../lib/audio";
 import { deleteLocalMediaFile } from "../lib/mediaVault";
-import { fetchYouTubeOAuthSync, reportYouTubeWatchProgress, sendYouTubeAccountAction, videoCardToMediaItem, type FullYouTubeAccountSyncResult } from "../lib/youtube";
+import { fetchYouTubeOAuthSync, sendYouTubeAccountAction, videoCardToMediaItem, type FullYouTubeAccountSyncResult } from "../lib/youtube";
 import { decryptPayload, isEncryptedEnvelope, safeJsonParse } from "../lib/security";
 
 const TIMER_STORAGE_KEY = "sb_os_v2_timer";
@@ -2076,10 +2076,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         }
       });
       get().addToast(currentlyWatched ? "نشان «دیده شده» برداشته شد." : "به عنوان «دیده شده» علامت‌گذاری شد.");
-      if (!currentlyWatched && item.videoId) {
-        const dur = item.durationSec || 60;
-        reportYouTubeWatchProgress(item.videoId, dur, dur, "mark_watched", get().data.settings.ytProxyUrl);
-      }
+
     },
 
     applySubscriptionUpdates(updates) {
@@ -2358,7 +2355,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         get().addToast(`به پلی‌لیست «${playlistTitle || "یوتیوب"}» در اکانت یوتیوب شما اضافه شد!`);
         return true;
       }
-      get().addToast("ثبت در پلی‌لیست یوتیوب ناموفق بود (کوکی YT_COOKIE ورکر را بررسی کنید).", { type: "warn" });
+      get().addToast("برای ثبت مستقیم در پلی‌لیست یوتیوب، ابتدا از بخش «اتصال اکانت یوتیوب» به YouTube API متصل شوید.", { type: "warn" });
       return false;
     },
 

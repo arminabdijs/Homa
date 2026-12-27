@@ -47,7 +47,6 @@ import {
   fetchYouTubeCaptions,
   formatDuration,
   getFastThumbnailUrl,
-  reportYouTubeWatchProgress,
   resolveYouTubePlayable,
   type ResolvedYouTubeStream,
   type SubtitleCue,
@@ -1216,7 +1215,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           const d = durRef.current || item.durationSec || 0;
           const c = Math.max(1, curTimeRef.current || resumeStartRef.current || 1);
           recordVideoWatchProgress(item.videoId, c, d);
-          reportYouTubeWatchProgress(item.videoId, c, d, "start", ytProxyUrl);
         }
       };
 
@@ -1255,7 +1253,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (item.videoId && curTimeRef.current > 1) {
             const d = durRef.current || item.durationSec || 0;
             recordVideoWatchProgress(item.videoId, curTimeRef.current, d);
-            reportYouTubeWatchProgress(item.videoId, curTimeRef.current, d, "paused", ytProxyUrl);
           }
         } else if (st === 0 && !adActiveRef.current && hasRealStartedLocal && !endedFiredRef.current) {
           endedFiredRef.current = true;
@@ -1263,7 +1260,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (item.videoId) {
             const d = durRef.current || item.durationSec || curTimeRef.current || 60;
             recordVideoWatchProgress(item.videoId, d, d);
-            reportYouTubeWatchProgress(item.videoId, d, d, "ended", ytProxyUrl);
           }
           triggerNextOrEnd();
         }
@@ -1439,11 +1435,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             // Early 5-second confirmation ping so YouTube registers the view & resume % immediately!
             lastSaveTs = now;
             recordVideoWatchProgress(item.videoId, info.currentTime, d);
-            reportYouTubeWatchProgress(item.videoId, info.currentTime, d, "playing", ytProxyUrl);
           } else if (item.videoId && info.currentTime > 1.5 && now - lastSaveTs > 12000) {
             lastSaveTs = now;
             recordVideoWatchProgress(item.videoId, info.currentTime, d);
-            reportYouTubeWatchProgress(item.videoId, info.currentTime, d, "playing", ytProxyUrl);
           }
         }
         if (typeof info.playerState === "number") {
@@ -1456,7 +1450,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (document.visibilityState === "hidden" && !adActiveRef.current && item.videoId && curTimeRef.current > 1.5) {
         const d = durRef.current || item.durationSec || 0;
         recordVideoWatchProgress(item.videoId, curTimeRef.current, d);
-        reportYouTubeWatchProgress(item.videoId, curTimeRef.current, d, "paused", ytProxyUrl);
       }
     };
     window.addEventListener("message", onMessage);
@@ -1468,7 +1461,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (!adActiveRef.current && item.videoId && curTimeRef.current > 1.5) {
         const d = durRef.current || item.durationSec || 0;
         recordVideoWatchProgress(item.videoId, curTimeRef.current, d);
-        reportYouTubeWatchProgress(item.videoId, curTimeRef.current, d, "paused", ytProxyUrl);
       }
     };
   }, [useOfficialEmbed, item.videoId, item.durationSec, reloadTick, pipActive]);
@@ -1726,7 +1718,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setMediaProgress(clamped, dur);
       if (item.videoId) {
         recordVideoWatchProgress(item.videoId, clamped, dur);
-        reportYouTubeWatchProgress(item.videoId, clamped, dur, "seek", ytProxyUrl);
       }
     }
   };
@@ -1956,13 +1947,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               if (d.currentTime > 1.5 && now - lastPipSave > 8000) {
                 lastPipSave = now;
                 recordVideoWatchProgress(d.videoId, d.currentTime, lastPipDur || item.durationSec || 0);
-                reportYouTubeWatchProgress(d.videoId, d.currentTime, lastPipDur || item.durationSec || 0, "playing", ytProxyUrl);
               }
             }
           } else if (d.type === "sb-pip-ended" && d.videoId) {
             const finalD = lastPipDur || item.durationSec || lastPipSec || 60;
             recordVideoWatchProgress(d.videoId, finalD, finalD);
-            reportYouTubeWatchProgress(d.videoId, finalD, finalD, "ended", ytProxyUrl);
             if (onNextRef.current) onNextRef.current();
             else if (onEndedRef.current) onEndedRef.current();
           }
@@ -1983,7 +1972,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           resumeStartRef.current = Math.floor(lastPipSec);
           if (item.videoId && lastPipSec > 1.5) {
             recordVideoWatchProgress(item.videoId, lastPipSec, lastPipDur || item.durationSec || 0);
-            reportYouTubeWatchProgress(item.videoId, lastPipSec, lastPipDur || item.durationSec || 0, "paused", ytProxyUrl);
           }
           setPipActive(false);
         });
@@ -2200,7 +2188,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setMediaProgress(cur, dur);
       if (item.videoId && (intSec === 5 || (intSec > 2 && intSec % 10 === 0))) {
         recordVideoWatchProgress(item.videoId, cur, dur);
-        reportYouTubeWatchProgress(item.videoId, cur, dur, "playing", ytProxyUrl);
       }
     }
   };
@@ -2566,24 +2553,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   try { e.currentTarget.currentTime = resumeStartRef.current; } catch {}
                 }
               }}
-              onPlay={(e) => {
-                setMediaPlaying(true);
-                if (item.videoId) {
-                  reportYouTubeWatchProgress(
-                    item.videoId,
-                    e.currentTarget.currentTime || 0,
-                    e.currentTarget.duration || item.durationSec || 0,
-                    "start",
-                    ytProxyUrl
-                  );
-                }
-              }}
+              onPlay={() => setMediaPlaying(true)}
               onPause={(e) => {
                 setMediaPlaying(false);
                 if (item.videoId && e.currentTarget.currentTime > 1.5) {
                   const dur = e.currentTarget.duration || item.durationSec || 0;
                   recordVideoWatchProgress(item.videoId, e.currentTarget.currentTime, dur);
-                  reportYouTubeWatchProgress(item.videoId, e.currentTarget.currentTime, dur, "paused", ytProxyUrl);
                 }
               }}
               onTimeUpdate={(e) => handleNativeTimeUpdate(e.currentTarget)}
@@ -2591,7 +2566,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 if (item.videoId) {
                   const d = videoRef.current?.duration || item.durationSec || 60;
                   recordVideoWatchProgress(item.videoId, d, d);
-                  reportYouTubeWatchProgress(item.videoId, d, d, "ended", ytProxyUrl);
                 }
                 triggerNextOrEnd();
               }}

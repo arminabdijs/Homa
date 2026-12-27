@@ -1,4 +1,3 @@
-import { getUniversalSession } from "./universalAuth";
 import type { MediaItem, YouTubeEngineMode } from "../types/planner";
 import { PUBLIC_INVIDIOUS_INSTANCES, PUBLIC_PIPED_INSTANCES, SITE_YT_PROXY_URL } from "./ytConfig";
 import { sanitizeUrl } from "./security";
@@ -141,6 +140,18 @@ export interface ResolvedYouTubeStream {
 // =========================================================================
 const memCache = new Map<string, { value: unknown; expiresAt: number }>();
 const SS_CACHE_PREFIX = "sb_ytc_v4:";
+
+export function clearYouTubeClientCache(): void {
+  memCache.clear();
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith(SS_CACHE_PREFIX)) keys.push(k);
+    }
+    for (const k of keys) sessionStorage.removeItem(k);
+  } catch {}
+}
 
 function cacheGet<T>(key: string): T | null {
   const hit = memCache.get(key);
@@ -360,80 +371,6 @@ export function formatCompactCount(num?: number): string {
   return toFaDigits(num);
 }
 
-
-const LOCAL_YT_COOKIE_KEY = "sb_local_yt_cookie_v1";
-
-export function getLocalYouTubeCookie(): string {
-  try {
-    return (localStorage.getItem(LOCAL_YT_COOKIE_KEY) || "").trim();
-  } catch {
-    return "";
-  }
-}
-
-export function setLocalYouTubeCookie(raw: string): void {
-  const clean = String(raw || "")
-    .replace(/^cookie:\s*/i, "")
-    .replace(/[\r\n]+/g, " ")
-    .trim();
-  try {
-    if (clean) localStorage.setItem(LOCAL_YT_COOKIE_KEY, clean);
-    else localStorage.removeItem(LOCAL_YT_COOKIE_KEY);
-  } catch {}
-}
-
-function getYouTubeWorkerHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  const out: Record<string, string> = { ...extra };
-  const ck = getLocalYouTubeCookie();
-  if (ck) out["X-YT-Cookie"] = ck;
-  const sess = getUniversalSession();
-  if (sess?.token && sess.user.mode === "cloud" && !out["Authorization"]) {
-    out["Authorization"] = `Bearer ${sess.token}`;
-  }
-  return out;
-}
-
-export async function saveCloudYouTubeCookie(
-  rawCookie: string,
-  userProxyUrl?: string
-): Promise<{ ok: boolean; loggedIn?: boolean; hasSapisid?: boolean; cloudSaved?: boolean }> {
-  setLocalYouTubeCookie(rawCookie);
-  const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const sess = getUniversalSession();
-  if (!proxy || !sess?.token || sess.user.mode !== "cloud" || !navigator.onLine) {
-    return { ok: true, cloudSaved: false };
-  }
-  try {
-    const res = await fetch(`${proxy}/api/cloud/yt-cookie`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${sess.token}`,
-      },
-      body: JSON.stringify({ cookie: rawCookie }),
-    });
-    if (!res.ok) return { ok: true, cloudSaved: false };
-    const d = (await res.json()) as { ok?: boolean; loggedIn?: boolean; hasSapisid?: boolean };
-    return { ok: Boolean(d.ok), loggedIn: d.loggedIn, hasSapisid: d.hasSapisid, cloudSaved: true };
-  } catch {
-    return { ok: true, cloudSaved: false };
-  }
-}
-
-async function fetchJsonWithAuthTimeout<T>(url: string, timeoutMs = 8000): Promise<T> {
-  const ctrl = new AbortController();
-  const id = window.setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      headers: getYouTubeWorkerHeaders(),
-      signal: ctrl.signal,
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return (await res.json()) as T;
-  } finally {
-    window.clearTimeout(id);
-  }
-}
 
 function parseIsoDurationSec(iso?: string): number {
   if (!iso) return 0;
@@ -782,13 +719,8 @@ async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T> {
   const ctrl = new AbortController();
   const id = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    // Attach YouTube Cookie + Cloud Session JWT whenever calling our own Cloudflare Worker proxy
-    // so Home, Search, Channels, Playlists & Related return REAL YouTube watched % bars!
-    const isWorkerCall = url.includes("/api/") && (url.includes("workers.dev") || url.includes(DEFAULT_YT_PROXY_URL));
-    const res = await fetch(url, {
-      ...(isWorkerCall ? { headers: getYouTubeWorkerHeaders() } : {}),
-      signal: ctrl.signal,
-    });
+    // Pure header-free GET -> CORS Simple Request (ZERO OPTIONS preflight -> 2x faster TTFB!)
+    const res = await fetch(url, { signal: ctrl.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as T;
   } finally {
@@ -1232,7 +1164,7 @@ export async function fetchYouTubeCaptions(
   const cached = cacheGet<YouTubeSubtitleTrack[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {
-    const d = await fetchJsonWithAuthTimeout<{ subtitles?: YouTubeSubtitleTrack[] }>(
+    const d = await fetchJsonTimeout<{ subtitles?: YouTubeSubtitleTrack[] }>(
       `${proxy}/api/captions/${encodeURIComponent(videoId)}`,
       9500
     );
@@ -1360,105 +1292,6 @@ export async function fetchWatchDetails(
 /**
  * Fetches user's REAL YouTube Watch History (FEhistory) with exact watched percentages & timestamps!
  */
-export async function fetchRealYouTubeHistory(
-  userProxyUrl?: string
-): Promise<{ ok: boolean; hasCookie: boolean; items: YouTubeVideoCard[] }> {
-  const proxy = getEffectiveProxyUrl(userProxyUrl);
-  if (!proxy) return { ok: false, hasCookie: false, items: [] };
-  try {
-    const d = await fetchJsonWithAuthTimeout<{ ok?: boolean; hasCookie?: boolean; items?: YouTubeVideoCard[] }>(
-      `${proxy}/api/yt-history`,
-      12000
-    );
-    return {
-      ok: Boolean(d?.ok),
-      hasCookie: Boolean(d?.hasCookie),
-      items: Array.isArray(d?.items) ? d.items : [],
-    };
-  } catch {
-    return { ok: false, hasCookie: false, items: [] };
-  }
-}
-
-/**
- * Non-blocking real-time watch progress reporter back to YouTube account (works even if 3rd-party cookies are blocked or in Relay mode).
- */
-const lastReportedMap = new Map<string, { sec: number; ts: number }>();
-export interface YouTubeTwoWaySyncStatus {
-  ok: boolean;
-  hasCookie: boolean;
-  hasSapisid: boolean;
-  loggedIn: boolean;
-  hasBrandAccount?: boolean;
-  canReadHistory: boolean;
-  canWriteHistory: boolean;
-  historyCount: number;
-  samplePartialCount?: number;
-  reason?: string;
-}
-
-export async function fetchYouTubeTwoWayStatus(userProxyUrl?: string): Promise<YouTubeTwoWaySyncStatus> {
-  const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const empty: YouTubeTwoWaySyncStatus = {
-    ok: false,
-    hasCookie: false,
-    hasSapisid: false,
-    loggedIn: false,
-    canReadHistory: false,
-    canWriteHistory: false,
-    historyCount: 0,
-    reason: "آدرس سرور رله تنظیم نشده است.",
-  };
-  if (!proxy) return empty;
-  try {
-    const d = await fetchJsonWithAuthTimeout<Partial<YouTubeTwoWaySyncStatus>>(`${proxy}/api/yt-sync-status`, 9500);
-    return {
-      ok: Boolean(d?.ok),
-      hasCookie: Boolean(d?.hasCookie),
-      hasSapisid: Boolean(d?.hasSapisid),
-      loggedIn: Boolean(d?.loggedIn),
-      hasBrandAccount: Boolean(d?.hasBrandAccount),
-      canReadHistory: Boolean(d?.canReadHistory),
-      canWriteHistory: Boolean(d?.canWriteHistory),
-      historyCount: Number(d?.historyCount) || 0,
-      samplePartialCount: Number(d?.samplePartialCount) || 0,
-      reason: d?.reason,
-    };
-  } catch {
-    return { ...empty, reason: "خطا در برقراری ارتباط با ورکر کلودفلر." };
-  }
-}
-
-export function reportYouTubeWatchProgress(
-  videoId: string,
-  currentTime: number,
-  durationSec: number,
-  state: "start" | "playing" | "seek" | "paused" | "ended" | "mark_watched",
-  userProxyUrl?: string
-): void {
-  const proxy = getEffectiveProxyUrl(userProxyUrl);
-  if (!proxy || !videoId) return;
-  const now = Date.now();
-  const prev = lastReportedMap.get(videoId);
-  if (state === "playing" && prev && now - prev.ts < 5500 && Math.abs(prev.sec - currentTime) < 4) {
-    return;
-  }
-  lastReportedMap.set(videoId, { sec: currentTime, ts: now });
-  if (lastReportedMap.size > 120) lastReportedMap.clear();
-
-  fetch(`${proxy}/api/yt-report-progress`, {
-    method: "POST",
-    headers: getYouTubeWorkerHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({
-      videoId,
-      currentTime: Math.max(0, Math.floor(currentTime)),
-      durationSec: Math.max(0, Math.floor(durationSec)),
-      state,
-    }),
-    keepalive: true,
-  }).catch(() => {});
-}
-
 /**
  * Single-request Turbo Home Feed via Cloudflare Worker (/api/home-feed).
  */
@@ -1480,7 +1313,7 @@ export async function fetchTurboHomeFeed(
     const params = new URLSearchParams({ region });
     if (subs) params.set("subs", subs);
     if (qsStr) params.set("queries", qsStr);
-    const d = await fetchJsonWithAuthTimeout<{ items?: YouTubeVideoCard[]; mixes?: YouTubePlaylistCard[] }>(
+    const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[]; mixes?: YouTubePlaylistCard[] }>(
       `${proxy}/api/home-feed?${params.toString()}`,
       5500
     );
@@ -1508,7 +1341,7 @@ export async function fetchYouTubeMix(
 
   try {
     const qs = vid ? `?v=${encodeURIComponent(vid)}` : "";
-    const d = await fetchJsonWithAuthTimeout<{
+    const d = await fetchJsonTimeout<{
       playlistId?: string;
       title?: string;
       channel?: string;
@@ -1551,50 +1384,6 @@ export interface FullYouTubeAccountSyncResult {
   error?: string;
 }
 
-export async function fetchFullYouTubeAccountSync(
-  userProxyUrl?: string,
-  forceFresh = false
-): Promise<FullYouTubeAccountSyncResult> {
-  const empty: FullYouTubeAccountSyncResult = {
-    ok: false,
-    hasCookie: false,
-    loggedIn: false,
-    subscriptions: [],
-    playlists: [],
-    watchLater: [],
-    likedVideos: [],
-    history: [],
-    mixes: [],
-    homeVideos: [],
-  };
-  const proxy = getEffectiveProxyUrl(userProxyUrl);
-  if (!proxy) return empty;
-  try {
-    const qs = forceFresh ? "?fresh=1" : "";
-    const d = await fetchJsonWithAuthTimeout<Partial<FullYouTubeAccountSyncResult>>(`${proxy}/api/yt-account-sync${qs}`, 11500);
-    return {
-      ok: Boolean(d?.ok),
-      hasCookie: Boolean(d?.hasCookie),
-      hasSapisid: Boolean(d?.hasSapisid),
-      loggedIn: Boolean(d?.loggedIn),
-      hasBrandAccount: Boolean(d?.hasBrandAccount),
-      reason: d?.reason,
-      syncedAt: d?.syncedAt,
-      counts: d?.counts,
-      subscriptions: Array.isArray(d?.subscriptions) ? d.subscriptions : [],
-      playlists: Array.isArray(d?.playlists) ? d.playlists : [],
-      watchLater: Array.isArray(d?.watchLater) ? d.watchLater : [],
-      likedVideos: Array.isArray(d?.likedVideos) ? d.likedVideos : [],
-      history: Array.isArray(d?.history) ? d.history : [],
-      mixes: Array.isArray(d?.mixes) ? d.mixes : [],
-      homeVideos: Array.isArray(d?.homeVideos) ? d.homeVideos : [],
-      error: d?.error,
-    };
-  } catch {
-    return empty;
-  }
-}
-
 export async function fetchAutoGeneratedMixes(
   seedVideoIds: string[],
   userProxyUrl?: string,
@@ -1614,7 +1403,7 @@ export async function fetchAutoGeneratedMixes(
     const qs = new URLSearchParams();
     if (clean.length) qs.set("vids", clean.join(","));
     if (cleanCh.length) qs.set("channels", cleanCh.join("|"));
-    const d = await fetchJsonWithAuthTimeout<{ mixes?: YouTubePlaylistCard[] }>(
+    const d = await fetchJsonTimeout<{ mixes?: YouTubePlaylistCard[] }>(
       `${proxy}/api/auto-mixes?${qs.toString()}`,
       9500
     );
@@ -1657,7 +1446,7 @@ export async function fetchSmartPlaylistDiscovery(
     const params = new URLSearchParams();
     if (cleanQ.length) params.set("queries", cleanQ.join("|"));
     if (cleanV.length) params.set("vids", cleanV.join(","));
-    const d = await fetchJsonWithAuthTimeout<Partial<SmartPlaylistDiscoveryResult>>(
+    const d = await fetchJsonTimeout<Partial<SmartPlaylistDiscoveryResult>>(
       `${proxy}/api/smart-playlist-discover?${params.toString()}`,
       9500
     );
@@ -1685,37 +1474,13 @@ export async function sendYouTubeAccountAction(
   payload: YouTubeWriteActionPayload,
   userProxyUrl?: string
 ): Promise<{ ok: boolean; playlistId?: string; reason?: string }> {
-  // 1. Official Google YouTube OAuth v3 (works for Like, Subscribe, Create Playlist, Add to Playlist!)
+  // Official per-user Google YouTube Data API v3 OAuth (100% scalable & private for 1M+ users)
   const oauthTok = await getYouTubeAccessToken(false).catch(() => null);
-  if (oauthTok && payload.action !== "watch_later_add" && payload.action !== "watch_later_remove") {
-    const oauthRes = await sendYouTubeOAuthAction(oauthTok, payload, userProxyUrl);
-    if (oauthRes.ok) {
-      return { ok: true, playlistId: oauthRes.playlistId };
-    }
+  if (!oauthTok || payload.action === "watch_later_add" || payload.action === "watch_later_remove") {
+    return { ok: false, reason: "oauth_not_connected" };
   }
-
-  // 2. Cloudflare Worker InnerTube Action (`X-YT-Cookie` or Worker `env.YT_COOKIE`)
-  const proxy = getEffectiveProxyUrl(userProxyUrl);
-  if (!proxy) return { ok: false, reason: "no_proxy" };
-  try {
-    const ctrl = new AbortController();
-    const tid = window.setTimeout(() => ctrl.abort(), 6500);
-    try {
-      const res = await fetch(`${proxy}/api/yt-action`, {
-        method: "POST",
-        headers: getYouTubeWorkerHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify(payload),
-        signal: ctrl.signal,
-        keepalive: true,
-      });
-      const d = (await res.json().catch(() => ({}))) as { ok?: boolean; playlistId?: string; reason?: string };
-      return { ok: Boolean(d?.ok), playlistId: d?.playlistId, reason: d?.reason };
-    } finally {
-      window.clearTimeout(tid);
-    }
-  } catch (e) {
-    return { ok: false, reason: String(e) };
-  }
+  const oauthRes = await sendYouTubeOAuthAction(oauthTok, payload, userProxyUrl);
+  return { ok: Boolean(oauthRes.ok), playlistId: oauthRes.playlistId, reason: oauthRes.reason };
 }
 
 
@@ -2004,7 +1769,7 @@ export async function fetchYouTubePlaylistItems(
   if (proxy) {
     try {
       const qs = sv ? `?v=${encodeURIComponent(sv)}` : "";
-      const d = await fetchJsonWithAuthTimeout<{ title?: string; channel?: string; isMix?: boolean; items?: YouTubeVideoCard[] }>(
+      const d = await fetchJsonTimeout<{ title?: string; channel?: string; isMix?: boolean; items?: YouTubeVideoCard[] }>(
         `${proxy}/api/playlists/${encodeURIComponent(playlistId)}${qs}`,
         9000
       );
@@ -2071,7 +1836,7 @@ export async function resolveYouTubePlayable(
   // Primary: Cloudflare Worker v3.0 (already races 3 InnerTube clients + Piped/Invidious!)
   if (proxy) {
     try {
-      const d = await fetchJsonWithAuthTimeout<Partial<ResolvedYouTubeStream>>(
+      const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
         `${proxy}/api/streams/${encodeURIComponent(videoId)}${bypassCache ? "?fresh=1" : ""}`,
         10500
       );
