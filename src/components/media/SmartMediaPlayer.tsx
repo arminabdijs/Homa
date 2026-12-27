@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   EyeOff,
+  FastForward,
   Gauge,
   Headphones,
   Loader2,
@@ -402,6 +403,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const curTimeRef = useRef<number>(0);
   const durRef = useRef<number>(item.durationSec || 0);
+  const maxMainDurRef = useRef<number>(item.durationSec || 0);
+  const lastSeekAtRef = useRef<number>(0);
+  const manualAdTimerRef = useRef<number | null>(null);
   const stateRef = useRef<number>(-1);
   const mpPlayingRef = useRef<boolean>(mpPlaying);
   mpPlayingRef.current = mpPlaying;
@@ -441,6 +445,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [ytIframeLoaded, setYtIframeLoaded] = useState(false);
   const [hasRealVideoStarted, setHasRealVideoStarted] = useState(false);
   const [isAdPlaying, setIsAdPlaying] = useState(false);
+  const [manualAdMode, setManualAdMode] = useState(false);
   const [bufferedSec, setBufferedSec] = useState(0);
 
   // Unified Cinema HUD, Settings, Subtitles, PiP, Fullscreen, Quick Note
@@ -590,6 +595,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setYtIframeLoaded(false);
     setHasRealVideoStarted(false);
     setIsAdPlaying(false);
+    setManualAdMode(false);
+    if (manualAdTimerRef.current) { window.clearTimeout(manualAdTimerRef.current); manualAdTimerRef.current = null; }
     setBufferedSec(0);
     setAutoNextCountdown(null);
     setSettingsOpen(false);
@@ -606,6 +613,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     lastUiTickSecRef.current = -1;
     curTimeRef.current = resumeStartRef.current;
     durRef.current = item.durationSec || 0;
+    maxMainDurRef.current = item.durationSec || 0;
+    lastSeekAtRef.current = 0;
     stateRef.current = -1;
 
     if (item.kind === "local-audio" || item.kind === "local-video") {
@@ -777,6 +786,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     let lastSaveTs = 0;
     let gotFirstMessage = false;
     let adActiveLocal = false;
+    let hasRealStartedLocal = false;
+    let confirmedMainVidLocal = false;
 
     const sendHandshake = () => {
       const win = ytIframeRef.current?.contentWindow;
@@ -826,22 +837,36 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         return;
       }
 
+      const markRealVideoStarted = () => {
+        if (adActiveLocal) return;
+        if (!hasRealStartedLocal) {
+          hasRealStartedLocal = true;
+          setHasRealVideoStarted(true);
+        }
+        if (item.videoId && !reportedStartRef.current) {
+          reportedStartRef.current = true;
+          const d = durRef.current || item.durationSec || 0;
+          const c = Math.max(1, curTimeRef.current || resumeStartRef.current || 1);
+          recordVideoWatchProgress(item.videoId, c, d);
+          reportYouTubeWatchProgress(item.videoId, c, d, "start", ytProxyUrl);
+        }
+      };
+
       const handleState = (st: number) => {
         stateRef.current = st;
+        // Mid-roll ad transition: YouTube emits -1 (unstarted) mid-video right before an ad!
+        if (st === -1 && hasRealStartedLocal && !adActiveLocal) {
+          adActiveLocal = true;
+          setIsAdPlaying(true);
+          return;
+        }
         if (st === 1) {
           endedFiredRef.current = false;
           setEmbedErrorCode(null);
           setAutoNextCountdown(null);
           setMediaPlaying(true);
-          if (!adActiveLocal) {
-            setHasRealVideoStarted(true);
-            if (item.videoId && !reportedStartRef.current) {
-              reportedStartRef.current = true;
-              const d = durRef.current || item.durationSec || 0;
-              const c = Math.max(1, curTimeRef.current || resumeStartRef.current || 1);
-              recordVideoWatchProgress(item.videoId, c, d);
-              reportYouTubeWatchProgress(item.videoId, c, d, "start", ytProxyUrl);
-            }
+          if (!adActiveLocal && (confirmedMainVidLocal || !item.durationSec || item.durationSec <= 75 || durRef.current > 65)) {
+            markRealVideoStarted();
           }
         } else if (st === 2) {
           setMediaPlaying(false);
@@ -875,30 +900,75 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           playerState?: number;
           videoUrl?: string;
           adState?: number;
-          videoData?: { video_id?: string; isAd?: boolean };
+          adVideoId?: string;
+          videoData?: { video_id?: string; isAd?: boolean; isPlayable?: boolean };
         };
 
-        // STRICT AD DETECTOR (ZERO false positives! Only triggers on explicit YouTube adState / isAd flags)
+        // MULTI-SIGNAL REAL-TIME AD DETECTOR (Safe because &list= is never passed to iframe!)
+        // Immediately exposes full 100% iframe & Skip Ad button during pre-roll and mid-roll ads!
         const deliveredVid = info.videoData?.video_id || "";
+        const knownMainDur = Math.max(item.durationSec || 0, maxMainDurRef.current);
         let detectedAd: boolean | null = null;
-        if (info.videoData?.isAd === true || info.adState === 1) {
+
+        if (info.videoData?.isAd === true || info.adState === 1 || Boolean(info.adVideoId)) {
           detectedAd = true;
-        } else if (info.videoData?.isAd === false || info.adState === 0 || (deliveredVid && deliveredVid === item.videoId)) {
-          detectedAd = false;
+        } else if (deliveredVid && item.videoId) {
+          if (deliveredVid !== item.videoId) {
+            detectedAd = true;
+          } else {
+            confirmedMainVidLocal = true;
+            detectedAd = false;
+          }
+        } else if (typeof info.videoUrl === "string" && info.videoUrl.includes("watch?v=") && item.videoId) {
+          if (!info.videoUrl.includes(item.videoId)) {
+            detectedAd = true;
+          } else {
+            confirmedMainVidLocal = true;
+            detectedAd = false;
+          }
+        }
+
+        // Duration mismatch heuristic (catches ads when YouTube omits video_id)
+        if (detectedAd === null && typeof info.duration === "number" && info.duration > 0 && knownMainDur > 75) {
+          const durDiff = Math.abs(info.duration - knownMainDur);
+          if (info.duration <= 65 && durDiff > 25) {
+            detectedAd = true;
+          } else if (durDiff <= 12) {
+            confirmedMainVidLocal = true;
+            detectedAd = false;
+          }
+        }
+
+        // Mid-roll sudden reset to 0s without user seek
+        if (
+          detectedAd === null &&
+          hasRealStartedLocal &&
+          !adActiveLocal &&
+          curTimeRef.current > 15 &&
+          typeof info.currentTime === "number" &&
+          info.currentTime >= 0 &&
+          info.currentTime < 1.8 &&
+          Date.now() - lastSeekAtRef.current > 2500
+        ) {
+          detectedAd = true;
         }
 
         if (detectedAd !== null && detectedAd !== adActiveLocal) {
           adActiveLocal = detectedAd;
           setIsAdPlaying(detectedAd);
+          if (!detectedAd) {
+            setManualAdMode(false);
+          }
         }
 
         if (adActiveLocal) {
-          // Never pollute real video progress or duration with ad playback
+          // Never overwrite real video duration or progress with ad telemetry!
           return;
         }
 
         if (typeof info.duration === "number" && info.duration > 0) {
           durRef.current = info.duration;
+          if (info.duration > maxMainDurRef.current) maxMainDurRef.current = info.duration;
         }
         if (typeof info.videoLoadedFraction === "number" && durRef.current > 0) {
           setBufferedSec(info.videoLoadedFraction * durRef.current);
@@ -906,7 +976,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (typeof info.currentTime === "number" && Number.isFinite(info.currentTime)) {
           const prevCur = curTimeRef.current;
           curTimeRef.current = info.currentTime;
-          if (info.currentTime > 0.25) setHasRealVideoStarted(true);
+          if (
+            info.currentTime > 0.35 &&
+            (confirmedMainVidLocal || !item.durationSec || item.durationSec <= 75 || durRef.current > 65)
+          ) {
+            markRealVideoStarted();
+          }
           if (info.currentTime > prevCur + 0.12 && info.playerState !== 2 && info.playerState !== 0) {
             stateRef.current = 1;
             if (!mpPlayingRef.current) setMediaPlaying(true);
@@ -1059,6 +1134,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
     if (useOfficialEmbed) {
+      lastSeekAtRef.current = Date.now();
       curTimeRef.current = sec;
       sendYtCommand("seekTo", [sec, true]);
       sendYtCommand("playVideo");
@@ -1093,6 +1169,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       document.removeEventListener("webkitfullscreenchange", onFsChange as EventListener);
       if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
       if (clickTimerRef.current) window.clearTimeout(clickTimerRef.current);
+      if (manualAdTimerRef.current) window.clearTimeout(manualAdTimerRef.current);
     };
   }, []);
 
@@ -1138,6 +1215,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
     if (useOfficialEmbed) {
+      lastSeekAtRef.current = Date.now();
       curTimeRef.current = clamped;
       lastUiTickSecRef.current = Math.floor(clamped);
       sendYtCommand("seekTo", [clamped, true]);
@@ -1360,6 +1438,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       } else if (e.code === "KeyI") {
         e.preventDefault();
         handleInstantPiP();
+      } else if (e.code === "KeyS" && useOfficialEmbed) {
+        e.preventDefault();
+        toggleManualAdMode();
       } else if (e.shiftKey && e.code === "KeyN") {
         e.preventDefault();
         if (onNextRef.current) onNextRef.current();
@@ -1418,6 +1499,25 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
+  const toggleManualAdMode = () => {
+    if (manualAdTimerRef.current) {
+      window.clearTimeout(manualAdTimerRef.current);
+      manualAdTimerRef.current = null;
+    }
+    setManualAdMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setSettingsOpen(false);
+        setQuickNoteOpen(false);
+        manualAdTimerRef.current = window.setTimeout(() => {
+          setManualAdMode(false);
+          manualAdTimerRef.current = null;
+        }, 14000);
+      }
+      return next;
+    });
+  };
+
   const handleQuickNoteClick = () => {
     const sec = Math.floor(getCurrentSec());
     if (onQuickSaveNote) {
@@ -1443,17 +1543,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     return "خودکار";
   }, [useHlsPlayback, selectedHlsLevel, hlsLevels, useNativeYtVideo, ytStream, selectedQualityUrl]);
 
-  // Gesture layer activates ONLY during real video (NEVER during ads!) and keeps a Skip-Ad safe cutout on bottom-right!
+  // Unclip & hand full click access to YouTube whenever an Ad is playing, manual Skip-Ad mode is on,
+  // or before the real main video has confirmed playback (protects pre-roll Skip Ad 100%!)
+  const adPassThrough = Boolean(useOfficialEmbed && (isAdPlaying || manualAdMode || !hasRealVideoStarted));
+
+  // Gesture layer activates ONLY once real main video is playing (NEVER blocks Skip Ad!)
   const enableEmbedGestureLayer = Boolean(
-    useOfficialEmbed && (ytBridgeReady || ytIframeLoaded) && !isAdPlaying && !embedErrorCode && !pipActive
+    useOfficialEmbed && hasRealVideoStarted && !adPassThrough && !embedErrorCode && !pipActive
   );
 
   // Sleek Cinema Pause Shield masks YouTube's messy "More videos" pause shelf cleanly!
   const showEmbedPauseShield = Boolean(
-    useOfficialEmbed && hasRealVideoStarted && !mpPlaying && !isAdPlaying && !pipActive && !embedErrorCode && autoNextCountdown === null
+    useOfficialEmbed && hasRealVideoStarted && !mpPlaying && !adPassThrough && !pipActive && !embedErrorCode && autoNextCountdown === null
   );
 
-  const showCinemaHud = Boolean(hasControllablePlayer && !isAdPlaying && !pipActive && !embedErrorCode && !errorMsg);
+  const showCinemaHud = Boolean(hasControllablePlayer && !adPassThrough && !pipActive && !embedErrorCode && !errorMsg);
   const ccAnyActive = subtitlesEnabled || ytNativeCcActive;
 
   return (
@@ -1783,7 +1887,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 }
               }}
               style={
-                isAdPlaying
+                adPassThrough
                   ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
                   : {
                       position: "absolute",
@@ -1791,11 +1895,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       width: "100%",
                       top: "-180px",
                       height: "calc(100% + 360px)",
-                      pointerEvents: hasRealVideoStarted ? "none" : "auto",
+                      pointerEvents: "none",
                     }
               }
               className="border-0 block"
             />
+
+            {manualAdMode && (
+              <button
+                type="button"
+                onClick={toggleManualAdMode}
+                className="absolute top-3 left-3 z-30 h-8 px-3 rounded-full bg-black/80 hover:bg-accent hover:text-accent-fg border border-white/20 backdrop-blur-md text-white text-[11px] font-bold shadow-lg transition"
+              >
+                بازگشت به کنترل‌های پلیر
+              </button>
+            )}
 
             {/* Full-Stage Gesture Layer while real video plays (prevents stray hover from waking YouTube's internal overlays!) */}
             {enableEmbedGestureLayer && !showEmbedPauseShield && (
@@ -2263,8 +2377,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               <PlayerTimeAndChapter fallbackDuration={item.durationSec || 0} chapters={chapters} />
             </div>
 
-            {/* RIGHT: A↔B · Quick Note · CC · Settings ⚙️ · Instant PiP · Focus · Theater · Fullscreen */}
+            {/* RIGHT: Skip-Ad Safety Valve · A↔B · Quick Note · CC · Settings ⚙️ · Instant PiP · Focus · Theater · Fullscreen */}
             <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+              {useOfficialEmbed && !compact && (
+                <button
+                  type="button"
+                  onClick={toggleManualAdMode}
+                  title="نمایش دکمه Skip تبلیغ یوتیوب (کلید S)"
+                  className="w-7 h-7 rounded-full hover:bg-white/15 text-white/75 hover:text-white inline-flex items-center justify-center transition"
+                >
+                  <FastForward className="w-3.5 h-3.5" />
+                </button>
+              )}
               {!compact && (
                 <button
                   type="button"
