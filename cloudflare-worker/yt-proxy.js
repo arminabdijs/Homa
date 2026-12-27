@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v4.9.3 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.9.4 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -1023,7 +1023,7 @@ function extractMixesFromBrowse(data, originBase, limit = 16) {
 }
 
 // Fetch YouTube Auto-Generated Mix / Radio Queue via InnerTube `next` (personalized with YT_COOKIE!)
-async function fetchYouTubeMixQueue(playlistId, videoId, originBase, env) {
+async function fetchYouTubeMixQueue(playlistId, videoId, originBase, env, timeoutMs = 4500) {
   const cleanVid = /^[a-zA-Z0-9_-]{11}$/.test(videoId || "") ? videoId : "";
   let cleanPid = String(playlistId || "").trim();
   if ((!cleanPid || cleanPid === "auto") && cleanVid) {
@@ -1036,7 +1036,7 @@ async function fetchYouTubeMixQueue(playlistId, videoId, originBase, env) {
     ...(cleanVid ? { videoId: cleanVid } : {}),
     context: WEB_CONTEXT,
   };
-  const data = await ytInnerTubeSmart("next", body, env, 5000);
+  const data = await ytInnerTubeSmart("next", body, env, timeoutMs);
   const panel = collectRenderers(data, ["playlistPanelRenderer"])[0]?.data || {};
   const title = textOf(panel.title) || panel.titleText?.simpleText || "میکس یوتیوب";
   const subtitle = textOf(panel.shortBylineText) || textOf(panel.longBylineText) || "میکس خودکار یوتیوب";
@@ -2401,8 +2401,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "4.9.3",
-            engine: "youtube-pro-unified-auth-mixes-v4.9.3",
+            version: "4.9.4",
+            engine: "youtube-pro-fast-mixes-v4.9.4",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -2909,11 +2909,13 @@ export default {
               .map((s) => s.trim())
               .filter((s) => /^[a-zA-Z0-9_-]{11}$/.test(s))
           )
-        ).slice(0, 10);
+        ).slice(0, 5);
         if (!vids.length) return jsonResponse({ mixes: [] }, request, 200, 60);
         return cachedGet(request, ctx, reqCookie ? 0 : 300, async () => {
-          const jobs = vids.map(async (vid) => {
-            const mix = await fetchYouTubeMixQueue(`RD${vid}`, vid, originBase, effEnv);
+          const hasAuthMix = Boolean(effEnv?.YT_COOKIE && authCfgCache.exp > Date.now() && authCfgCache.loggedIn);
+          const seedSlice = hasAuthMix ? vids.slice(0, 4) : vids.slice(0, 5);
+          const jobs = seedSlice.map(async (vid) => {
+            const mix = await fetchYouTubeMixQueue(`RD${vid}`, vid, originBase, effEnv, 3400);
             if (!mix.items || mix.items.length < 3) return null;
             const artists = Array.from(new Set(mix.items.slice(0, 6).map((x) => x.channel).filter(Boolean))).slice(0, 3);
             const firstTitle = mix.items[0]?.title || "";
@@ -2934,9 +2936,9 @@ export default {
           });
 
           // If user has an active YouTube cookie, also include their official YouTube "My Mix" (`RDMM`)!
-          if (effEnv?.YT_COOKIE && authCfgCache.exp > Date.now() && authCfgCache.loggedIn) {
+          if (hasAuthMix) {
             jobs.unshift(
-              fetchYouTubeMixQueue("RDMM", vids[0], originBase, effEnv)
+              fetchYouTubeMixQueue("RDMM", vids[0], originBase, effEnv, 3400)
                 .then((mix) => {
                   if (!mix.items || mix.items.length < 3) return null;
                   const artists = Array.from(new Set(mix.items.slice(0, 6).map((x) => x.channel).filter(Boolean))).slice(0, 3);
