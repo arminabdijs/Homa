@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v5.0.2 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v5.1.0 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -2826,6 +2826,46 @@ async function authenticateCloudRequest(request, env) {
   return await verifyJwt(auth.slice(7).trim(), secret);
 }
 
+// =========================================================================
+// GLOBAL STUDY ARENA & REAL-TIME COMPETITION ENGINE (Cloudflare KV `env.SB_KV`)
+// =========================================================================
+const VALID_ARENA_TRACKS = new Set(["konkoor", "olympiad", "university", "school", "developer", "lifestyle"]);
+
+function sanitizeArenaText(raw, maxLen = 40) {
+  return String(raw || "")
+    .replace(/[\r\n\t<>]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function sanitizeArenaUid(raw) {
+  const clean = String(raw || "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
+  return clean.length >= 4 ? clean : "";
+}
+
+async function readKvJsonMap(kv, key) {
+  try {
+    const raw = await kv.get(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function pruneArenaMap(map, maxEntries = 300) {
+  const vals = Object.values(map || {});
+  if (vals.length <= maxEntries) return map;
+  vals.sort((a, b) => (Number(b.minutes) || 0) - (Number(a.minutes) || 0) || (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+  const out = {};
+  for (const item of vals.slice(0, maxEntries)) {
+    if (item && item.uid) out[item.uid] = item;
+  }
+  return out;
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === "OPTIONS") {
@@ -2849,9 +2889,10 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "5.0.2",
-            engine: "youtube-pro-complete-v5.0.2",
+            version: "5.1.0",
+            engine: "madar-youtube-arena-v5.1.0",
             hasCloudKV: Boolean(env?.SB_KV),
+            hasArena: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -3097,6 +3138,265 @@ export default {
           status: 200,
           headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...corsHeaders(request) },
         });
+      }
+
+      // ===================================================================
+      // 0.85. GLOBAL STUDY ARENA & LIVE COMPETITION ROUTES (/api/arena/*)
+      // ===================================================================
+      if (path === "/api/arena/sync" && request.method === "POST") {
+        if (!env?.SB_KV) {
+          return jsonResponse({ ok: false, error: "KV_NOT_BOUND", message: "فضای ابری SB_KV متصل نیست." }, request, 503, 0);
+        }
+        const session = await authenticateCloudRequest(request, effEnv).catch(() => null);
+        const body = await request.json().catch(() => ({}));
+
+        const uid = session?.uid || sanitizeArenaUid(body.uid);
+        if (!uid) {
+          return jsonResponse({ ok: false, error: "INVALID_UID", message: "شناسه کاربری معتبر نیست." }, request, 400, 0);
+        }
+
+        const now = Date.now();
+        const optOut = body.optIn === false;
+        const dayKey = String(body.dayKey || new Date().toISOString().slice(0, 10)).replace(/[^0-9-]/g, "").slice(0, 12);
+        const weekKey = String(body.weekKey || dayKey.slice(0, 7)).replace(/[^0-9W-]/gi, "").slice(0, 12);
+        const dayKvKey = `lb:day:${dayKey}`;
+        const weekKvKey = `lb:week:${weekKey}`;
+        const allKvKey = "lb:all";
+
+        const [dayMap, weekMap, allMap] = await Promise.all([
+          readKvJsonMap(env.SB_KV, dayKvKey),
+          readKvJsonMap(env.SB_KV, weekKvKey),
+          readKvJsonMap(env.SB_KV, allKvKey),
+        ]);
+
+        if (optOut) {
+          delete dayMap[uid];
+          delete weekMap[uid];
+          delete allMap[uid];
+          await Promise.all([
+            env.SB_KV.put(dayKvKey, JSON.stringify(dayMap), { expirationTtl: 14 * 86400 }),
+            env.SB_KV.put(weekKvKey, JSON.stringify(weekMap), { expirationTtl: 45 * 86400 }),
+            env.SB_KV.put(allKvKey, JSON.stringify(allMap)),
+          ]);
+          return jsonResponse({ ok: true, hidden: true }, request, 200, 0);
+        }
+
+        const displayName =
+          sanitizeArenaText(body.name || session?.displayName || "", 30) || "کاربر مدار";
+        const track = VALID_ARENA_TRACKS.has(String(body.track || "")) ? String(body.track) : "lifestyle";
+        const avatarColor = /^#[0-9a-fA-F]{6}$/.test(String(body.avatarColor || "")) ? String(body.avatarColor) : "#638cff";
+        const todayMinutes = Math.max(0, Math.min(1440, Math.round(Number(body.todayMinutes) || 0)));
+        const todaySessions = Math.max(0, Math.min(100, Math.round(Number(body.todaySessions) || 0)));
+        const todayTasksDone = Math.max(0, Math.min(200, Math.round(Number(body.todayTasksDone) || 0)));
+        const weekMinutes = Math.max(todayMinutes, Math.min(10080, Math.round(Number(body.weekMinutes) || 0)));
+        const totalMinutes = Math.max(weekMinutes, Math.min(600000, Math.round(Number(body.totalMinutes) || 0)));
+        const totalSessions = Math.max(todaySessions, Math.min(50000, Math.round(Number(body.totalSessions) || 0)));
+        const streak = Math.max(0, Math.min(3650, Math.round(Number(body.streak) || 0)));
+        const dailyGoalMin = Math.max(30, Math.min(960, Math.round(Number(body.dailyGoalMin) || 240)));
+        const status = body.status === "studying" ? "studying" : "idle";
+        const currentSubject = sanitizeArenaText(body.currentSubject || "", 44);
+        const examTitle = sanitizeArenaText(body.examTitle || "", 32);
+        const verified = Boolean(session?.uid);
+
+        const prevDay = dayMap[uid] || {};
+        const cheers = Number(prevDay.cheers) || 0;
+
+        dayMap[uid] = {
+          uid,
+          name: displayName,
+          track,
+          avatarColor,
+          verified,
+          minutes: todayMinutes,
+          sessions: todaySessions,
+          tasksDone: todayTasksDone,
+          streak,
+          dailyGoalMin,
+          status,
+          currentSubject,
+          examTitle,
+          cheers,
+          updatedAt: now,
+        };
+
+        weekMap[uid] = {
+          uid,
+          name: displayName,
+          track,
+          avatarColor,
+          verified,
+          minutes: weekMinutes,
+          sessions: Math.max(todaySessions, Number(weekMap[uid]?.sessions) || 0),
+          tasksDone: Math.max(todayTasksDone, Number(weekMap[uid]?.tasksDone) || 0),
+          streak,
+          dailyGoalMin,
+          examTitle,
+          updatedAt: now,
+        };
+
+        const prevAll = allMap[uid] || {};
+        allMap[uid] = {
+          uid,
+          name: displayName,
+          track,
+          avatarColor,
+          verified,
+          minutes: Math.max(totalMinutes, Number(prevAll.minutes) || 0),
+          sessions: Math.max(totalSessions, Number(prevAll.sessions) || 0),
+          bestDayMin: Math.max(todayMinutes, Number(prevAll.bestDayMin) || 0),
+          streak: Math.max(streak, Number(prevAll.streak) || 0),
+          examTitle,
+          updatedAt: now,
+        };
+
+        const prunedDay = pruneArenaMap(dayMap, 350);
+        const prunedWeek = pruneArenaMap(weekMap, 350);
+        const prunedAll = pruneArenaMap(allMap, 400);
+
+        await Promise.all([
+          env.SB_KV.put(dayKvKey, JSON.stringify(prunedDay), { expirationTtl: 14 * 86400 }),
+          env.SB_KV.put(weekKvKey, JSON.stringify(prunedWeek), { expirationTtl: 45 * 86400 }),
+          env.SB_KV.put(allKvKey, JSON.stringify(prunedAll)),
+        ]);
+
+        const sortedDay = Object.values(prunedDay).sort(
+          (a, b) => (b.minutes - a.minutes) || (b.sessions - a.sessions) || (b.tasksDone - a.tasksDone)
+        );
+        const sortedWeek = Object.values(prunedWeek).sort((a, b) => b.minutes - a.minutes);
+        const myRankToday = sortedDay.findIndex((x) => x.uid === uid) + 1;
+        const myRankWeek = sortedWeek.findIndex((x) => x.uid === uid) + 1;
+        const studyingNowCount = sortedDay.filter((x) => x.status === "studying" && now - (x.updatedAt || 0) < 20 * 60 * 1000).length;
+
+        return jsonResponse(
+          {
+            ok: true,
+            myRankToday,
+            totalParticipantsToday: sortedDay.length,
+            myRankWeek,
+            studyingNowCount,
+            syncedAt: now,
+          },
+          request,
+          200,
+          0
+        );
+      }
+
+      if (path === "/api/arena/leaderboard" && request.method === "GET") {
+        if (!env?.SB_KV) {
+          return jsonResponse({ ok: false, hasCloudKV: false, entries: [], studyingNow: [], trackCounts: {} }, request, 200, 0);
+        }
+        const period = ["today", "week", "all"].includes(url.searchParams.get("period") || "")
+          ? url.searchParams.get("period")
+          : "today";
+        const trackFilter = String(url.searchParams.get("track") || "all").trim();
+        const dayKey = String(url.searchParams.get("dayKey") || new Date().toISOString().slice(0, 10)).replace(/[^0-9-]/g, "").slice(0, 12);
+        const weekKey = String(url.searchParams.get("weekKey") || dayKey.slice(0, 7)).replace(/[^0-9W-]/gi, "").slice(0, 12);
+
+        const targetKvKey = period === "week" ? `lb:week:${weekKey}` : period === "all" ? "lb:all" : `lb:day:${dayKey}`;
+        const [rawMap, dayMap] = await Promise.all([
+          readKvJsonMap(env.SB_KV, targetKvKey),
+          period === "today" ? Promise.resolve(null) : readKvJsonMap(env.SB_KV, `lb:day:${dayKey}`),
+        ]);
+        const liveSource = dayMap || rawMap;
+        const now = Date.now();
+
+        const liveByUid = new Map();
+        const studyingNow = [];
+        for (const item of Object.values(liveSource || {})) {
+          if (item && item.uid && item.status === "studying" && now - (Number(item.updatedAt) || 0) < 20 * 60 * 1000) {
+            liveByUid.set(item.uid, item);
+            studyingNow.push({
+              uid: item.uid,
+              name: item.name,
+              track: item.track || "lifestyle",
+              avatarColor: item.avatarColor || "#638cff",
+              minutes: Number(item.minutes) || 0,
+              currentSubject: item.currentSubject || "",
+              cheers: Number(item.cheers) || 0,
+              verified: Boolean(item.verified),
+              updatedAt: item.updatedAt,
+            });
+          }
+        }
+        studyingNow.sort((a, b) => b.minutes - a.minutes);
+
+        const allItems = Object.values(rawMap || {}).filter((x) => x && x.uid);
+        const trackCounts = { all: allItems.length };
+        let totalCommunityMinutes = 0;
+        for (const it of allItems) {
+          const tr = VALID_ARENA_TRACKS.has(it.track) ? it.track : "lifestyle";
+          trackCounts[tr] = (trackCounts[tr] || 0) + 1;
+          totalCommunityMinutes += Number(it.minutes) || 0;
+        }
+
+        const filtered =
+          trackFilter && trackFilter !== "all" && VALID_ARENA_TRACKS.has(trackFilter)
+            ? allItems.filter((it) => (it.track || "lifestyle") === trackFilter)
+            : allItems;
+
+        filtered.sort(
+          (a, b) =>
+            (Number(b.minutes) || 0) - (Number(a.minutes) || 0) ||
+            (Number(b.sessions) || 0) - (Number(a.sessions) || 0) ||
+            (Number(b.tasksDone) || 0) - (Number(a.tasksDone) || 0)
+        );
+
+        const entries = filtered.slice(0, 100).map((it, idx) => {
+          const live = liveByUid.get(it.uid);
+          return {
+            rank: idx + 1,
+            uid: it.uid,
+            name: it.name || "کاربر مدار",
+            track: it.track || "lifestyle",
+            avatarColor: it.avatarColor || "#638cff",
+            verified: Boolean(it.verified),
+            minutes: Number(it.minutes) || 0,
+            sessions: Number(it.sessions) || 0,
+            tasksDone: Number(it.tasksDone) || 0,
+            streak: Number(it.streak) || 0,
+            dailyGoalMin: Number(it.dailyGoalMin) || 240,
+            bestDayMin: Number(it.bestDayMin) || 0,
+            examTitle: it.examTitle || "",
+            cheers: Number(live?.cheers ?? it.cheers) || 0,
+            isStudyingNow: Boolean(live),
+            currentSubject: live?.currentSubject || it.currentSubject || "",
+            updatedAt: Number(it.updatedAt) || 0,
+          };
+        });
+
+        return jsonResponse(
+          {
+            ok: true,
+            hasCloudKV: true,
+            period,
+            track: trackFilter,
+            totalParticipants: filtered.length,
+            totalCommunityMinutes,
+            studyingNow: studyingNow.slice(0, 24),
+            trackCounts,
+            entries,
+            serverTime: now,
+          },
+          request,
+          200,
+          10
+        );
+      }
+
+      if (path === "/api/arena/cheer" && request.method === "POST") {
+        if (!env?.SB_KV) return jsonResponse({ ok: false, error: "KV_NOT_BOUND" }, request, 503, 0);
+        const body = await request.json().catch(() => ({}));
+        const targetUid = sanitizeArenaUid(body.targetUid);
+        const dayKey = String(body.dayKey || new Date().toISOString().slice(0, 10)).replace(/[^0-9-]/g, "").slice(0, 12);
+        if (!targetUid) return jsonResponse({ ok: false, error: "INVALID_TARGET" }, request, 400, 0);
+
+        const dayKvKey = `lb:day:${dayKey}`;
+        const dayMap = await readKvJsonMap(env.SB_KV, dayKvKey);
+        if (!dayMap[targetUid]) return jsonResponse({ ok: false, error: "NOT_FOUND" }, request, 404, 0);
+        dayMap[targetUid].cheers = Math.min(9999, (Number(dayMap[targetUid].cheers) || 0) + 1);
+        await env.SB_KV.put(dayKvKey, JSON.stringify(dayMap), { expirationTtl: 14 * 86400 });
+        return jsonResponse({ ok: true, targetUid, cheers: dayMap[targetUid].cheers }, request, 200, 0);
       }
 
       // 0.7. Zero-Logging OAuth Pass-Through for User's Own YouTube Data API v3 (/api/yt-oauth/*)

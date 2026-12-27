@@ -1,10 +1,11 @@
-import type { BlockType, HabitFrequency, ProjectStatus, RecurrenceType, RouteId, TaskPriority, TaskStatus } from "../types/planner";
+import type { BlockType, HabitFrequency, ProjectStatus, RecurrenceType, RouteId, StudyTrack, TaskPriority, TaskStatus } from "../types/planner";
 
 export const ROUTE_META: Record<RouteId, { title: string; subtitle: string }> = {
   today: { title: "امروز", subtitle: "برنامه‌ریزی روزانه و تایم‌باکسینگ" },
   tasks: { title: "وظایف", subtitle: "لیست، کانبان و ماتریس آیزنهاور" },
   calendar: { title: "تقویم", subtitle: "نمای روزانه، هفتگی و ماهانه شمسی" },
-  focus: { title: "اتاق تمرکز", subtitle: "پومودورو، کرنومتر و صدای محیطی" },
+  focus: { title: "اتاق تمرکز و مطالعه", subtitle: "پومودورو، کرنومتر، ثبت ساعت مطالعه و صدای محیطی" },
+  arena: { title: "لیگ و رقابت همگانی", subtitle: "رتبه‌بندی زنده ساعت مطالعه کاربران، اتاق مطالعه آنلاین و چالش‌های روزانه" },
   projects: { title: "پروژه‌ها و اهداف", subtitle: "پیشرفت پروژه‌ها و اهداف فصلی" },
   habits: { title: "عادات", subtitle: "روتین پایدار و نقشه استمرار" },
   notes: { title: "یادداشت و ژورنال", subtitle: "پایگاه دانش Markdown و بازتاب روزانه" },
@@ -66,4 +67,126 @@ export const COLOR_SWATCHES = [
   { value: "#d97706", label: "کهربایی" },
   { value: "#dc2626", label: "قرمز" },
   { value: "#0284c7", label: "فیروزه‌ای" },
+];
+
+export interface StudyTrackConfig {
+  id: StudyTrack;
+  label: string;
+  shortLabel: string;
+  tagline: string;
+  defaultDailyGoalMin: number;
+  defaultPomodoroMin: number;
+  templateId: string;
+  defaultExamTitle: string;
+  color: string;
+  badgeCls: string;
+  starterHabits: Array<{ title: string; category: string }>;
+}
+
+export const STUDY_TRACKS: Record<StudyTrack, StudyTrackConfig> = {
+  konkoor: {
+    id: "konkoor",
+    label: "کنکور و آزمون سراسری",
+    shortLabel: "کنکور",
+    tagline: "تست‌زنی زمان‌دار، مرور شبانه، تحلیل آزمون و ساعت مطالعه سنگین",
+    defaultDailyGoalMin: 480,
+    defaultPomodoroMin: 50,
+    templateId: "tpl_konkoor",
+    defaultExamTitle: "کنکور سراسری",
+    color: "#dc2626",
+    badgeCls: "bg-danger-soft text-danger border-danger/30",
+    starterHabits: [
+      { title: "تست زمان‌دار روزانه (حداقل ۵۰ تست)", category: "کنکور" },
+      { title: "مرور فلش‌کارت و خلاصه‌نویسی شبانه", category: "کنکور" },
+    ],
+  },
+  olympiad: {
+    id: "olympiad",
+    label: "المپیاد علمی و مسابقات",
+    shortLabel: "المپیاد",
+    tagline: "حل مسائل عمیق، اثبات، المپیادهای ریاضی/فیزیک/کامپیوتر/زیست",
+    defaultDailyGoalMin: 420,
+    defaultPomodoroMin: 60,
+    templateId: "tpl_olympiad",
+    defaultExamTitle: "آزمون مرحله اول المپیاد",
+    color: "#7c3aed",
+    badgeCls: "bg-purple-soft text-purple border-purple/30",
+    starterHabits: [
+      { title: "حل ۳ مسئله المپیادی بدون نگاه به پاسخنامه", category: "المپیاد" },
+      { title: "تحلیل و بازنویسی راه‌حل‌های جدید", category: "المپیاد" },
+    ],
+  },
+  university: {
+    id: "university",
+    label: "دانشگاه، ارشد و پژوهش",
+    shortLabel: "دانشگاه",
+    tagline: "مدیریت واحدهای ترم، جزوه، مقاله، پایان‌نامه و امتحانات دانشگاهی",
+    defaultDailyGoalMin: 270,
+    defaultPomodoroMin: 45,
+    templateId: "tpl_university",
+    defaultExamTitle: "امتحانات پایان ترم",
+    color: "#0284c7",
+    badgeCls: "bg-info-soft text-info border-info/30",
+    starterHabits: [
+      { title: "مرور جزوه همان روز کلاس‌ها", category: "دانشگاه" },
+      { title: "مطالعه مقاله یا پیشبرد پروژه/پایان‌نامه", category: "پژوهش" },
+    ],
+  },
+  school: {
+    id: "school",
+    label: "مدرسه و امتحانات نهایی",
+    shortLabel: "مدرسه",
+    tagline: "برنامه منظم پس از مدرسه، تکالیف، پیش‌خوانی و معدل ۲۰ نهایی",
+    defaultDailyGoalMin: 240,
+    defaultPomodoroMin: 35,
+    templateId: "tpl_school",
+    defaultExamTitle: "امتحانات نهایی",
+    color: "#16a34a",
+    badgeCls: "bg-ok-soft text-ok border-ok/30",
+    starterHabits: [
+      { title: "انجام کامل تکالیف و مرور درس‌های امروز", category: "مدرسه" },
+      { title: "پیش‌خوانی ۱۵ دقیقه‌ای درس فردا", category: "مدرسه" },
+    ],
+  },
+  developer: {
+    id: "developer",
+    label: "برنامه‌نویسی و کار عمیق",
+    shortLabel: "برنامه‌نویسی",
+    tagline: "اسپرینت‌های کدنویسی عمیق، یادگیری مستمر، پروژه‌ها و زبان",
+    defaultDailyGoalMin: 300,
+    defaultPomodoroMin: 50,
+    templateId: "tpl_deep_focus",
+    defaultExamTitle: "تحویل نسخه بعدی پروژه",
+    color: "#4285f4",
+    badgeCls: "bg-accent-soft text-accent border-accent-border",
+    starterHabits: [
+      { title: "۲ ساعت کدنویسی عمیق بدون حواس‌پرتی", category: "تخصصی" },
+      { title: "۱ ساعت تمرین زبان انگلیسی", category: "رشد فردی" },
+    ],
+  },
+  lifestyle: {
+    id: "lifestyle",
+    label: "لایف‌استایل و تعادل زندگی",
+    shortLabel: "لایف‌استایل",
+    tagline: "تعادل کار، مطالعه آزاد، ورزش منظم، عادت‌سازی و آرامش ذهن",
+    defaultDailyGoalMin: 180,
+    defaultPomodoroMin: 25,
+    templateId: "tpl_standard",
+    defaultExamTitle: "",
+    color: "#d97706",
+    badgeCls: "bg-warn-soft text-warn border-warn/30",
+    starterHabits: [
+      { title: "۳۰ دقیقه ورزش یا پیاده‌روی روزانه", category: "سلامت" },
+      { title: "۳۰ دقیقه مطالعه کتاب یا یادگیری آزاد", category: "رشد فردی" },
+    ],
+  },
+};
+
+export const STUDY_TRACK_LIST: StudyTrackConfig[] = [
+  STUDY_TRACKS.konkoor,
+  STUDY_TRACKS.olympiad,
+  STUDY_TRACKS.university,
+  STUDY_TRACKS.school,
+  STUDY_TRACKS.developer,
+  STUDY_TRACKS.lifestyle,
 ];

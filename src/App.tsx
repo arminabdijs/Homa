@@ -12,6 +12,7 @@ import { GlobalMediaBar } from "./components/media/GlobalMediaBar";
 const TasksView = lazy(() => import("./views/TasksView").then((m) => ({ default: m.TasksView })));
 const CalendarView = lazy(() => import("./views/CalendarView").then((m) => ({ default: m.CalendarView })));
 const FocusView = lazy(() => import("./views/FocusView").then((m) => ({ default: m.FocusView })));
+const ArenaView = lazy(() => import("./views/ArenaView").then((m) => ({ default: m.ArenaView })));
 const ProjectsView = lazy(() => import("./views/ProjectsView").then((m) => ({ default: m.ProjectsView })));
 const HabitsView = lazy(() => import("./views/HabitsView").then((m) => ({ default: m.HabitsView })));
 const NotesView = lazy(() => import("./views/NotesView").then((m) => ({ default: m.NotesView })));
@@ -110,6 +111,7 @@ export const App: React.FC = () => {
       }
       if (e.altKey) return;
 
+      if (usePlannerStore.getState().route === "youtube") return;
       if (e.code === "KeyN") {
         e.preventDefault();
         openTaskModal();
@@ -146,6 +148,7 @@ export const App: React.FC = () => {
       case "tasks": return <TasksView />;
       case "calendar": return <CalendarView />;
       case "focus": return <FocusView />;
+      case "arena": return <ArenaView />;
       case "projects": return <ProjectsView />;
       case "habits": return <HabitsView />;
       case "notes": return <NotesView />;

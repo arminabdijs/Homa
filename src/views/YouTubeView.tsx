@@ -1284,6 +1284,7 @@ export const YouTubeView: React.FC = () => {
   const [showSuggestions, setShowSuggestions] = useState(false);
   const searchBoxRef = useRef<HTMLDivElement>(null);
   const homeMixesScrollRef = useRef<HTMLDivElement>(null);
+  const chipsScrollRef = useRef<HTMLDivElement>(null);
 
   // Feed / Search Results
   const [loadingFeed, setLoadingFeed] = useState(false);
@@ -3421,7 +3422,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v5.0.2)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v5.1.0)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -3650,8 +3651,28 @@ export const YouTubeView: React.FC = () => {
               </div>
             )}
 
-            {/* Horizontal Scrollable Chips */}
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+            {/* Horizontal Scrollable Category Chips Rail (X-Axis Arrows + Mouse-Wheel X-Scroll + Sleek Scrollbar!) */}
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                aria-label="اسکرول تگ‌ها به راست"
+                onClick={() => {
+                  const el = chipsScrollRef.current;
+                  if (el) el.scrollBy({ left: Math.max(260, el.clientWidth * 0.65), behavior: "smooth" });
+                }}
+                className="w-8 h-8 rounded-full bg-surface hover:bg-surface-2 border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center shrink-0 transition"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <div
+                ref={chipsScrollRef}
+                onWheel={(e) => {
+                  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                    e.currentTarget.scrollLeft += e.deltaY;
+                  }
+                }}
+                className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto sb-x-scroll scroll-smooth pb-1.5"
+              >
               {hasPersonalProfile ? (
                 <>
                   {personalizedChips.map((chip) => {
@@ -3795,6 +3816,18 @@ export const YouTubeView: React.FC = () => {
                   })}
                 </>
               )}
+              </div>
+              <button
+                type="button"
+                aria-label="اسکرول تگ‌ها به چپ"
+                onClick={() => {
+                  const el = chipsScrollRef.current;
+                  if (el) el.scrollBy({ left: -Math.max(260, el.clientWidth * 0.65), behavior: "smooth" });
+                }}
+                className="w-8 h-8 rounded-full bg-surface hover:bg-surface-2 border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center shrink-0 transition"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
             </div>
           </div>
         )}
@@ -5360,10 +5393,13 @@ export const YouTubeView: React.FC = () => {
                   {homeMixes.length > 0 ? (
                     <div
                       ref={activeChipId === "mixes-only" ? undefined : homeMixesScrollRef}
+                      onWheel={activeChipId === "mixes-only" ? undefined : (e) => {
+                        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY;
+                      }}
                       className={
                         activeChipId === "mixes-only"
                           ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6"
-                          : "flex flex-nowrap gap-4 overflow-x-auto pb-3 scroll-smooth snap-x snap-mandatory"
+                          : "flex flex-nowrap gap-4 overflow-x-auto sb-x-scroll pb-3 scroll-smooth snap-x snap-mandatory"
                       }
                     >
                       {homeMixes.map((mx) => {

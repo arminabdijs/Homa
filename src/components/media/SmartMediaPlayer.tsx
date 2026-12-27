@@ -9,6 +9,7 @@ import {
   FastForward,
   Gauge,
   Headphones,
+  Keyboard,
   Languages,
   Loader2,
   Maximize,
@@ -22,6 +23,7 @@ import {
   Repeat,
   Repeat1,
   Settings,
+  ShieldCheck,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -625,7 +627,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   isScrubbingRef.current = isScrubbing;
   const [quickNoteText, setQuickNoteText] = useState("");
   const [quickNoteSec, setQuickNoteSec] = useState(0);
-  const [gestureFlash, setGestureFlash] = useState<"play" | "pause" | "-10" | "+10" | null>(null);
+  const [gestureFlash, setGestureFlash] = useState<"play" | "pause" | "-10" | "+10" | "-5" | "+5" | null>(null);
+  const [osdBadge, setOsdBadge] = useState<string>("");
+  const [boost2xActive, setBoost2xActive] = useState<boolean>(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [forceRelayForVid, setForceRelayForVid] = useState<string | null>(null);
+  const [relayBypassing, setRelayBypassing] = useState<boolean>(false);
+  const autoRelayAttemptedRef = useRef<boolean>(false);
+  const osdTimerRef = useRef<number | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const prevSpeedBeforeBoostRef = useRef<number>(1);
+  const spaceHeldRef = useRef<boolean>(false);
+  const suppressStageClickRef = useRef<boolean>(false);
   const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(null);
 
   // Subtitles State — exact YouTube captions + persistent Auto-Translate defaulted ALWAYS to Persian ("fa")!
@@ -670,7 +683,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   loopBRef.current = loopB;
 
   const ytMode: YouTubeEngineMode = ytModeSetting || "direct";
-  const wantRelayStream = ytMode === "proxy";
+  const wantRelayStream = ytMode === "proxy" || (Boolean(item.videoId) && forceRelayForVid === item.videoId);
   const posterThumb = item.videoId
     ? getFastThumbnailUrl(item.videoId, wantRelayStream ? "proxy" : "direct", ytProxyUrl, true)
     : item.thumbnail || "";
@@ -699,9 +712,52 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     } catch {}
   };
 
-  const flashGesture = (g: "play" | "pause" | "-10" | "+10") => {
+  const flashGesture = (g: "play" | "pause" | "-10" | "+10" | "-5" | "+5") => {
     setGestureFlash(g);
     window.setTimeout(() => setGestureFlash((cur) => (cur === g ? null : cur)), 520);
+  };
+
+  const showOsdBadge = (text: string, durationMs = 1100) => {
+    setOsdBadge(text);
+    if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
+    osdTimerRef.current = window.setTimeout(() => {
+      osdTimerRef.current = null;
+      setOsdBadge("");
+    }, durationMs);
+  };
+
+  const start2xBoost = () => {
+    if (boost2xActive) return;
+    prevSpeedBeforeBoostRef.current = mpPlaybackRate || 1;
+    setBoost2xActive(true);
+    const el = activeMediaEl();
+    if (el) el.playbackRate = 2;
+    else if (useOfficialEmbed) sendYtCommand("setPlaybackRate", [2]);
+  };
+
+  const stop2xBoost = () => {
+    if (!boost2xActive) return;
+    const prev = prevSpeedBeforeBoostRef.current || mpPlaybackRate || 1;
+    setBoost2xActive(false);
+    const el = activeMediaEl();
+    if (el) el.playbackRate = prev;
+    else if (useOfficialEmbed) sendYtCommand("setPlaybackRate", [Math.min(2, prev)]);
+  };
+
+  const triggerRelayBypass = (reasonToast?: string) => {
+    if (!item.videoId) return;
+    const safeSec = Math.max(0, Math.floor(lastMainTimeRef.current || curTimeRef.current || resumeStartRef.current || 0));
+    resumeStartRef.current = safeSec;
+    autoRelayAttemptedRef.current = true;
+    adActiveRef.current = false;
+    setIsAdPlaying(false);
+    setIsAdPaused(false);
+    setManualAdMode(false);
+    setEmbedErrorCode(null);
+    setErrorMsg("");
+    setRelayBypassing(true);
+    setForceRelayForVid(item.videoId);
+    if (reasonToast) addToast(reasonToast);
   };
 
   const bumpHud = () => {
@@ -771,6 +827,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     let cancelled = false;
     setErrorMsg("");
     setEmbedErrorCode(null);
+    setShortcutsOpen(false);
+    setBoost2xActive(false);
+    if (forceRelayForVid && forceRelayForVid !== item.videoId) {
+      setForceRelayForVid(null);
+      setRelayBypassing(false);
+      autoRelayAttemptedRef.current = false;
+    }
     setSelectedQualityUrl("");
     setPreferHls(false);
     setHlsLevels([]);
@@ -874,6 +937,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setSubtitleTracks(resolved.subtitles);
             setCaptionsFetched(true);
           }
+          setRelayBypassing(false);
           if (resolved.hlsUrl && (!resolved.videoUrl || resolved.engine === "auth-web-safari")) {
             setPreferHls(true);
           } else if (resolved.videoUrl) {
@@ -883,6 +947,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         })
         .catch(() => {
           if (!cancelled) {
+            const wasAutoBypass = forceRelayForVid === vid;
+            setRelayBypassing(false);
+            if (wasAutoBypass) {
+              setForceRelayForVid(null);
+              setEmbedErrorCode(150);
+              return;
+            }
             // Silent graceful fallback to instant Official Embed
             setYtStream({
               source: "direct-embed",
@@ -903,6 +974,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return () => { cancelled = true; };
     }
   }, [item.id, item.kind, item.videoId, item.playlistId, item.localBlobKey, item.url, wantRelayStream, ytProxyUrl, reloadTick, preResolvedStream]);
+
+  useEffect(() => {
+    autoRelayAttemptedRef.current = false;
+    setForceRelayForVid(null);
+    setRelayBypassing(false);
+  }, [item.videoId]);
 
   const pickBestSubtitleTrack = (tracks: YouTubeSubtitleTrack[], targetLang: string): YouTubeSubtitleTrack | null => {
     if (!tracks.length) return null;
@@ -1101,7 +1178,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
 
       if (msg.event === "onError") {
-        setEmbedErrorCode(Number(msg.info) || 150);
+        const code = Number(msg.info) || 150;
+        if (!autoRelayAttemptedRef.current && item.videoId && (code === 101 || code === 150 || code === 153 || code === 5)) {
+          autoRelayAttemptedRef.current = true;
+          const safeSec = Math.max(0, Math.floor(lastMainTimeRef.current || curTimeRef.current || resumeStartRef.current || 0));
+          resumeStartRef.current = safeSec;
+          setEmbedErrorCode(null);
+          setRelayBypassing(true);
+          setForceRelayForVid(item.videoId);
+          addToast("محدودیت Embed تشخیص داده شد — در حال پخش مستقیم از سرور رله...");
+          return;
+        }
+        setEmbedErrorCode(code);
         return;
       }
 
@@ -1518,6 +1606,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (manualAdTimerRef.current) window.clearTimeout(manualAdTimerRef.current);
       if (resumeWatchdogRef.current) window.clearTimeout(resumeWatchdogRef.current);
       if (adRecoveryTimerRef.current) window.clearTimeout(adRecoveryTimerRef.current);
+      if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
+      if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
     };
   }, []);
 
@@ -1685,15 +1775,54 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
-  const handleStageClick = () => {
+  const handleStagePointerDown = () => {
+    if (settingsOpen || shortcutsOpen) return;
+    if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      suppressStageClickRef.current = true;
+      start2xBoost();
+    }, 320);
+  };
+
+  const handleStagePointerUp = () => {
+    if (holdTimerRef.current) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    if (boost2xActive) {
+      stop2xBoost();
+    }
+  };
+
+  const handleStageClick = (e?: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressStageClickRef.current) {
+      suppressStageClickRef.current = false;
+      return;
+    }
+    if (shortcutsOpen) {
+      setShortcutsOpen(false);
+      return;
+    }
     if (settingsOpen) {
       setSettingsOpen(false);
       return;
     }
+    const rect = e?.currentTarget?.getBoundingClientRect();
+    const relX = rect && e ? (e.clientX - rect.left) / Math.max(1, rect.width) : 0.5;
+
     if (clickTimerRef.current) {
       window.clearTimeout(clickTimerRef.current);
       clickTimerRef.current = null;
-      toggleContainerFullscreen();
+      if (relX < 0.3) {
+        handleSeek(getCurrentSec() - 10);
+        flashGesture("-10");
+      } else if (relX > 0.7) {
+        handleSeek(getCurrentSec() + 10);
+        flashGesture("+10");
+      } else {
+        toggleContainerFullscreen();
+      }
       return;
     }
     clickTimerRef.current = window.setTimeout(() => {
@@ -1836,13 +1965,56 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   useEffect(() => {
     if (compact) return;
-    const onKey = (e: KeyboardEvent) => {
+    const stepSpeed = (dir: 1 | -1) => {
+      const list = useOfficialEmbed ? YT_SPEEDS : PRO_SPEEDS;
+      const curRate = useOfficialEmbed ? Math.min(2, mpPlaybackRate) : mpPlaybackRate;
+      let idx = list.findIndex((s) => Math.abs(s - curRate) < 0.01);
+      if (idx === -1) idx = list.indexOf(1);
+      const next = list[Math.max(0, Math.min(list.length - 1, idx + dir))];
+      setMediaPlaybackRate(next);
+      showOsdBadge(`سرعت ${next}x`);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = (target?.tagName || "").toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-      if (e.code === "Space" || e.code === "KeyK") {
+      // `?` (Shift+/) toggles full Keyboard Shortcuts cheat sheet
+      if ((e.shiftKey && e.code === "Slash") || e.key === "?" || e.key === "؟") {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+      if (e.key === "Escape" && shortcutsOpen) {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        return;
+      }
+
+      // Space: tap = Play/Pause, hold > 280ms = 2x Speed Boost (exact YouTube!)
+      if (e.code === "Space") {
+        if (useOfficialEmbed && isAdPaused) {
+          e.preventDefault();
+          recoverFromPausedAd(true);
+          return;
+        }
+        if (hasControllablePlayer && !adPassThrough) {
+          e.preventDefault();
+          if (e.repeat) {
+            if (!spaceHeldRef.current) {
+              spaceHeldRef.current = true;
+              start2xBoost();
+            }
+            return;
+          }
+          spaceHeldRef.current = false;
+        }
+        return;
+      }
+
+      if (e.code === "KeyK") {
         if (useOfficialEmbed && isAdPaused) { e.preventDefault(); recoverFromPausedAd(true); }
         else if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); togglePlay(); }
       } else if (e.code === "KeyJ") {
@@ -1850,11 +2022,46 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       } else if (e.code === "KeyL") {
         if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(getCurrentSec() + 10); flashGesture("+10"); }
       } else if (e.code === "ArrowLeft") {
-        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(getCurrentSec() - 5); }
+        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(getCurrentSec() - 5); flashGesture("-5"); }
       } else if (e.code === "ArrowRight") {
-        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(getCurrentSec() + 5); }
+        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(getCurrentSec() + 5); flashGesture("+5"); }
+      } else if (e.code === "ArrowUp") {
+        if (hasControllablePlayer) {
+          e.preventDefault();
+          const nextVol = Math.min(1, Math.round((mpVolume + 0.05) * 100) / 100);
+          setMuted(false);
+          setMediaVolume(nextVol);
+          showOsdBadge(`صدا ${toFaDigits(Math.round(nextVol * 100))}٪`);
+        }
+      } else if (e.code === "ArrowDown") {
+        if (hasControllablePlayer) {
+          e.preventDefault();
+          const nextVol = Math.max(0, Math.round((mpVolume - 0.05) * 100) / 100);
+          setMuted(nextVol === 0);
+          setMediaVolume(nextVol);
+          showOsdBadge(nextVol === 0 ? "بی‌صدا" : `صدا ${toFaDigits(Math.round(nextVol * 100))}٪`);
+        }
+      } else if (e.shiftKey && e.code === "Period") {
+        if (hasControllablePlayer) { e.preventDefault(); stepSpeed(1); }
+      } else if (e.shiftKey && e.code === "Comma") {
+        if (hasControllablePlayer) { e.preventDefault(); stepSpeed(-1); }
+      } else if (!e.shiftKey && e.code === "Period") {
+        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(getCurrentSec() + 1); showOsdBadge("+1s"); }
+      } else if (!e.shiftKey && e.code === "Comma") {
+        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(getCurrentSec() - 1); showOsdBadge("-1s"); }
+      } else if (e.code === "Home") {
+        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(0); showOsdBadge("ابتدای ویدیو"); }
+      } else if (e.code === "End") {
+        const dur = getDurationSec();
+        if (hasControllablePlayer && !adPassThrough && dur > 2) { e.preventDefault(); handleSeek(Math.max(0, dur - 2)); showOsdBadge("انتهای ویدیو"); }
       } else if (e.code === "KeyM") {
-        if (hasControllablePlayer) { e.preventDefault(); setMuted((m) => !m); }
+        if (hasControllablePlayer) {
+          e.preventDefault();
+          setMuted((m) => {
+            showOsdBadge(!m ? "بی‌صدا" : `صدا ${toFaDigits(Math.round(mpVolume * 100))}٪`);
+            return !m;
+          });
+        }
       } else if (e.code === "KeyC") {
         e.preventDefault();
         handleToggleCC();
@@ -1878,17 +2085,37 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         e.preventDefault();
         if (onPrevRef.current) onPrevRef.current();
         else playPrevMedia();
-      } else if (e.key >= "0" && e.key <= "9" && hasControllablePlayer && !isAdPlaying) {
+      } else if (hasControllablePlayer && !isAdPlaying && (/^Digit[0-9]$/.test(e.code) || /^Numpad[0-9]$/.test(e.code))) {
+        const digit = Number(e.code.slice(-1));
         const dur = getDurationSec();
-        if (dur > 0) {
+        if (dur > 0 && !Number.isNaN(digit)) {
           e.preventDefault();
-          handleSeek((Number(e.key) / 10) * dur);
+          handleSeek((digit / 10) * dur);
+          showOsdBadge(`${toFaDigits(digit * 10)}٪`);
         }
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [compact, hasControllablePlayer, adPassThrough, isAdPaused, onToggleTheater, subtitleTracks, subtitlesEnabled, ytNativeCcActive, selectedSubCode, captionsFetched]);
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code !== "Space") return;
+      const target = e.target as HTMLElement | null;
+      const tag = (target?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
+      if (spaceHeldRef.current || boost2xActive) {
+        spaceHeldRef.current = false;
+        stop2xBoost();
+      } else if (hasControllablePlayer && !adPassThrough && !isAdPaused) {
+        togglePlay();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [compact, hasControllablePlayer, adPassThrough, isAdPaused, isAdPlaying, boost2xActive, shortcutsOpen, mpVolume, mpPlaybackRate, useOfficialEmbed, onToggleTheater, subtitleTracks, subtitlesEnabled, ytNativeCcActive, selectedSubCode, captionsFetched]);
 
   const handleNativeTimeUpdate = (el: HTMLMediaElement) => {
     const cur = el.currentTime || 0;
@@ -2028,12 +2255,28 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
             <div className="px-4 py-2 rounded-full bg-black/75 backdrop-blur-md border border-white/10 flex items-center gap-2 text-xs text-white font-bold shadow-xl">
               <Loader2 className="w-4 h-4 animate-spin text-accent" />
-              <span>در حال اتصال به پخش...</span>
+              <span>{relayBypassing ? "در حال دور زدن محدودیت Embed از طریق سرور رله..." : "در حال اتصال به پخش..."}</span>
             </div>
           </div>
         )}
 
 
+
+        {/* Top Floating 2x Hold-to-Speed Pill (Exact YouTube Experience!) */}
+        {boost2xActive && (
+          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-black/80 backdrop-blur-md border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xl animate-pop">
+            <FastForward className="w-3.5 h-3.5 text-[#ff0033]" />
+            <span className="font-en">2x</span>
+            <span>سرعت موقت</span>
+          </div>
+        )}
+
+        {/* Top Floating OSD Feedback Badge (Volume %, Speed, Jump %) */}
+        {osdBadge && !boost2xActive && (
+          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-black/78 backdrop-blur-md border border-white/15 text-white text-xs font-bold font-tnum shadow-xl animate-pop">
+            {osdBadge}
+          </div>
+        )}
 
         {/* Center Gesture Ripple Indicator */}
         {gestureFlash && !isAdPlaying && (
@@ -2046,6 +2289,59 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               ) : (
                 <span className="text-sm font-en font-bold">{gestureFlash}s</span>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Full Official YouTube Keyboard Shortcuts Cheat Sheet Overlay (Press `?`) */}
+        {shortcutsOpen && (
+          <div
+            onClick={() => setShortcutsOpen(false)}
+            dir="rtl"
+            className="absolute inset-0 z-50 bg-black/86 backdrop-blur-md p-4 sm:p-6 flex items-center justify-center animate-fade"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg max-h-full overflow-y-auto rounded-2xl bg-[#12141a]/95 border border-white/15 text-white p-4 sm:p-5 shadow-2xl flex flex-col gap-3"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                <div className="text-xs sm:text-sm font-bold flex items-center gap-2">
+                  <Keyboard className="w-4 h-4 text-accent" />
+                  <span>میانبرهای کامل کیبورد پلیر (سازگار با کیبورد فارسی و انگلیسی)</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShortcutsOpen(false)}
+                  className="w-7 h-7 rounded-lg hover:bg-white/10 inline-flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2 text-[11.5px]">
+                {[
+                  ["Space / K", "پخش یا توقف"],
+                  ["نگه داشتن Space / کلیک", "سرعت موقت 2x (مثل یوتیوب)"],
+                  ["J / L", "۱۰ ثانیه عقب / جلو"],
+                  ["← / →", "۵ ثانیه عقب / جلو"],
+                  ["↑ / ↓", "کم و زیاد کردن صدا (۵٪)"],
+                  ["Shift + > / <", "تغییر سرعت پخش"],
+                  [", / .", "۱ ثانیه عقب / جلو"],
+                  ["0 تا 9", "پرش به ۰٪ تا ۹۰٪ ویدیو"],
+                  ["Home / End", "ابتدا / انتهای ویدیو"],
+                  ["M / C", "بی‌صدا / زیرنویس فارسی"],
+                  ["F / T / I", "تمام‌صفحه / تئاتر / پنجره PiP"],
+                  ["Shift + N / P", "ویدیوی بعدی / قبلی"],
+                  ["S", "باز کردن حالت کلیک مستقیم تبلیغ"],
+                  ["?", "باز و بسته کردن همین راهنما"],
+                ].map(([k, desc]) => (
+                  <div key={k} className="flex items-center justify-between gap-2 py-1 border-b border-white/5">
+                    <span className="text-white/80">{desc}</span>
+                    <kbd dir="ltr" className="px-2 py-0.5 rounded-md bg-white/10 border border-white/15 font-en text-[10.5px] font-bold text-white shrink-0">
+                      {k}
+                    </kbd>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         )}
@@ -2095,13 +2391,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 : "پخش این ویدیو با خطا مواجه شد."}
             </div>
             <div className="flex items-center flex-wrap justify-center gap-2">
+              {item.videoId && (
+                <button
+                  type="button"
+                  onClick={() => triggerRelayBypass("در حال پخش مستقیم از سرور رله (بدون محدودیت Embed)...")}
+                  className="h-9 px-4 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5 transition"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>پخش از سرور رله (رفع محدودیت)</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   setEmbedErrorCode(null);
                   setReloadTick((t) => t + 1);
                 }}
-                className="h-9 px-4 rounded-full bg-accent text-accent-fg text-xs font-bold inline-flex items-center gap-1.5"
+                className="h-9 px-4 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>تلاش مجدد</span>
@@ -2358,6 +2664,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     <RefreshCw className="w-3 h-3" />
                     <span>بارگذاری مجدد</span>
                   </button>
+                  {item.videoId && (
+                    <button
+                      type="button"
+                      onClick={() => triggerRelayBypass("انتقال به پخش مستقیم سرور رله (بدون تبلیغ)...")}
+                      title="انتقال این ویدیو به سرور رله (بدون تبلیغ)"
+                      className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 backdrop-blur-md text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
+                    >
+                      <ShieldCheck className="w-3 h-3" />
+                      <span>پخش بدون تبلیغ</span>
+                    </button>
+                  )}
                   {manualAdMode && (
                     <button
                       type="button"
@@ -2379,7 +2696,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             {/* Full-Stage Gesture Layer while real video plays (prevents stray hover from waking YouTube's internal overlays!) */}
             {enableEmbedGestureLayer && !showEmbedPauseShield && (
               <div
-                onClick={handleStageClick}
+                onClick={(e) => handleStageClick(e)}
+                onPointerDown={handleStagePointerDown}
+                onPointerUp={handleStagePointerUp}
+                onPointerLeave={handleStagePointerUp}
+                onPointerCancel={handleStagePointerUp}
                 onMouseMove={bumpHud}
                 className={clsx(
                   "absolute inset-0 z-20",
@@ -2577,7 +2898,56 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
+              {isYouTube && item.videoId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsOpen(false);
+                    if (useOfficialEmbed) {
+                      triggerRelayBypass("در حال اتصال به پخش مستقیم بدون تبلیغ (سرور رله)...");
+                    } else {
+                      const safeSec = Math.max(0, Math.floor(curTimeRef.current || 0));
+                      resumeStartRef.current = safeSec;
+                      setForceRelayForVid(null);
+                      setYtStream({
+                        source: "direct-embed",
+                        videoId: item.videoId,
+                        title: item.title,
+                        channel: item.channel || "",
+                        durationSec: item.durationSec || 0,
+                        thumbnail: posterThumb,
+                        qualities: [],
+                        related: [],
+                        embedUrl: buildDirectEmbedUrl(item.videoId, item.playlistId, true, safeSec),
+                      });
+                    }
+                  }}
+                  className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 border-t border-white/10 mt-1 pt-2.5 transition"
+                >
+                  <span className="inline-flex items-center gap-2 font-bold">
+                    <ShieldCheck className={clsx("w-4 h-4", !useOfficialEmbed ? "text-ok" : "text-white/75")} />
+                    <span>موتور پخش</span>
+                  </span>
+                  <span className="text-[11px] text-white/75">
+                    {useOfficialEmbed ? "Embed ← رله بدون تبلیغ" : "سرور رله (فعال)"}
+                  </span>
+                </button>
+              )}
 
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setShortcutsOpen(true);
+                }}
+                className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition"
+              >
+                <span className="inline-flex items-center gap-2 font-bold">
+                  <Keyboard className="w-4 h-4 text-white/75" />
+                  <span>میانبرهای کیبورد</span>
+                </span>
+                <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-en text-white/75">?</kbd>
+              </button>
             </div>
           )}
 

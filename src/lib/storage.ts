@@ -126,6 +126,58 @@ export const DEFAULT_TEMPLATES: RoutineTemplate[] = [
       { start: "18:30", end: "19:30", title: "ورزش و پیاده‌روی", type: "fitness" },
     ],
   },
+,
+  {
+    id: "tpl_konkoor",
+    name: "برنامه حرفه‌ای کنکور (مطالعه + تست + مرور)",
+    isSystem: true,
+    blocks: [
+      { start: "06:30", end: "08:30", title: "پارت ۱: درس تخصصی اول (آموزش + تست آموزشی)", type: "deep" },
+      { start: "09:00", end: "11:00", title: "پارت ۲: درس تخصصی دوم (تست زمان‌دار)", type: "deep" },
+      { start: "11:30", end: "13:00", title: "پارت ۳: درس اختصاصی سوم + تحلیل تست", type: "learning" },
+      { start: "13:00", end: "14:30", title: "ناهار و استراحت کوتاه", type: "rest" },
+      { start: "14:30", end: "16:30", title: "پارت ۴: تمرین و تست‌زنی ترکیبی", type: "deep" },
+      { start: "17:00", end: "19:00", title: "پارت ۵: عمومی / نهایی + تشریحی", type: "learning" },
+      { start: "20:00", end: "21:30", title: "پارت ۶: مرور سریع، غلط‌نامه و جمع‌بندی روز", type: "routine" },
+    ],
+  },
+  {
+    id: "tpl_olympiad",
+    name: "برنامه تخصصی المپیاد علمی (حل مسئله عمیق)",
+    isSystem: true,
+    blocks: [
+      { start: "07:30", end: "10:00", title: "بلوک ۱: مطالعه منبع اصلی و قضایا", type: "learning" },
+      { start: "10:30", end: "13:00", title: "بلوک ۲: حل مسائل المپیادی بدون پاسخنامه", type: "deep" },
+      { start: "13:00", end: "14:30", title: "ناهار و ریکاوری ذهن", type: "rest" },
+      { start: "15:00", end: "17:30", title: "بلوک ۳: شبیه‌سازی آزمون زمان‌دار", type: "deep" },
+      { start: "18:00", end: "19:00", title: "ورزش و هواخوری", type: "fitness" },
+      { start: "20:00", end: "21:30", title: "تحلیل راه‌حل‌ها و ثبت نکات کلیدی", type: "routine" },
+    ],
+  },
+  {
+    id: "tpl_university",
+    name: "برنامه دانشجویی (کلاس + جزوه + پروژه)",
+    isSystem: true,
+    blocks: [
+      { start: "08:00", end: "12:00", title: "کلاس‌های دانشگاهی و یادداشت‌برداری فعال", type: "meeting" },
+      { start: "12:30", end: "14:00", title: "ناهار و استراحت", type: "rest" },
+      { start: "14:30", end: "16:30", title: "مرور و مرتب‌سازی جزوه‌های امروز", type: "learning" },
+      { start: "17:00", end: "19:00", title: "کار عمیق روی پروژه / تمرین / مقاله", type: "deep" },
+      { start: "20:30", end: "21:30", title: "مطالعه زبان یا مهارت تخصصی جانبی", type: "learning" },
+    ],
+  },
+  {
+    id: "tpl_school",
+    name: "برنامه دانش‌آموزی و امتحانات مدرسه",
+    isSystem: true,
+    blocks: [
+      { start: "07:30", end: "13:30", title: "حضور در مدرسه و یادگیری سر کلاس", type: "meeting" },
+      { start: "14:00", end: "15:30", title: "ناهار و استراحت ظهر", type: "rest" },
+      { start: "15:30", end: "17:00", title: "مرور درس‌های امروز و انجام تکالیف", type: "learning" },
+      { start: "17:30", end: "19:00", title: "حل نمونه سوال امتحانی و تست", type: "deep" },
+      { start: "20:30", end: "21:15", title: "پیش‌خوانی درس‌های فردا و آماده کردن کیف", type: "routine" },
+    ],
+  }
 ];
 
 export function createEmptyDay(defaultBlocks: RoutineTemplateBlock[] = []): DayData {
@@ -174,6 +226,12 @@ export function createDefaultState(): PlannerState {
       timezone: "auto",
       ytProxyUrl: "",
       ytMode: "direct",
+      studyTrack: "lifestyle",
+      dailyStudyGoalMin: 240,
+      examTitle: "",
+      examDate: "",
+      arenaOptIn: true,
+      arenaAvatarColor: "#4285f4",
     },
     projects: [
       {

@@ -3,6 +3,7 @@ export type RouteId =
   | "tasks"
   | "calendar"
   | "focus"
+  | "arena"
   | "projects"
   | "habits"
   | "notes"
@@ -26,6 +27,7 @@ export type AmbienceKind = "rain" | "ocean" | "fire" | "brown" | "drone" | "cust
 export type MediaItemKind = "youtube" | "audio-url" | "video-url" | "local-audio" | "local-video";
 export type YouTubeEngineMode = "auto" | "proxy" | "direct";
 export type RepeatMode = "off" | "all" | "one";
+export type StudyTrack = "konkoor" | "olympiad" | "university" | "school" | "developer" | "lifestyle";
 
 export interface MediaItem {
   id: string;
@@ -270,6 +272,12 @@ export interface PlannerSettings {
   timezone: string;
   ytProxyUrl: string;
   ytMode: YouTubeEngineMode;
+  studyTrack?: StudyTrack;
+  dailyStudyGoalMin?: number;
+  examTitle?: string;
+  examDate?: string;
+  arenaOptIn?: boolean;
+  arenaAvatarColor?: string;
 }
 
 export interface PlannerState {

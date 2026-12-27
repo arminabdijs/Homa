@@ -1,7 +1,8 @@
 import React, { useState } from "react";
 import { ArrowLeft, Globe, KeyRound, Loader2, Moon, ShieldCheck, Sun, UserPlus, X } from "lucide-react";
 import clsx from "clsx";
-import type { ThemeMode } from "../../types/planner";
+import type { StudyTrack, ThemeMode } from "../../types/planner";
+import { STUDY_TRACK_LIST } from "../../lib/constants";
 import { GoogleLogo } from "../ui/Primitives";
 import { BrandLogo } from "../ui/BrandLogo";
 import { usePlannerStore } from "../../store/usePlannerStore";
@@ -13,6 +14,7 @@ export const WelcomeOnboarding: React.FC = () => {
   const setAuthModalOpen = usePlannerStore((s) => s.setAuthModalOpen);
   const setTheme = usePlannerStore((s) => s.setTheme);
   const completeOnboarding = usePlannerStore((s) => s.completeOnboarding);
+  const applyStudyTrackPreset = usePlannerStore((s) => s.applyStudyTrackPreset);
   const connectGoogleAccount = usePlannerStore((s) => s.connectGoogleAccount);
   const registerUniversal = usePlannerStore((s) => s.registerUniversal);
   const loginUniversal = usePlannerStore((s) => s.loginUniversal);
@@ -26,6 +28,7 @@ export const WelcomeOnboarding: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [loadingGoogle, setLoadingGoogle] = useState(false);
+  const [selectedTrack, setSelectedTrack] = useState<StudyTrack>("konkoor");
 
   const isFirstVisit = !onboarded && !googleProfile && !universalUser;
   const visible = isFirstVisit || authModalOpen;
@@ -90,6 +93,19 @@ export const WelcomeOnboarding: React.FC = () => {
             حساب کاربری مستقل و آزاد — قابل دسترس از هر کشور و هر آی‌پی بدون نیاز به VPN و بدون محدودیت.
           </p>
         </div>
+
+        {isFirstVisit && (
+          <div className="flex flex-col gap-1.5">
+            <div className="text-[11px] font-bold text-ink-2 text-right">مسیر اصلی خود را انتخاب کنید:</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {STUDY_TRACK_LIST.map((tr) => (
+                <button key={tr.id} type="button" onClick={() => setSelectedTrack(tr.id)} className={clsx("py-2 px-2 rounded-xl border text-[11px] font-bold transition text-center", selectedTrack === tr.id ? "bg-accent-soft border-accent text-accent" : "bg-surface-2 border-line text-ink-2 hover:text-ink-1")}>
+                  {tr.shortLabel}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Auth Mode Switcher: Register vs Login */}
         <div className="grid grid-cols-2 bg-surface-2 border border-line rounded-xl p-1 gap-1">

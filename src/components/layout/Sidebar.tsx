@@ -12,6 +12,7 @@ import {
   Sun,
   User,
   Timer,
+  Trophy,
   Youtube,
 } from "lucide-react";
 import clsx from "clsx";
@@ -32,10 +33,11 @@ const EXPLORE_NAV: Array<{ id: RouteId; label: string; icon: React.FC<{ classNam
 ];
 
 const GROWTH_NAV: Array<{ id: RouteId; label: string; icon: React.FC<{ className?: string }> }> = [
+  { id: "arena", label: "لیگ و رقابت", icon: Trophy },
   { id: "projects", label: "پروژه‌ها و اهداف", icon: FolderKanban },
-  { id: "habits", label: "عادات", icon: Flame },
-  { id: "notes", label: "یادداشت و ژورنال", icon: NotebookPen },
-  { id: "analytics", label: "تحلیل عملکرد", icon: BarChart3 },
+  { id: "habits", label: "عادات و روتین", icon: Flame },
+  { id: "notes", label: "یادداشت و جزوه", icon: NotebookPen },
+  { id: "analytics", label: "تحلیل و کارنامه", icon: BarChart3 },
 ];
 
 export const Sidebar: React.FC = () => {
@@ -165,7 +167,7 @@ export const Sidebar: React.FC = () => {
 
           <div>
             <div className={clsx("px-3 pb-2 text-[11px] font-bold text-ink-3", collapsed && "lg:hidden")}>
-              ساختار و رشد
+              رقابت و رشد
             </div>
             <nav className="flex flex-col gap-1">
               {GROWTH_NAV.map((item) => renderNavItem(item))}

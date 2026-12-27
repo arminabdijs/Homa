@@ -1,5 +1,5 @@
 import React from "react";
-import { CalendarDays, CheckCircle2, Flame, Sun, Timer, Youtube } from "lucide-react";
+import { CheckCircle2, Flame, Sun, Timer, Trophy, Youtube } from "lucide-react";
 import clsx from "clsx";
 import type { RouteId } from "../../types/planner";
 import { usePlannerStore } from "../../store/usePlannerStore";
@@ -7,8 +7,8 @@ import { usePlannerStore } from "../../store/usePlannerStore";
 const ITEMS: Array<{ id: RouteId; label: string; icon: React.FC<{ className?: string }> }> = [
   { id: "today", label: "امروز", icon: Sun },
   { id: "tasks", label: "وظایف", icon: CheckCircle2 },
-  { id: "calendar", label: "تقویم", icon: CalendarDays },
   { id: "focus", label: "تمرکز", icon: Timer },
+  { id: "arena", label: "رقابت", icon: Trophy },
   { id: "youtube", label: "یوتیوب", icon: Youtube },
   { id: "habits", label: "عادات", icon: Flame },
 ];

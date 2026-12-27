@@ -1,3 +1,5 @@
+import { STUDY_TRACKS } from "../lib/constants";
+import { syncArenaStats } from "../lib/arena";
 import { create } from "zustand";
 import type {
   DayData,
@@ -223,6 +225,7 @@ interface PlannerStore {
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   updateSettings: (patch: Partial<PlannerSettings>) => void;
+  applyStudyTrackPreset: (track: StudyTrack, applyTemplateAndHabits?: boolean) => void;
 
   // Day, Auto-Schedule & Time Blocks
   updateDayFocus: (dateKey: string, focus: string) => void;
@@ -437,6 +440,10 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         task.updatedAt = Date.now();
       }
     });
+    const stNow = get();
+    if (stNow.data.settings.arenaOptIn !== false) {
+      syncArenaStats(stNow.data, stNow.universalUser, stNow.googleProfile, { status: "idle", force: true }).catch(() => {});
+    }
   }
 
   function stopTimerLoop() {
@@ -531,7 +538,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       applyThemeDom(loaded.settings.theme || "dark");
       const rawHash = window.location.hash.replace(/^#/, "");
       const hashRoute = rawHash.split("/")[0].split("?")[0] as RouteId;
-      const validRoutes: RouteId[] = ["today", "tasks", "calendar", "focus", "projects", "habits", "notes", "analytics", "youtube", "settings"];
+      const validRoutes: RouteId[] = ["today", "tasks", "calendar", "focus", "arena", "projects", "habits", "notes", "analytics", "youtube", "settings"];
       const initialRoute = validRoutes.includes(hashRoute) ? hashRoute : "today";
       const pomoSec = (Number(loaded.settings.pomodoroMin) || 25) * 60;
 
@@ -811,7 +818,64 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       if (patch.timezone !== undefined) {
         get().checkDayAndClock(true);
       }
-    },
+    }
+
+    applyStudyTrackPreset(track, applyTemplateAndHabits = false) {
+      const cfg = STUDY_TRACKS[track] || STUDY_TRACKS.lifestyle;
+      commit((d) => {
+        d.settings.studyTrack = track;
+        d.settings.dailyStudyGoalMin = cfg.defaultDailyGoalMin;
+        d.settings.pomodoroMin = cfg.defaultPomodoroMin;
+        if (!d.settings.examTitle && cfg.defaultExamTitle) d.settings.examTitle = cfg.defaultExamTitle;
+        if (applyTemplateAndHabits) {
+          const tpl = d.templates.find((t) => t.id === cfg.templateId);
+          const dk = d.selectedDate || todayKey();
+          if (tpl) {
+            const day = ensureDay(d, dk);
+            if (!day.activeTemplateId && day.blocks.length > 0 && !day.savedPersonalBlocks) {
+              day.savedPersonalBlocks = day.blocks.map((b) => ({ ...b }));
+            }
+            day.blocks = tpl.blocks.map((b) => ({
+              id: uid("blk"),
+              start: b.start,
+              end: b.end,
+              title: b.title,
+              type: b.type,
+              taskId: null,
+              done: false,
+              notes: "",
+            }));
+            day.activeTemplateId = tpl.id;
+            day.updatedAt = Date.now();
+          }
+          for (const sh of cfg.starterHabits) {
+            if (!d.habits.some((h) => h.title === sh.title)) {
+              d.habits.push({
+                id: uid("hab"),
+                title: sh.title,
+                category: sh.category,
+                frequency: "daily",
+                targetPerDay: 1,
+                color: cfg.color,
+                logs: {},
+                bestStreak: 0,
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+              });
+            }
+          }
+        }
+      });
+      const stNow = get();
+      if (stNow.data.settings.arenaOptIn !== false) {
+        syncArenaStats(stNow.data, stNow.universalUser, stNow.googleProfile, { force: true }).catch(() => {});
+      }
+      get().addToast(
+        applyTemplateAndHabits
+          ? `مسیر «${cfg.label}» همراه با برنامه روزانه و عادت‌های پیشنهادی فعال شد!`
+          : `مسیر مطالعه روی «${cfg.label}» تنظیم شد.`
+      );
+    },,
 
     updateDayFocus(dateKey, focus) {
       commit((d) => {
@@ -1476,6 +1540,10 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         const sec = getDurationForMode(data.settings, "pomodoro", timer.totalSec);
         const nextTimer: TimerState = { ...timer, mode: "pomodoro", linkedTaskId: taskId, totalSec: sec, remainingSec: sec };
         set({ route: "focus", timer: nextTimer });
+      const stAfter = get();
+      if (stAfter.data.settings.arenaOptIn !== false) {
+        syncArenaStats(stAfter.data, stAfter.universalUser, stAfter.googleProfile, { status: "studying", currentSubject: task?.title || "", force: true }).catch(() => {});
+      }
         saveTimerSnapshot(nextTimer);
         get().toggleTimerRun();
       } else {
