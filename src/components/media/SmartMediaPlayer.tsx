@@ -2295,14 +2295,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             style={
               isFullscreen
                 ? { width: "min(100vw, 177.7778vh)", height: "min(100vh, 56.25vw)" }
+                : theaterMode
+                ? { aspectRatio: "16 / 9", height: "100%", maxWidth: "100%" }
                 : { width: "100%", height: "100%" }
             }
           >
-            {/* Zero-Crop Vertical Overflow Clip:
-                In a strictly 16:9 wrapper, extending iframe height by +230px (top: -115px) keeps the 16:9 video
-                100% pixel-exact & uncropped in the center while clipping YouTube's top title/(i) AI badge,
-                bottom Share/Watch Later icons, YouTube watermark, and More Videos shelf completely out of view!
-                During an ad (`isAdPlaying`), snaps back to 100% so Skip Ad is immediately clickable. */}
+            {/* Zero-Crop Vertical Overflow Clip (mounted from t=0 -> ZERO startup resize & ZERO black flash!):
+                In a strictly 16:9 wrapper, extending iframe height by +440px (top: -220px) keeps the 16:9 video
+                100% pixel-exact & uncropped in the center while clipping YouTube's top title, channel avatar,
+                (i) AI disclosure badge, bottom Share/Watch Later icons, YouTube logo, and More Videos shelf
+                completely out of view! Only snaps back to 100% during a detected ad (`adPassThrough`) so Skip Ad works. */}
             <iframe
               ref={ytIframeRef}
               key={`${item.videoId}-${reloadTick}`}
@@ -2319,13 +2321,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   } catch {}
                 }
               }}
-              style={{
-                position: "absolute",
-                inset: 0,
-                width: "100%",
-                height: "100%",
-                pointerEvents: adPassThrough ? "auto" : "none",
-              }}
+              style={
+                adPassThrough
+                  ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
+                  : {
+                      position: "absolute",
+                      left: 0,
+                      width: "100%",
+                      top: "-220px",
+                      height: "calc(100% + 440px)",
+                      pointerEvents: "none",
+                    }
+              }
               className="border-0 block"
             />
 
