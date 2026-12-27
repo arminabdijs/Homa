@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v4.7 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.8 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -165,24 +165,218 @@ async function ytInnerTube(endpoint, body, clientHeaders = {}, timeoutMs = 4800,
 
 // Authenticated InnerTube helper: uses YT_COOKIE + SAPISIDHASH when available (returns real YouTube watched %!)
 // with automatic anonymous fallback so browse/search/channel NEVER fail even if cookie expires.
-async function ytInnerTubeSmart(endpoint, body, env, timeoutMs = 4500) {
-  const auth = env?.YT_COOKIE ? await buildYouTubeAuthHeaders(env.YT_COOKIE, "https://www.youtube.com") : null;
-  if (auth) {
-    try {
-      const data = await ytInnerTube(
-        endpoint,
-        body,
-        {
-          ...auth.headers,
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
-          "X-YouTube-Client-Name": "1",
-          "X-YouTube-Client-Version": body?.context?.client?.clientVersion || DEFAULT_WEB_VERSION,
+
+// =========================================================================
+// LIVE AUTHENTICATED YOUTUBE SESSION CONFIG (`ytcfg` + Brand Account `X-Goog-PageId` + Real `LOGGED_IN`)
+// =========================================================================
+let authCfgCache = {
+  cookieHash: "",
+  loggedIn: false,
+  sts: 20130,
+  webVersion: DEFAULT_WEB_VERSION,
+  visitorData: "",
+  sessionIndex: "0",
+  delegatedSessionId: "",
+  apiKey: "",
+  initialHomeData: null,
+  exp: 0,
+};
+
+async function getAuthenticatedYouTubeConfig(cookieStr = "", forceFresh = false) {
+  const cleanCookie = sanitizeCookieString(cookieStr);
+  if (!cleanCookie) {
+    return {
+      loggedIn: false,
+      sts: 20130,
+      webVersion: DEFAULT_WEB_VERSION,
+      visitorData: "",
+      sessionIndex: "0",
+      delegatedSessionId: "",
+      apiKey: "",
+      initialHomeData: null,
+    };
+  }
+  const cHash = await sha1Hex(cleanCookie.slice(0, 200) + ":" + cleanCookie.length);
+  if (!forceFresh && authCfgCache.cookieHash === cHash && authCfgCache.exp > Date.now()) {
+    return authCfgCache;
+  }
+
+  try {
+    const res = await fetchWithTimeout(
+      "https://www.youtube.com/",
+      {
+        headers: {
+          Cookie: cleanCookie,
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+          "Accept-Language": "en-US,en;q=0.9",
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         },
-        timeoutMs,
-        false
-      );
-      if (data && !data.error) return data;
-    } catch {}
+      },
+      5200
+    );
+    const html = await res.text();
+    const loggedIn = /"LOGGED_IN"\s*:\s*true/.test(html);
+    const stsMatch = html.match(/"STS"\s*:\s*(\d{4,6})/);
+    const verMatch = html.match(/"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"/);
+    const visMatch = html.match(/"VISITOR_DATA"\s*:\s*"([^"]+)"/);
+    const idxMatch = html.match(/"SESSION_INDEX"\s*:\s*"([^"]+)"/);
+    const pageIdMatch = html.match(/"DELEGATED_SESSION_ID"\s*:\s*"([^"]+)"/);
+    const apiKeyMatch = html.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/);
+    const initialHomeData =
+      extractJsonAfter(html, "var ytInitialData =") || extractJsonAfter(html, "ytInitialData =") || null;
+
+    authCfgCache = {
+      cookieHash: cHash,
+      loggedIn,
+      sts: stsMatch ? parseInt(stsMatch[1], 10) : 20130,
+      webVersion: verMatch ? verMatch[1] : DEFAULT_WEB_VERSION,
+      visitorData: visMatch ? visMatch[1] : "",
+      sessionIndex: idxMatch ? idxMatch[1] : "0",
+      delegatedSessionId: pageIdMatch ? pageIdMatch[1] : "",
+      apiKey: apiKeyMatch ? apiKeyMatch[1] : "",
+      initialHomeData,
+      exp: Date.now() + 8 * 60 * 1000,
+    };
+  } catch {}
+  return authCfgCache;
+}
+
+// Strict Authenticated InnerTube Call (uses live clientVersion, X-Goog-AuthUser, X-Goog-PageId, SAPISIDHASH)
+async function ytInnerTubeAuthStrict(endpoint, payload, env, timeoutMs = 5200) {
+  const auth = env?.YT_COOKIE ? await buildYouTubeAuthHeaders(env.YT_COOKIE, "https://www.youtube.com") : null;
+  if (!auth) return { ok: false, loggedOut: true, reason: "no_cookie", data: null };
+
+  const cfg = await getAuthenticatedYouTubeConfig(env.YT_COOKIE, false);
+  const clientVer = cfg.webVersion || DEFAULT_WEB_VERSION;
+  const body = {
+    ...payload,
+    context: {
+      client: {
+        clientName: "WEB",
+        clientVersion: clientVer,
+        hl: "en",
+        gl: "US",
+        ...(cfg.visitorData ? { visitorData: cfg.visitorData } : {}),
+        ...(payload?.context?.client?.gl ? { gl: payload.context.client.gl } : {}),
+      },
+      ...(cfg.delegatedSessionId ? { user: { onBehalfOfUser: cfg.delegatedSessionId } } : {}),
+    },
+  };
+
+  const headers = {
+    ...auth.headers,
+    "X-Goog-AuthUser": cfg.sessionIndex || "0",
+    ...(cfg.delegatedSessionId ? { "X-Goog-PageId": cfg.delegatedSessionId } : {}),
+    ...(cfg.visitorData ? { "X-Goog-Visitor-Id": cfg.visitorData } : {}),
+    "User-Agent":
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+    "X-YouTube-Client-Name": "1",
+    "X-YouTube-Client-Version": clientVer,
+  };
+
+  try {
+    const data = await ytInnerTube(endpoint, body, headers, timeoutMs, false);
+    const loggedOut = data?.responseContext?.mainAppWebResponseContext?.loggedOut === true;
+    return { ok: !data?.error && !loggedOut, loggedOut, data, cfg };
+  } catch (err) {
+    return { ok: false, loggedOut: false, reason: String(err?.message || err), data: null, cfg };
+  }
+}
+
+// Authenticated Direct HTML ytInitialData Fetcher (NEVER needs SAPISIDHASH — works with plain browser Cookie!)
+async function fetchAuthYouTubePageData(ytPath, env, timeoutMs = 5000) {
+  const cleanCookie = sanitizeCookieString(env?.YT_COOKIE);
+  if (!cleanCookie) return null;
+  try {
+    const res = await fetchWithTimeout(
+      `https://www.youtube.com${ytPath}`,
+      {
+        headers: {
+          Cookie: cleanCookie,
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+          "Accept-Language": "en-US,en;q=0.9",
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+      },
+      timeoutMs
+    );
+    if (!res.ok) return null;
+    const html = await res.text();
+    const loggedIn = /"LOGGED_IN"\s*:\s*true/.test(html);
+    const data = extractJsonAfter(html, "var ytInitialData =") || extractJsonAfter(html, "ytInitialData =") || null;
+    return { loggedIn, data };
+  } catch {
+    return null;
+  }
+}
+
+function extractChannelsFromGuideOrBrowse(data, originBase, limit = 80) {
+  if (!data) return [];
+  const nodes = collectRenderers(data, ["guideEntryRenderer", "channelRenderer", "gridChannelRenderer", "channelListItemRenderer"]);
+  const seen = new Set();
+  const out = [];
+  for (const n of nodes) {
+    if (n.type === "guideEntryRenderer") {
+      const d = n.data;
+      const cid = d?.navigationEndpoint?.browseEndpoint?.browseId || "";
+      if (!/^UC[a-zA-Z0-9_-]{18,30}$/.test(cid) || seen.has(cid)) continue;
+      seen.add(cid);
+      const thumbs = d?.thumbnail?.thumbnails || [];
+      const rawAvatar = thumbs[thumbs.length - 1]?.url || "";
+      out.push({
+        channelId: cid,
+        name: textOf(d.formattedTitle) || d.accessibility?.accessibilityData?.label || "کانال یوتیوب",
+        avatar: wrapImg(originBase, rawAvatar),
+        subscribers: 0,
+        videosCount: 0,
+        description: "",
+        verified: false,
+      });
+    } else {
+      const m = mapInnerTubeChannel(originBase, n.data);
+      if (m && /^UC[a-zA-Z0-9_-]{18,30}$/.test(m.channelId) && !seen.has(m.channelId)) {
+        seen.add(m.channelId);
+        out.push(m);
+      }
+    }
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function extractPlaylistsFromGuideOrBrowse(data, originBase, limit = 80) {
+  if (!data) return [];
+  const out = extractPlaylistsFromBrowse(data, originBase, null, limit);
+  const seen = new Set(out.map((p) => p.playlistId));
+
+  // Also scan guideEntryRenderer for user playlists (`VLPL...` or `PL...`)
+  const guides = collectRenderers(data, ["guideEntryRenderer"]);
+  for (const g of guides) {
+    const bid = g.data?.navigationEndpoint?.browseEndpoint?.browseId || "";
+    if (!bid.startsWith("VL")) continue;
+    const pid = bid.slice(2);
+    if (!pid || pid === "WL" || pid === "LL" || pid === "LM" || seen.has(pid)) continue;
+    seen.add(pid);
+    out.push({
+      playlistId: pid,
+      title: textOf(g.data?.formattedTitle) || "پلی‌لیست یوتیوب",
+      channel: "پلی‌لیست شما",
+      videosCount: 0,
+      thumbnail: "",
+    });
+    if (out.length >= limit) break;
+  }
+  return out.filter((p) => p.playlistId && p.playlistId !== "WL" && p.playlistId !== "LL");
+}
+
+async function ytInnerTubeSmart(endpoint, body, env, timeoutMs = 4800) {
+  if (env?.YT_COOKIE) {
+    const authRes = await ytInnerTubeAuthStrict(endpoint, body, env, timeoutMs);
+    if (authRes.data && !authRes.data.error && !authRes.loggedOut) {
+      return authRes.data;
+    }
   }
   return await ytInnerTube(endpoint, body, {}, timeoutMs, true);
 }
@@ -341,8 +535,11 @@ async function reportWatchProgressToYouTube(videoId, currentTimeSec, durationSec
   }
 
   // Send FULL YouTube auth headers (Cookie + SAPISIDHASH Authorization + Origin/Referer + X-Goog-AuthUser)
+  const authCfg = await getAuthenticatedYouTubeConfig(env.YT_COOKIE, false);
   const statsHeaders = {
     ...auth.headers,
+    "X-Goog-AuthUser": authCfg.sessionIndex || "0",
+    ...(authCfg.delegatedSessionId ? { "X-Goog-PageId": authCfg.delegatedSessionId } : {}),
     Referer: `https://www.youtube.com/watch?v=${videoId}`,
     "User-Agent": track.ua,
     "Accept-Language": "en-US,en;q=0.9",
@@ -714,10 +911,10 @@ function mapLockupPlaylist(originBase, vm) {
 // Universal 2025/2026 YouTube `lockupViewModel` video mapper (fixes 0 videos on Channels, Home & Search!)
 
 function isMixPlaylistId(pid) {
-  return typeof pid === "string" && /^(RD|RDMM|RDAMVM|RDTMAK|RDCLAK|RDEM)/.test(pid);
+  return typeof pid === "string" && /^RD[a-zA-Z0-9_-]{2,}$/.test(pid);
 }
 
-// Universal YouTube Auto-Generated Mix / Radio mapper (supports radioRenderer, compactRadioRenderer & 2026 lockupViewModel)
+// Universal YouTube Auto-Generated Mix / Radio mapper (supports radioRenderer, compactRadioRenderer & ALL 2026 lockupViewModels!)
 function mapMixOrPlaylist(originBase, nodeType, d) {
   if (!d || typeof d !== "object") return null;
 
@@ -742,26 +939,63 @@ function mapMixOrPlaylist(originBase, nodeType, d) {
 
   if (nodeType === "lockupViewModel") {
     const ctype = String(d.contentType || "");
-    const pid =
-      d.contentId ||
-      d?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint?.playlistId ||
-      "";
-    const looksMix = isMixPlaylistId(pid) || ctype === "LOCKUP_CONTENT_TYPE_RADIO";
+    const wep =
+      d?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint ||
+      d?.rendererContext?.commandContext?.onTap?.innertubeCommand?.browseEndpoint ||
+      {};
+    const watchPid = wep?.playlistId || "";
+    const pid = isMixPlaylistId(watchPid) ? watchPid : d.contentId || watchPid || "";
+    const startVideoId = wep?.videoId || "";
+
+    const meta = d?.metadata?.lockupMetadataViewModel;
+    const title = meta?.title?.content || textOf(meta?.title) || "";
+    if (!pid || !title) return null;
+
+    // Check badges for "Mix" (2026 YouTube Home Mix cards show a `Mix` thumbnail badge!)
+    const badgeNodes = collectRenderers(d.contentImage || d, ["thumbnailBadgeViewModel", "thumbnailOverlayBadgeViewModel"]);
+    let hasMixBadge = false;
+    let videosCount = 0;
+    for (const bn of badgeNodes) {
+      const txt = String(bn.data?.text || bn.data?.thumbnailBadges?.[0]?.thumbnailBadgeViewModel?.text || "").trim();
+      if (/^mix$/i.test(txt) || /میکس/.test(txt)) hasMixBadge = true;
+      const m = txt.replace(/,/g, "").match(/(\d+)/);
+      if (m && !videosCount) videosCount = parseInt(m[1], 10);
+    }
+
+    const looksMix =
+      isMixPlaylistId(pid) ||
+      isMixPlaylistId(watchPid) ||
+      ctype === "LOCKUP_CONTENT_TYPE_RADIO" ||
+      hasMixBadge ||
+      /^Mix\s*[-–—]/i.test(title);
     const looksPlaylist =
       ctype === "LOCKUP_CONTENT_TYPE_PLAYLIST" ||
       ctype === "LOCKUP_CONTENT_TYPE_PODCAST" ||
       looksMix;
-    if (!looksPlaylist || !pid) return null;
+    if (!looksPlaylist) return null;
 
-    const mapped = mapLockupPlaylist(originBase, d);
-    if (!mapped) return null;
-    const startVideoId =
-      d?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint?.videoId || "";
+    const thumbs =
+      d?.contentImage?.collectionThumbnailViewModel?.primaryThumbnail?.thumbnailViewModel?.image?.sources ||
+      d?.contentImage?.thumbnailViewModel?.image?.sources ||
+      [];
+    const rawThumb = thumbs[thumbs.length - 1]?.url || "";
+    const rows = meta?.metadata?.contentMetadataViewModel?.metadataRows || [];
+    const subtitleParts = [];
+    for (const row of rows) {
+      for (const p of row?.metadataParts || []) {
+        const txt = p?.text?.content || textOf(p?.text) || "";
+        if (txt && !/^view full playlist$/i.test(txt)) subtitleParts.push(txt.trim());
+      }
+    }
+
     return {
-      ...mapped,
+      playlistId: pid,
+      title,
+      channel: subtitleParts.join(" · ") || (looksMix ? "Mix · Playlist" : "پلی‌لیست یوتیوب"),
+      videosCount: videosCount || (looksMix ? 25 : 0),
+      thumbnail: wrapImg(originBase, rawThumb) || (startVideoId ? `${originBase}/api/thumb/${startVideoId}` : ""),
       isMix: looksMix,
       startVideoId,
-      thumbnail: mapped.thumbnail || (startVideoId ? `${originBase}/api/thumb/${startVideoId}` : ""),
     };
   }
 
@@ -841,39 +1075,15 @@ async function fetchYouTubeMixQueue(playlistId, videoId, originBase, env) {
 
 // Authenticated InnerTube WRITE helper (Like, Subscribe, Watch Later, Add/Remove Playlist, Create Playlist)
 async function ytInnerTubeAuthWrite(endpoint, payload, env, timeoutMs = 5500) {
-  const auth = env?.YT_COOKIE ? await buildYouTubeAuthHeaders(env.YT_COOKIE, "https://www.youtube.com") : null;
-  if (!auth) {
-    return { ok: false, reason: "no_cookie", message: "YT_COOKIE روی ورکر کلودفلر تنظیم نشده است." };
+  const res = await ytInnerTubeAuthStrict(endpoint, payload, env, timeoutMs);
+  if (!res.ok) {
+    return {
+      ok: false,
+      loggedOut: res.loggedOut,
+      reason: res.loggedOut ? "cookie_expired_or_logged_out" : res.reason || "write_failed",
+    };
   }
-  const rtCfg = await getYouTubeRuntimeConfig(env.YT_COOKIE);
-  const body = {
-    ...payload,
-    context: {
-      client: {
-        clientName: "WEB",
-        clientVersion: rtCfg.webVersion,
-        hl: "en",
-        gl: "US",
-      },
-    },
-  };
-  try {
-    const data = await ytInnerTube(
-      endpoint,
-      body,
-      {
-        ...auth.headers,
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
-        "X-YouTube-Client-Name": "1",
-        "X-YouTube-Client-Version": rtCfg.webVersion,
-      },
-      timeoutMs,
-      false
-    );
-    return { ok: true, data };
-  } catch (err) {
-    return { ok: false, reason: String(err?.message || err) };
-  }
+  return { ok: true, data: res.data };
 }
 
 function mapLockupVideo(originBase, vm, fallbackCh = null) {
@@ -2183,8 +2393,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "4.7",
-            engine: "youtube-pro-full-twoway-mixes-v4.7",
+            version: "4.8",
+            engine: "youtube-pro-live-ytcfg-twoway-v4.8",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -2528,47 +2738,104 @@ export default {
 
 
       // 0.96. FULL YOUTUBE ACCOUNT READ SYNC (/api/yt-account-sync)
-      // Pulls Subscriptions, User Playlists, Watch Later, Liked Videos, Watch History, and Auto-Generated Mixes in parallel!
+      // Dual-Path: Live ytcfg + /guide + Strict Authenticated InnerTube + Direct HTML ytInitialData Fallback!
       if (path === "/api/yt-account-sync" && request.method === "GET") {
-        if (!env?.YT_COOKIE) {
-          return jsonResponse({ ok: false, hasCookie: false, reason: "YT_COOKIE not set" }, request, 200, 0);
+        const cleanCookie = sanitizeCookieString(env?.YT_COOKIE);
+        const hasSapisid = /(?:^|;\s*)(?:__Secure-3P|__Secure-1P)?SAPISID=/.test(cleanCookie);
+        if (!cleanCookie) {
+          return jsonResponse({ ok: false, hasCookie: false, loggedIn: false, hasSapisid: false, reason: "YT_COOKIE not set" }, request, 200, 0);
         }
+        const forceFresh = url.searchParams.get("fresh") === "1";
         try {
-          const [subsData, plsData, wlData, likedData, histData, homeData] = await Promise.all([
-            ytInnerTubeSmart("browse", { browseId: "FEchannels", context: WEB_CONTEXT }, env, 4800).catch(() => null),
-            ytInnerTubeSmart("browse", { browseId: "FEplaylist_aggregation", context: WEB_CONTEXT }, env, 4800).catch(() => null),
-            ytInnerTubeSmart("browse", { browseId: "VLWL", context: WEB_CONTEXT }, env, 4800).catch(() => null),
-            ytInnerTubeSmart("browse", { browseId: "VLLL", context: WEB_CONTEXT }, env, 4800).catch(() => null),
-            ytInnerTubeSmart("browse", { browseId: "FEhistory", context: WEB_CONTEXT }, env, 4800).catch(() => null),
-            ytInnerTubeSmart("browse", { browseId: "FEwhat_to_watch", context: WEB_CONTEXT }, env, 4800).catch(() => null),
+          // 1. Live ytcfg + real YouTube homepage ytInitialData (GET https://www.youtube.com/)
+          const cfg = await getAuthenticatedYouTubeConfig(cleanCookie, forceFresh);
+
+          // 2. Parallel authenticated InnerTube calls (including /guide which holds ALL sidebar subscriptions & playlists!)
+          const [guideRes, subsRes, plsRes, wlRes, likedRes, histRes] = await Promise.all([
+            ytInnerTubeAuthStrict("guide", {}, env, 4800),
+            ytInnerTubeAuthStrict("browse", { browseId: "FEchannels" }, env, 4800),
+            ytInnerTubeAuthStrict("browse", { browseId: "FEplaylist_aggregation" }, env, 4800),
+            ytInnerTubeAuthStrict("browse", { browseId: "VLWL" }, env, 4800),
+            ytInnerTubeAuthStrict("browse", { browseId: "VLLL" }, env, 4800),
+            ytInnerTubeAuthStrict("browse", { browseId: "FEhistory" }, env, 4800),
           ]);
 
-          // Subscriptions
-          const subNodes = subsData ? collectRenderers(subsData, ["channelRenderer", "gridChannelRenderer"]) : [];
-          const seenSub = new Set();
-          const subscriptions = [];
-          for (const n of subNodes) {
-            const m = mapInnerTubeChannel(originBase, n.data);
-            if (m && !seenSub.has(m.channelId)) {
-              seenSub.add(m.channelId);
-              subscriptions.push(m);
-              if (subscriptions.length >= 60) break;
-            }
+          // 3. Direct HTML ytInitialData fallbacks if any authenticated POST came back empty or loggedOut
+          let subscriptions = [
+            ...extractChannelsFromGuideOrBrowse(guideRes.data, originBase, 80),
+            ...extractChannelsFromGuideOrBrowse(subsRes.data, originBase, 80),
+          ];
+          // Deduplicate subscriptions
+          const subMap = new Map();
+          for (const s of subscriptions) {
+            if (!subMap.has(s.channelId)) subMap.set(s.channelId, s);
+            else if (s.avatar && !subMap.get(s.channelId).avatar) subMap.set(s.channelId, s);
           }
+          subscriptions = Array.from(subMap.values());
 
-          // User's Own & Saved YouTube Playlists
-          let playlists = plsData ? extractPlaylistsFromBrowse(plsData, originBase, null, 60) : [];
-          if (!playlists.length) {
-            const libData = await ytInnerTubeSmart("browse", { browseId: "FElibrary", context: WEB_CONTEXT }, env, 4200).catch(() => null);
-            if (libData) playlists = extractPlaylistsFromBrowse(libData, originBase, null, 60);
+          let playlists = [
+            ...extractPlaylistsFromGuideOrBrowse(plsRes.data, originBase, 60),
+            ...extractPlaylistsFromGuideOrBrowse(guideRes.data, originBase, 60),
+          ];
+          const plMap = new Map();
+          for (const p of playlists) {
+            if (!plMap.has(p.playlistId)) plMap.set(p.playlistId, p);
+            else if (p.thumbnail && !plMap.get(p.playlistId).thumbnail) plMap.set(p.playlistId, p);
           }
-          // Filter out special pseudo playlists WL/LL since they have dedicated tabs
-          playlists = playlists.filter((p) => p.playlistId && p.playlistId !== "WL" && p.playlistId !== "LL");
+          playlists = Array.from(plMap.values());
 
-          // Watch Later, Liked Videos, Watch History, Auto-Generated Mixes
-          const watchLater = wlData ? extractVideosFromBrowse(wlData, originBase, null, 80) : [];
-          const likedVideos = likedData ? extractVideosFromBrowse(likedData, originBase, null, 80) : [];
-          const rawHistory = histData ? extractVideosFromBrowse(histData, originBase, null, 80) : [];
+          let watchLater = wlRes.ok ? extractVideosFromBrowse(wlRes.data, originBase, null, 80) : [];
+          let likedVideos = likedRes.ok ? extractVideosFromBrowse(likedRes.data, originBase, null, 80) : [];
+          let rawHistory = histRes.ok ? extractVideosFromBrowse(histRes.data, originBase, null, 80) : [];
+
+          // Run parallel HTML fallbacks ONLY for sections that returned 0 while cfg.loggedIn is true
+          const htmlFallbacks = [];
+          if (!subscriptions.length && cfg.loggedIn) {
+            htmlFallbacks.push(
+              fetchAuthYouTubePageData("/feed/channels", env, 4500).then((p) => {
+                if (p?.data) subscriptions = extractChannelsFromGuideOrBrowse(p.data, originBase, 80);
+              })
+            );
+          }
+          if (!playlists.length && cfg.loggedIn) {
+            htmlFallbacks.push(
+              fetchAuthYouTubePageData("/feed/playlists", env, 4500).then((p) => {
+                if (p?.data) playlists = extractPlaylistsFromGuideOrBrowse(p.data, originBase, 60);
+              })
+            );
+          }
+          if (!watchLater.length && cfg.loggedIn) {
+            htmlFallbacks.push(
+              fetchAuthYouTubePageData("/playlist?list=WL", env, 4500).then((p) => {
+                if (p?.data) watchLater = extractVideosFromBrowse(p.data, originBase, null, 80);
+              })
+            );
+          }
+          if (!likedVideos.length && cfg.loggedIn) {
+            htmlFallbacks.push(
+              fetchAuthYouTubePageData("/playlist?list=LL", env, 4500).then((p) => {
+                if (p?.data) likedVideos = extractVideosFromBrowse(p.data, originBase, null, 80);
+              })
+            );
+          }
+          if (!rawHistory.length && cfg.loggedIn) {
+            htmlFallbacks.push(
+              fetchAuthYouTubePageData("/feed/history", env, 4500).then((p) => {
+                if (p?.data) rawHistory = extractVideosFromBrowse(p.data, originBase, null, 80);
+              })
+            );
+          }
+          if (htmlFallbacks.length) await Promise.allSettled(htmlFallbacks);
+
+          // 4. Home feed & Real Personalized Mixes directly from authenticated `ytInitialData`!
+          let homeData = cfg.initialHomeData;
+          if (!homeData && cfg.loggedIn) {
+            const hRes = await ytInnerTubeAuthStrict("browse", { browseId: "FEwhat_to_watch" }, env, 4500);
+            homeData = hRes.data;
+          }
+          const mixes = homeData ? extractMixesFromBrowse(homeData, originBase, 16) : [];
+          const homeVideos = homeData ? extractVideosFromBrowse(homeData, originBase, null, 36) : [];
+
           const history = rawHistory.map((it) => ({
             ...it,
             watchedPercent: it.watchedPercent && it.watchedPercent > 0 ? it.watchedPercent : 100,
@@ -2579,13 +2846,23 @@ export default {
                 ? Math.round((it.durationSec * (it.watchedPercent || 100)) / 100)
                 : 0,
           }));
-          const mixes = homeData ? extractMixesFromBrowse(homeData, originBase, 16) : [];
-          const homeVideos = homeData ? extractVideosFromBrowse(homeData, originBase, null, 32) : [];
+
+          const actuallyLoggedIn = Boolean(
+            cfg.loggedIn || subscriptions.length > 0 || playlists.length > 0 || history.length > 0 || likedVideos.length > 0
+          );
 
           return jsonResponse(
             {
-              ok: true,
+              ok: actuallyLoggedIn,
               hasCookie: true,
+              hasSapisid,
+              loggedIn: actuallyLoggedIn,
+              sessionIndex: cfg.sessionIndex,
+              hasBrandAccount: Boolean(cfg.delegatedSessionId),
+              webVersion: cfg.webVersion,
+              reason: actuallyLoggedIn
+                ? "ok"
+                : "YT_COOKIE منقضی شده یا ناقص است (یوتیوب وضعیت Logged Out برگرداند). لطفاً کوکی تازه از تب Network یوتیوب جایگزین کنید.",
               syncedAt: Date.now(),
               counts: {
                 subscriptions: subscriptions.length,
@@ -2594,6 +2871,7 @@ export default {
                 likedVideos: likedVideos.length,
                 history: history.length,
                 mixes: mixes.length,
+                homeVideos: homeVideos.length,
               },
               subscriptions,
               playlists,
@@ -2605,11 +2883,48 @@ export default {
             },
             request,
             200,
-            60
+            actuallyLoggedIn && !forceFresh ? 45 : 0
           );
         } catch (err) {
-          return jsonResponse({ ok: false, hasCookie: true, error: String(err?.message || err) }, request, 200, 0);
+          return jsonResponse({ ok: false, hasCookie: true, hasSapisid, loggedIn: false, error: String(err?.message || err) }, request, 200, 0);
         }
+      }
+
+      // 0.965. AUTO-GENERATED REAL YOUTUBE MIXES FROM SEED VIDEOS (/api/auto-mixes?vids=id1,id2,id3)
+      // Works 100% even without YT_COOKIE — builds genuine YouTube RD{videoId} Mix cards!
+      if (path === "/api/auto-mixes" && request.method === "GET") {
+        const rawVids = (url.searchParams.get("vids") || "").trim();
+        const vids = Array.from(
+          new Set(
+            rawVids
+              .split(",")
+              .map((s) => s.trim())
+              .filter((s) => /^[a-zA-Z0-9_-]{11}$/.test(s))
+          )
+        ).slice(0, 4);
+        if (!vids.length) return jsonResponse({ mixes: [] }, request, 200, 60);
+        return cachedGet(request, ctx, 300, async () => {
+          const settled = await Promise.allSettled(
+            vids.map(async (vid) => {
+              const mix = await fetchYouTubeMixQueue(`RD${vid}`, vid, originBase, env);
+              if (!mix.items || mix.items.length < 3) return null;
+              const artists = Array.from(new Set(mix.items.slice(0, 6).map((x) => x.channel).filter(Boolean))).slice(0, 3);
+              return {
+                playlistId: mix.playlistId,
+                title: mix.title && mix.title !== "میکس یوتیوب" ? mix.title : `Mix - ${mix.items[0]?.title?.slice(0, 42) || "YouTube"}`,
+                channel: artists.length ? `${artists.join("، ")} و بیشتر` : "میکس خودکار یوتیوب",
+                videosCount: mix.items.length,
+                thumbnail: `${originBase}/api/thumb/${vid}`,
+                isMix: true,
+                startVideoId: vid,
+              };
+            })
+          );
+          const mixes = settled
+            .filter((r) => r.status === "fulfilled" && r.value)
+            .map((r) => r.value);
+          return jsonResponse({ mixes }, request, 200, 300);
+        });
       }
 
       // 0.97. FULL TWO-WAY REAL-TIME YOUTUBE ACCOUNT WRITE ACTIONS (/api/yt-action)
@@ -2725,10 +3040,16 @@ export default {
           const PARAMS_VIDEOS = "EgZ2aWRlb3PyBgQKAjoA";
           let realHomeMixes = [];
           const realHomePromise = env?.YT_COOKIE
-            ? ytInnerTubeSmart("browse", { browseId: "FEwhat_to_watch", context: WEB_CONTEXT }, env, 3400)
-                .then((d) => {
+            ? getAuthenticatedYouTubeConfig(env.YT_COOKIE, false)
+                .then(async (cfg) => {
+                  let d = cfg.initialHomeData;
+                  if (!d && cfg.loggedIn) {
+                    const r = await ytInnerTubeAuthStrict("browse", { browseId: "FEwhat_to_watch" }, env, 3400);
+                    d = r.data;
+                  }
+                  if (!d) return [];
                   realHomeMixes = extractMixesFromBrowse(d, originBase, 14);
-                  return extractVideosFromBrowse(d, originBase, null, 24);
+                  return extractVideosFromBrowse(d, originBase, null, 28);
                 })
                 .catch(() => [])
             : Promise.resolve([]);
