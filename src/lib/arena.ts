@@ -185,7 +185,7 @@ export function getCompetitorIdentity(
     avatarUrl: googleProfile?.picture || "",
     verified: isSignedIn,
     isSignedIn,
-    avatarColor: state.settings.arenaAvatarColor || "#2b6e61",
+    avatarColor: state.settings.arenaAvatarColor || "#2563eb",
     mergeFromUids: Array.from(mergeSet),
   };
 }

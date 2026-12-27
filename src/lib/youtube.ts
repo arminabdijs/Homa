@@ -1,3 +1,4 @@
+import { getUniversalSession } from "./universalAuth";
 import type { MediaItem, YouTubeEngineMode } from "../types/planner";
 import { PUBLIC_INVIDIOUS_INSTANCES, PUBLIC_PIPED_INSTANCES, SITE_YT_PROXY_URL } from "./ytConfig";
 import { sanitizeUrl } from "./security";
@@ -382,8 +383,41 @@ export function setLocalYouTubeCookie(raw: string): void {
 }
 
 function getYouTubeWorkerHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const out: Record<string, string> = { ...extra };
   const ck = getLocalYouTubeCookie();
-  return ck ? { ...extra, "X-YT-Cookie": ck } : extra;
+  if (ck) out["X-YT-Cookie"] = ck;
+  const sess = getUniversalSession();
+  if (sess?.token && sess.user.mode === "cloud" && !out["Authorization"]) {
+    out["Authorization"] = `Bearer ${sess.token}`;
+  }
+  return out;
+}
+
+export async function saveCloudYouTubeCookie(
+  rawCookie: string,
+  userProxyUrl?: string
+): Promise<{ ok: boolean; loggedIn?: boolean; hasSapisid?: boolean; cloudSaved?: boolean }> {
+  setLocalYouTubeCookie(rawCookie);
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  const sess = getUniversalSession();
+  if (!proxy || !sess?.token || sess.user.mode !== "cloud" || !navigator.onLine) {
+    return { ok: true, cloudSaved: false };
+  }
+  try {
+    const res = await fetch(`${proxy}/api/cloud/yt-cookie`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${sess.token}`,
+      },
+      body: JSON.stringify({ cookie: rawCookie }),
+    });
+    if (!res.ok) return { ok: true, cloudSaved: false };
+    const d = (await res.json()) as { ok?: boolean; loggedIn?: boolean; hasSapisid?: boolean };
+    return { ok: Boolean(d.ok), loggedIn: d.loggedIn, hasSapisid: d.hasSapisid, cloudSaved: true };
+  } catch {
+    return { ok: true, cloudSaved: false };
+  }
 }
 
 async function fetchJsonWithAuthTimeout<T>(url: string, timeoutMs = 8000): Promise<T> {

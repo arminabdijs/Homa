@@ -68,6 +68,7 @@ import {
   fetchYouTubeOAuthSync,
   fetchYouTubePlaylistItems,
   getLocalYouTubeCookie,
+  saveCloudYouTubeCookie,
   setLocalYouTubeCookie,
   fetchYouTubeVideoMeta,
   formatCompactCount,
@@ -3223,7 +3224,7 @@ export const YouTubeView: React.FC = () => {
       } else if (page === "myPlaylists") {
         await Promise.allSettled([refreshAutoYouTubeMixes([], true), refreshSmartPlaylists(true)]);
       } else if (page === "subscriptions" || page === "liked" || page === "watchLater" || page === "history") {
-        await runFullYouTubeAccountSync({ showToast: true, forceFresh: true, openModalOnFail: false });
+        await runFullYouTubeAccountSync(true, false);
       } else {
         if (hasPersonalProfile) await loadForYouFeed(region);
         else await loadRandomFeed(region);
@@ -3424,7 +3425,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v5.5.0)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v5.6.0)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -6381,8 +6382,12 @@ export const YouTubeView: React.FC = () => {
                     type="button"
                     disabled={syncingFullAccount}
                     onClick={async () => {
-                      setLocalYouTubeCookie(cookieDraft);
+                      const savedCk = await saveCloudYouTubeCookie(cookieDraft, data.settings.ytProxyUrl);
+                      if (savedCk.cloudSaved && savedCk.loggedIn) {
+                        addToast("کوکی یوتیوب روی حساب ابری شما ذخیره شد (فعال در همه دستگاه‌ها).");
+                      }
                       await runFullYouTubeAccountSync(true, false);
+                      await runLiveYouTubeHistorySync(false);
                     }}
                     className="h-9 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition disabled:opacity-60"
                   >
@@ -6394,7 +6399,7 @@ export const YouTubeView: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setCookieDraft("");
-                        setLocalYouTubeCookie("");
+                        saveCloudYouTubeCookie("", data.settings.ytProxyUrl);
                         addToast("کوکی محلی پاک شد.");
                       }}
                       className="h-9 px-3 rounded-xl bg-surface-2 hover:bg-danger-soft text-ink-2 hover:text-danger text-xs font-bold transition"

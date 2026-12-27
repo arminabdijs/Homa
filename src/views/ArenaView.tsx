@@ -179,7 +179,7 @@ export const ArenaView: React.FC = () => {
   const renderAvatar = (name: string, color: string, avatarUrl?: string, sizeCls = "w-10 h-10 text-sm", isLive = false) => (
     <div
       className={clsx("relative rounded-full text-white font-bold flex items-center justify-center shrink-0 overflow-hidden", sizeCls)}
-      style={{ backgroundColor: color || "#2b6e61" }}
+      style={{ backgroundColor: color || "#2563eb" }}
     >
       {avatarUrl ? (
         <img src={avatarUrl} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
@@ -398,7 +398,7 @@ export const ArenaView: React.FC = () => {
                     onClick={() => updateSettings({ arenaAvatarColor: sw.value })}
                     className={clsx(
                       "w-6 h-6 rounded-full border-2 transition",
-                      (data.settings.arenaAvatarColor || "#2b6e61") === sw.value ? "border-ink-1 scale-110" : "border-transparent"
+                      (data.settings.arenaAvatarColor || "#2563eb") === sw.value ? "border-ink-1 scale-110" : "border-transparent"
                     )}
                     style={{ backgroundColor: sw.value }}
                   />

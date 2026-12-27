@@ -210,6 +210,7 @@ interface PlannerStore {
   // Onboarding & Auth
   completeOnboarding: (opts: { displayName?: string; theme?: ThemeMode; workStartHour?: number; workEndHour?: number }) => void;
   connectGoogleAccount: () => Promise<boolean>;
+  finalizeGoogleLogin: (profile: GoogleProfile) => void;
   connectGoogleYouTube: () => Promise<{ ok: boolean; error?: string }>;
   registerUniversal: (input: { identifier: string; password: string; displayName?: string }) => Promise<{ ok: boolean; message: string }>;
   loginUniversal: (input: { identifier: string; password: string }) => Promise<{ ok: boolean; message: string }>;
@@ -745,6 +746,15 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         if (opts.workEndHour !== undefined) d.settings.workEndHour = opts.workEndHour;
       });
       set({ authModalOpen: false });
+    },
+
+    finalizeGoogleLogin(profile) {
+      if (!profile) return;
+      commit((d) => {
+        d.settings.onboarded = true;
+        if (!d.settings.displayName) d.settings.displayName = profile.name;
+      });
+      set({ googleProfile: profile, authModalOpen: false });
     },
 
     async connectGoogleAccount() {

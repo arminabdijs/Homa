@@ -155,7 +155,7 @@ export const Topbar: React.FC = () => {
         <button
           type="button"
           onClick={toggleTheme}
-          title={theme === "dark" ? "تغییر به تم روشن (مه صبحگاهی)" : "تغییر به تم تاریک"}
+          title={theme === "dark" ? "تغییر به تم روشن" : "تغییر به تم تاریک"}
           aria-label="تغییر تم روشن و تاریک"
           className="w-8 h-8 rounded-xl bg-surface hover:bg-surface-2 border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
         >

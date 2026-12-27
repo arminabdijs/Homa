@@ -61,7 +61,7 @@ export const PROJECT_STATUS_META: Record<ProjectStatus, { label: string; chip: s
 };
 
 export const COLOR_SWATCHES = [
-  { value: "#2b6e61", label: "کاجی" },
+  { value: "#2563eb", label: "آبی" },
   { value: "#286a8c", label: "اقیانوسی" },
   { value: "#664f8a", label: "یاسی" },
   { value: "#a86c1c", label: "کهربایی" },

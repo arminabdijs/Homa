@@ -230,7 +230,7 @@ export function createDefaultState(): PlannerState {
       examTitle: "",
       examDate: "",
       arenaOptIn: true,
-      arenaAvatarColor: "#2b6e61",
+      arenaAvatarColor: "#2563eb",
     },
     projects: [
       {

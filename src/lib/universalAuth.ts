@@ -229,6 +229,38 @@ export async function loginUniversalAccount(input: {
   return { ok: true, user, message: "ورود انجام شد." };
 }
 
+export async function bridgeGoogleIdTokenToCloud(
+  credential: string
+): Promise<{ ok: boolean; user?: UniversalUser; profile?: { sub?: string; name: string; email: string; picture?: string } }> {
+  const base = getApiBase();
+  if (!base || !credential || !navigator.onLine) return { ok: false };
+  try {
+    const { res, data } = await fetchJsonWithTimeout(`${base}/api/auth/google`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential }),
+    });
+    if (res.ok && data?.token && data?.user) {
+      const user: UniversalUser = {
+        uid: data.user.uid,
+        identifier: data.user.identifier || "",
+        displayName: data.user.displayName || "کاربر مدار",
+        mode: "cloud",
+      };
+      const profile = {
+        sub: data.user.uid,
+        name: user.displayName,
+        email: user.identifier,
+        picture: data.user.picture || "",
+      };
+      saveSession({ user, token: data.token });
+      await pullUniversalCloud(true, false);
+      return { ok: true, user, profile };
+    }
+  } catch {}
+  return { ok: false };
+}
+
 export async function bridgeGoogleToUniversalCloud(
   accessToken: string,
   profile: { sub?: string; name: string; email: string; picture?: string } | null

@@ -614,7 +614,7 @@ export const SettingsView: React.FC = () => {
                 )}
               >
                 <Sun className="w-4 h-4" />
-                <span>روشن (مه صبحگاهی)</span>
+                <span>روشن</span>
               </button>
             </div>
           </div>

@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v5.5.0 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v5.6.0 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -185,7 +185,7 @@ let authCfgCache = {
   exp: 0,
 };
 
-async function getAuthenticatedYouTubeConfig(cookieStr = "", forceFresh = false) {
+async function getAuthenticatedYouTubeConfig(cookieStr = "", forceFresh = false, kv = null) {
   const cleanCookie = sanitizeCookieString(cookieStr);
   if (!cleanCookie) {
     return {
@@ -202,6 +202,20 @@ async function getAuthenticatedYouTubeConfig(cookieStr = "", forceFresh = false)
   const cHash = await sha1Hex(cleanCookie.slice(0, 200) + ":" + cleanCookie.length);
   if (!forceFresh && authCfgCache.cookieHash === cHash && authCfgCache.exp > Date.now()) {
     return authCfgCache;
+  }
+  // Fast KV cache lookup across Cloudflare isolates (~10ms instead of 5000ms HTML fetch!)
+  const kvKey = `ytcfg:${cHash.slice(0, 20)}`;
+  if (!forceFresh && kv) {
+    try {
+      const cachedRaw = await kv.get(kvKey);
+      if (cachedRaw) {
+        const parsed = JSON.parse(cachedRaw);
+        if (parsed && parsed.loggedIn) {
+          authCfgCache = { ...parsed, cookieHash: cHash, initialHomeData: null, exp: Date.now() + 8 * 60 * 1000 };
+          return authCfgCache;
+        }
+      }
+    } catch {}
   }
 
   try {
@@ -241,6 +255,21 @@ async function getAuthenticatedYouTubeConfig(cookieStr = "", forceFresh = false)
       initialHomeData,
       exp: Date.now() + 8 * 60 * 1000,
     };
+    if (kv && loggedIn) {
+      kv.put(
+        kvKey,
+        JSON.stringify({
+          loggedIn: true,
+          sts: authCfgCache.sts,
+          webVersion: authCfgCache.webVersion,
+          visitorData: authCfgCache.visitorData,
+          sessionIndex: authCfgCache.sessionIndex,
+          delegatedSessionId: authCfgCache.delegatedSessionId,
+          apiKey: authCfgCache.apiKey,
+        }),
+        { expirationTtl: 3600 }
+      ).catch(() => {});
+    }
   } catch {}
   return authCfgCache;
 }
@@ -250,7 +279,7 @@ async function ytInnerTubeAuthStrict(endpoint, payload, env, timeoutMs = 5200) {
   const auth = env?.YT_COOKIE ? await buildYouTubeAuthHeaders(env.YT_COOKIE, "https://www.youtube.com") : null;
   if (!auth) return { ok: false, loggedOut: true, reason: "no_cookie", data: null };
 
-  const cfg = await getAuthenticatedYouTubeConfig(env.YT_COOKIE, false);
+  const cfg = await getAuthenticatedYouTubeConfig(env.YT_COOKIE, false, env?.SB_KV || null);
   const clientVer = cfg.webVersion || DEFAULT_WEB_VERSION;
   const body = {
     ...payload,
@@ -375,13 +404,56 @@ function extractPlaylistsFromGuideOrBrowse(data, originBase, limit = 80) {
 }
 
 async function ytInnerTubeSmart(endpoint, body, env, timeoutMs = 4200) {
-  // Fast-path: ONLY use authenticated InnerTube when authCfgCache is warm & verified loggedIn
-  // (Prevents 5-second HTML ytcfg stalls from timing out /api/playlists, /api/mix, /api/watch & /api/search!)
-  if (env?.YT_COOKIE && authCfgCache.exp > Date.now() && authCfgCache.loggedIn) {
-    const authRes = await ytInnerTubeAuthStrict(endpoint, body, env, Math.min(timeoutMs, 3600));
-    if (authRes.data && !authRes.data.error && !authRes.loggedOut) {
-      return authRes.data;
-    }
+  // ALWAYS authenticate when YT_COOKIE is available so YouTube returns REAL red-bar watched % on Home, Search, Channels & Related!
+  // Uses instant SAPISIDHASH headers + KV-cached Brand Account metadata (~10ms, zero 5s HTML stall!).
+  if (env?.YT_COOKIE) {
+    try {
+      const auth = await buildYouTubeAuthHeaders(env.YT_COOKIE, "https://www.youtube.com");
+      if (auth) {
+        let cfg = authCfgCache.exp > Date.now() ? authCfgCache : null;
+        if (!cfg && env?.SB_KV) {
+          const clean = sanitizeCookieString(env.YT_COOKIE);
+          const cHash = await sha1Hex(clean.slice(0, 200) + ":" + clean.length);
+          const raw = await env.SB_KV.get(`ytcfg:${cHash.slice(0, 20)}`).catch(() => null);
+          if (raw) {
+            const p = JSON.parse(raw);
+            if (p && p.loggedIn) {
+              authCfgCache = { ...p, cookieHash: cHash, initialHomeData: null, exp: Date.now() + 8 * 60 * 1000 };
+              cfg = authCfgCache;
+            }
+          }
+        }
+        const clientVer = cfg?.webVersion || DEFAULT_WEB_VERSION;
+        const authBody = {
+          ...body,
+          context: {
+            client: {
+              clientName: "WEB",
+              clientVersion: clientVer,
+              hl: "en",
+              gl: body?.context?.client?.gl || "US",
+              ...(cfg?.visitorData ? { visitorData: cfg.visitorData } : {}),
+            },
+            ...(cfg?.delegatedSessionId ? { user: { onBehalfOfUser: cfg.delegatedSessionId } } : {}),
+          },
+        };
+        const headers = {
+          ...auth.headers,
+          "X-Goog-AuthUser": cfg?.sessionIndex || "0",
+          ...(cfg?.delegatedSessionId ? { "X-Goog-PageId": cfg.delegatedSessionId } : {}),
+          ...(cfg?.visitorData ? { "X-Goog-Visitor-Id": cfg.visitorData } : {}),
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+          "X-YouTube-Client-Name": "1",
+          "X-YouTube-Client-Version": clientVer,
+        };
+        const data = await ytInnerTube(endpoint, authBody, headers, Math.min(timeoutMs, 3800), false);
+        const loggedOut = data?.responseContext?.mainAppWebResponseContext?.loggedOut === true;
+        if (data && !data.error && !loggedOut) {
+          return data;
+        }
+      }
+    } catch {}
   }
   return await ytInnerTube(endpoint, body, {}, timeoutMs, true);
 }
@@ -627,11 +699,15 @@ async function reportWatchProgressToYouTube(videoId, currentTimeSec, durationSec
       if (len > 0) wu.searchParams.set("len", len.toFixed(3));
       wu.searchParams.set("rt", rt.toFixed(3));
       wu.searchParams.set("rtn", rtn.toFixed(3));
+      wu.searchParams.set("fmt", "243");
+      wu.searchParams.set("afmt", "251");
+      wu.searchParams.set("vis", "0");
+      wu.searchParams.set("fs", "0");
       wu.searchParams.set("muted", "0");
       wu.searchParams.set("volume", "100");
       wu.searchParams.set("lact", "1200");
       wu.searchParams.set("state", state === "paused" || state === "ended" ? "paused" : "playing");
-      if (state === "ended") wu.searchParams.set("final", "1");
+      if (state === "paused" || state === "ended" || state === "seek") wu.searchParams.set("final", "1");
 
       const wRes = await fetchWithTimeout(wu.toString(), { method: "GET", headers: statsHeaders }, 3500);
       watchtimeStatus = wRes.status;
@@ -3039,7 +3115,17 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders(request) });
     }
 
-    const reqCookie = (request.headers.get("X-YT-Cookie") || "").trim();
+    let reqCookie = (request.headers.get("X-YT-Cookie") || "").trim();
+    let cloudSessionForYt = null;
+    if (!reqCookie && env?.SB_KV && (request.headers.get("Authorization") || "").startsWith("Bearer ")) {
+      try {
+        cloudSessionForYt = await authenticateCloudRequest(request, env);
+        if (cloudSessionForYt?.uid) {
+          const savedCk = await env.SB_KV.get(`ytcookie:${cloudSessionForYt.uid}`);
+          if (savedCk) reqCookie = savedCk.trim();
+        }
+      } catch {}
+    }
     const effEnv = reqCookie ? { ...(env || {}), YT_COOKIE: reqCookie } : env;
     const url = new URL(request.url);
     const originBase = `${url.protocol}//${url.host}`;
@@ -3056,8 +3142,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "5.5.0",
-            engine: "madar-yt-2way-sync-v5.5.0",
+            version: "5.6.0",
+            engine: "madar-2click-2way-v5.6.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
@@ -3236,19 +3322,34 @@ export default {
           return jsonResponse({ error: "KV_NOT_BOUND", message: "فضای ابری Cloudflare KV (SB_KV) هنوز متصل نشده است." }, request, 503, 0);
         }
         const body = await request.json().catch(() => ({}));
+        const credential = String(body.credential || "").trim();
         const accessToken = String(body.accessToken || "").trim();
-        if (!accessToken || accessToken.length < 16) {
+        let info = null;
+
+        if (credential && credential.split(".").length === 3) {
+          // Verify Google Identity Services ID Token (Zero-Consent 1-2 Click Sign-In!)
+          const tRes = await fetchWithTimeout(
+            `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`,
+            { headers: { Accept: "application/json" } },
+            6000
+          );
+          if (!tRes.ok) {
+            return jsonResponse({ error: "INVALID_GOOGLE_ID_TOKEN", message: "توکن شناسایی گوگل معتبر نیست." }, request, 401, 0);
+          }
+          info = await tRes.json();
+        } else if (accessToken && accessToken.length >= 16) {
+          const uRes = await fetchWithTimeout(
+            "https://www.googleapis.com/oauth2/v3/userinfo",
+            { headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" } },
+            6000
+          );
+          if (!uRes.ok) {
+            return jsonResponse({ error: "INVALID_GOOGLE_TOKEN", message: "احراز هویت گوگل تایید نشد." }, request, 401, 0);
+          }
+          info = await uRes.json();
+        } else {
           return jsonResponse({ error: "MISSING_TOKEN", message: "توکن ورود گوگل معتبر نیست." }, request, 400, 0);
         }
-        const uRes = await fetchWithTimeout(
-          "https://www.googleapis.com/oauth2/v3/userinfo",
-          { headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" } },
-          6000
-        );
-        if (!uRes.ok) {
-          return jsonResponse({ error: "INVALID_GOOGLE_TOKEN", message: "احراز هویت گوگل تایید نشد." }, request, 401, 0);
-        }
-        const info = await uRes.json();
         const email = normalizeIdentifier(info.email || "");
         const sub = String(info.sub || "").trim();
         if (!email && !sub) {
@@ -3323,6 +3424,34 @@ export default {
           }
         }
         return jsonResponse({ ok: true, syncedAt: Date.now() }, request, 200, 0);
+      }
+
+      if (path === "/api/cloud/yt-cookie" && (request.method === "PUT" || request.method === "POST")) {
+        if (!env?.SB_KV) return jsonResponse({ ok: false, error: "KV_NOT_BOUND" }, request, 503, 0);
+        const session = cloudSessionForYt || (await authenticateCloudRequest(request, env));
+        if (!session) return jsonResponse({ ok: false, error: "UNAUTHORIZED" }, request, 401, 0);
+        const body = await request.json().catch(() => ({}));
+        const cleanCk = sanitizeCookieString(body.cookie || "");
+        if (!cleanCk) {
+          await env.SB_KV.delete(`ytcookie:${session.uid}`);
+          return jsonResponse({ ok: true, cleared: true }, request, 200, 0);
+        }
+        await env.SB_KV.put(`ytcookie:${session.uid}`, cleanCk);
+        const cfg = await getAuthenticatedYouTubeConfig(cleanCk, true, env.SB_KV);
+        return jsonResponse(
+          { ok: true, loggedIn: Boolean(cfg.loggedIn), hasSapisid: /(?:^|;\s*)(?:__Secure-3P|__Secure-1P)?SAPISID=/.test(cleanCk) },
+          request,
+          200,
+          0
+        );
+      }
+
+      if (path === "/api/cloud/yt-cookie" && request.method === "GET") {
+        if (!env?.SB_KV) return jsonResponse({ ok: false, hasCookie: false }, request, 200, 0);
+        const session = cloudSessionForYt || (await authenticateCloudRequest(request, env));
+        if (!session) return jsonResponse({ ok: false, hasCookie: false }, request, 200, 0);
+        const saved = await env.SB_KV.get(`ytcookie:${session.uid}`);
+        return jsonResponse({ ok: true, hasCookie: Boolean(saved) }, request, 200, 0);
       }
 
       if (path === "/api/cloud/snapshots" && request.method === "GET") {
@@ -3790,10 +3919,11 @@ export default {
         if (!/^[a-zA-Z0-9_-]{11}$/.test(vid)) {
           return jsonResponse({ ok: false, reason: "invalid_vid" }, request, 400, 0);
         }
-        const job = reportWatchProgressToYouTube(vid, curSec, durSec, st, effEnv).catch(() => {});
-        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(job);
-        else await job;
-        return jsonResponse({ ok: true, queued: true }, request, 200, 0);
+        const result = await reportWatchProgressToYouTube(vid, curSec, durSec, st, effEnv).catch((e) => ({
+          ok: false,
+          reason: String(e?.message || e),
+        }));
+        return jsonResponse(result, request, 200, 0);
       }
 
 

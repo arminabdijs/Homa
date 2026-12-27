@@ -1,4 +1,4 @@
-import { bridgeGoogleToUniversalCloud, logoutUniversalAccount } from "./universalAuth";
+import { bridgeGoogleIdTokenToCloud, bridgeGoogleToUniversalCloud, logoutUniversalAccount } from "./universalAuth";
 import type { CloudSnapshot, GoogleProfile, PlannerState, SyncMeta, SyncStatus } from "../types/planner";
 import { todayKey } from "./jalali";
 import { mergeStates, normalizeState } from "./storage";
@@ -43,6 +43,30 @@ declare global {
   interface Window {
     google?: {
       accounts?: {
+        id?: {
+          initialize: (cfg: {
+            client_id: string;
+            callback: (resp: { credential?: string }) => void;
+            auto_select?: boolean;
+            cancel_on_tap_outside?: boolean;
+            itp_support?: boolean;
+            ux_mode?: "popup" | "redirect";
+          }) => void;
+          renderButton: (
+            el: HTMLElement,
+            opts: {
+              type?: "standard" | "icon";
+              theme?: "outline" | "filled_blue" | "filled_black";
+              size?: "large" | "medium" | "small";
+              text?: "signin_with" | "signup_with" | "continue_with" | "signin";
+              shape?: "rectangular" | "pill" | "circle" | "square";
+              width?: number;
+              locale?: string;
+            }
+          ) => void;
+          prompt: () => void;
+          disableAutoSelect?: () => void;
+        };
         oauth2?: {
           initTokenClient: (cfg: {
             client_id: string;
@@ -448,7 +472,7 @@ async function createDailySnapshotIfNeeded(state: PlannerState) {
 }
 
 export async function pushToGoogleNow(force = false) {
-  if (!callbacks || !getStoredProfile()) return;
+  if (!callbacks || !getStoredProfile() || !grantedDriveScope) return;
   if (!navigator.onLine) {
     emitStatus("offline", "آفلاین — در صف همگام‌سازی");
     return;
@@ -481,8 +505,8 @@ export async function pushToGoogleNow(force = false) {
 }
 
 export function scheduleGooglePush() {
-  if (!getStoredProfile()) return;
-  // Only push to Google Drive when an active session token exists — NEVER trigger popups or spinner loops!
+  if (!getStoredProfile() || !grantedDriveScope) return;
+  // Only push to Google Drive when an active Drive-scoped session token exists!
   if (!accessToken || Date.now() >= tokenExpiresAt) return;
   if (pushTimer) window.clearTimeout(pushTimer);
   if (!navigator.onLine) {
@@ -574,6 +598,99 @@ export async function pullAndReconcile(isSignIn = false, userInitiated = false) 
     const msg = err instanceof Error ? err.message : "خطا در همگام‌سازی ابری";
     emitStatus("error", msg);
     callbacks.onToast(msg, "error");
+  }
+}
+
+function decodeJwtPayload(jwt: string): Record<string, unknown> | null {
+  try {
+    const part = jwt.split(".")[1];
+    if (!part) return null;
+    const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
+    const bin = atob(b64 + pad);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+export async function completeGoogleIdTokenSignIn(credential: string): Promise<GoogleProfile | null> {
+  if (!credential) return null;
+  try {
+    emitStatus("syncing", "در حال ورود فوری با گوگل...");
+    const claims = decodeJwtPayload(credential) || {};
+    const bridged = await bridgeGoogleIdTokenToCloud(credential);
+
+    const profile: GoogleProfile = {
+      sub: bridged.profile?.sub || String(claims.sub || ""),
+      name: bridged.profile?.name || String(claims.name || claims.email || "کاربر گوگل"),
+      email: bridged.profile?.email || String(claims.email || ""),
+      picture: sanitizeImageUrl(bridged.profile?.picture || String(claims.picture || "")),
+    };
+    setStoredProfile(profile);
+    grantedDriveScope = false;
+
+    if (bridged.ok) {
+      emitStatus("synced", "همگام‌سازی ابری فعال");
+      callbacks?.onToast(`خوش آمدید ${profile.name}! حساب و ویدیوهای شما روی همه دستگاه‌ها همگام شدند.`);
+    } else {
+      emitStatus("synced", "ورود با گوگل انجام شد");
+      callbacks?.onToast(`خوش آمدید ${profile.name}!`);
+    }
+    return profile;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "خطا در ورود با گوگل";
+    emitStatus("error", msg);
+    callbacks?.onToast(msg, "error");
+    return null;
+  }
+}
+
+export async function mountGoogleIdButton(
+  container: HTMLElement,
+  opts: {
+    theme?: "dark" | "light";
+    onSuccess: (profile: GoogleProfile) => void;
+    onBusyChange?: (busy: boolean) => void;
+  }
+): Promise<boolean> {
+  if (!isGoogleAuthConfigured()) return false;
+  const ok = await loadGisScript();
+  if (!ok || !window.google?.accounts?.id) return false;
+  try {
+    window.google.accounts.id.initialize({
+      client_id: SITE_GOOGLE_CLIENT_ID,
+      auto_select: false,
+      cancel_on_tap_outside: true,
+      itp_support: true,
+      ux_mode: "popup",
+      callback: async (resp) => {
+        if (!resp?.credential) return;
+        opts.onBusyChange?.(true);
+        try {
+          const prof = await completeGoogleIdTokenSignIn(resp.credential);
+          if (prof) opts.onSuccess(prof);
+        } finally {
+          opts.onBusyChange?.(false);
+        }
+      },
+    });
+    container.innerHTML = "";
+    const width = Math.min(390, Math.max(240, Math.floor(container.clientWidth || 360)));
+    window.google.accounts.id.renderButton(container, {
+      type: "standard",
+      theme: opts.theme === "dark" ? "filled_black" : "outline",
+      size: "large",
+      text: "continue_with",
+      shape: "rectangular",
+      width,
+      locale: "fa",
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -703,9 +820,9 @@ export function initGoogleSync(cbs: SyncCallbacks) {
     if (isGoogleAuthConfigured()) loadGisScript();
   }
 
-  window.addEventListener("online", () => { if (getStoredProfile() && accessToken) pullAndReconcile(false, false); });
+  window.addEventListener("online", () => { if (getStoredProfile() && accessToken && grantedDriveScope) pullAndReconcile(false, false); });
   window.addEventListener("offline", () => { if (getStoredProfile()) emitStatus("offline", "آفلاین — ذخیره محلی"); });
   window.addEventListener("focus", () => {
-    if (getStoredProfile() && accessToken && Date.now() - lastPullAt > 60000) pullAndReconcile(false, false);
+    if (getStoredProfile() && accessToken && grantedDriveScope && Date.now() - lastPullAt > 60000) pullAndReconcile(false, false);
   });
 }
