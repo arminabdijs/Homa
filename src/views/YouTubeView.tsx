@@ -1265,6 +1265,43 @@ export const YouTubeView: React.FC = () => {
   const [showTastePicker, setShowTastePicker] = useState(false);
   const [customInterestInput, setCustomInterestInput] = useState("");
   const [hideWatched, setHideWatched] = useState(false);
+  const [hideHomePlaylists, setHideHomePlaylists] = useState<boolean>(() => {
+    try { return localStorage.getItem("sb_yt_hide_home_playlists_v1") === "1"; } catch { return false; }
+  });
+  const [hiddenPlaylistIds, setHiddenPlaylistIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("sb_yt_hidden_playlists_v1");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const toggleHideHomePlaylists = useCallback(() => {
+    setHideHomePlaylists((prev) => {
+      const next = !prev;
+      try { localStorage.setItem("sb_yt_hide_home_playlists_v1", next ? "1" : "0"); } catch {}
+      return next;
+    });
+  }, []);
+
+  const hideSinglePlaylist = useCallback((pid: string, title?: string) => {
+    if (!pid) return;
+    setHiddenPlaylistIds((prev) => {
+      if (prev.includes(pid)) return prev;
+      const next = [...prev, pid].slice(-120);
+      try { localStorage.setItem("sb_yt_hidden_playlists_v1", JSON.stringify(next)); } catch {}
+      return next;
+    });
+    if (title) addToast(`پلی‌لیست «${title.slice(0, 32)}» مخفی شد.`);
+  }, [addToast]);
+
+  const restoreHiddenPlaylists = useCallback(() => {
+    setHiddenPlaylistIds([]);
+    try { localStorage.removeItem("sb_yt_hidden_playlists_v1"); } catch {}
+    addToast("همه پلی‌لیست‌های مخفی‌شده دوباره نمایش داده شدند.");
+  }, [addToast]);
   const [importPlaylistUrl, setImportPlaylistUrl] = useState("");
   const [importingPlaylist, setImportingPlaylist] = useState(false);
   const takeoutInputRef = useRef<HTMLInputElement>(null);
@@ -1512,21 +1549,17 @@ export const YouTubeView: React.FC = () => {
 
   const pickSpreadMixSeeds = useCallback(
     (extraSeedIds: string[] = []) => {
-      // Spread across Liked Videos (0, 2, 5, 10, 18...) so we capture music & mix-eligible videos too, not just the latest 5!
-      const liked = data.youtubeLikedVideos;
-      const spreadLiked: string[] = [];
-      const stride = Math.max(1, Math.floor(liked.length / 6));
-      for (let i = 0; i < liked.length && spreadLiked.length < 6; i += stride) {
-        if (liked[i]?.videoId) spreadLiked.push(liked[i].videoId!);
-      }
+      // Prioritize user's MOST RECENT history & liked videos first so YouTube Mixes match their exact current taste!
+      const recentLiked = data.youtubeLikedVideos.slice(0, 4).map((x) => x.videoId || "");
+      const recentHist = data.youtubeHistory.slice(0, 4).map((x) => x.videoId || "");
       const seedIds = Array.from(
         new Set(
           [
             ...extraSeedIds,
-            ...spreadLiked,
-            ...data.youtubeHistory.slice(0, 4).map((x) => x.videoId || ""),
+            ...recentHist,
+            ...recentLiked,
             ...data.youtubeWatchLater.slice(0, 2).map((x) => x.videoId || ""),
-            ...feedVideos.slice(0, 6).map((x) => x.videoId || ""),
+            ...feedVideos.slice(0, 5).map((x) => x.videoId || ""),
           ].filter((v) => /^[a-zA-Z0-9_-]{11}$/.test(v))
         )
       ).slice(0, 5);
@@ -3034,6 +3067,20 @@ export const YouTubeView: React.FC = () => {
     [subsFeed, hideWatched, isVideoWatched]
   );
 
+  const hiddenPlaylistSet = useMemo(() => new Set(hiddenPlaylistIds), [hiddenPlaylistIds]);
+  const visibleHomeMixes = useMemo(
+    () => homeMixes.filter((m) => !hiddenPlaylistSet.has(m.playlistId)),
+    [homeMixes, hiddenPlaylistSet]
+  );
+  const visibleSavedPlaylists = useMemo(
+    () => data.youtubeSavedPlaylists.filter((p) => !hiddenPlaylistSet.has(p.playlistId)),
+    [data.youtubeSavedPlaylists, hiddenPlaylistSet]
+  );
+  const visibleDiscoveredPlaylists = useMemo(
+    () => discoveredYtPlaylists.filter((p) => !hiddenPlaylistSet.has(p.playlistId)),
+    [discoveredYtPlaylists, hiddenPlaylistSet]
+  );
+
   const renderCard = (v: YouTubeVideoCard, compactShort = false) => {
     const watched = isVideoWatched(v.videoId, v.watchedPercent || 0);
     const pct = getWatchPercent(v.videoId, v.durationSec || 0, v.watchedPercent || 0);
@@ -3378,6 +3425,21 @@ export const YouTubeView: React.FC = () => {
                 >
                   <EyeOff className="w-3.5 h-3.5" />
                   <span>مخفی‌سازی دیده‌شده‌ها</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={toggleHideHomePlaylists}
+                  title={hideHomePlaylists ? "نمایش دوباره پلی‌لیست‌ها و میکس‌های یوتیوب" : "مخفی‌سازی بخش پلی‌لیست‌ها و میکس‌ها در صفحه خانه"}
+                  className={clsx(
+                    "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-bold transition",
+                    hideHomePlaylists
+                      ? "bg-accent text-accent-fg border-accent"
+                      : "bg-surface-2 hover:bg-elevated border-line text-ink-2 hover:text-ink-1"
+                  )}
+                >
+                  <ListVideo className="w-3.5 h-3.5" />
+                  <span>{hideHomePlaylists ? "نمایش پلی‌لیست‌ها" : "مخفی‌سازی پلی‌لیست‌ها"}</span>
                 </button>
 
                 <button
@@ -5167,85 +5229,25 @@ export const YouTubeView: React.FC = () => {
                 </div>
               )}
 
-              {/* User's REAL YouTube Account Playlists (Synced directly via Official YouTube Data API v3!) */}
-              {page === "home" && activeChipId !== "mixes-only" && data.youtubeSavedPlaylists.length > 0 && (
-                <div className="flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <h3 className="text-xs font-bold text-ink-2 flex items-center gap-1.5">
-                      <ListVideo className="w-4 h-4 text-accent" />
-                      <span>پلی‌لیست‌های اکانت یوتیوب شما ({toFaDigits(data.youtubeSavedPlaylists.length)})</span>
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => setPage("myPlaylists")}
-                      className="h-7 px-2.5 rounded-full bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-2 hover:text-accent transition"
-                    >
-                      مشاهده همه
-                    </button>
-                  </div>
-                  <div
-                    onWheel={(e) => {
-                      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                        e.currentTarget.scrollLeft += e.deltaY;
-                      }
-                    }}
-                    className="flex flex-nowrap gap-3.5 overflow-x-auto sb-x-scroll pb-2"
-                  >
-                    {data.youtubeSavedPlaylists.slice(0, 14).map((pl) => {
-                      const plBidi = getBidiTextClasses(pl.title);
-                      return (
-                        <button
-                          key={pl.playlistId}
-                          type="button"
-                          onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
-                          className="group yt-card-opt shrink-0 w-[230px] sm:w-[252px] flex flex-col gap-2 text-right"
-                        >
-                          <div className="w-full">
-                            <div className="px-3">
-                              <div className="h-[4px] rounded-t-md bg-white/15 mx-2" />
-                              <div className="h-[4px] rounded-t-md bg-white/25 mx-1" />
-                            </div>
-                            <div className="relative aspect-video rounded-2xl overflow-hidden bg-surface-2 border border-line/80 group-hover:border-accent-border shadow-sm transition">
-                              {pl.thumbnail ? (
-                                <img
-                                  src={pl.thumbnail}
-                                  alt={pl.title}
-                                  loading="lazy"
-                                  className="w-full h-full object-cover group-hover:scale-[1.04] transition duration-300"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center text-ink-3">
-                                  <ListVideo className="w-8 h-8 opacity-50" />
-                                </div>
-                              )}
-                              <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/82 text-white text-[10.5px] font-bold font-tnum inline-flex items-center gap-1">
-                                <ListVideo className="w-3 h-3" />
-                                <span>{pl.videosCount ? `${toFaDigits(pl.videosCount)} ویدیو` : "پلی‌لیست"}</span>
-                              </span>
-                            </div>
-                          </div>
-                          <div className="px-0.5 min-w-0">
-                            <div dir={plBidi.dir} className={clsx(plBidi.className, "text-[13px] font-bold text-ink-1 line-clamp-1 group-hover:text-accent transition")}>
-                              {pl.title}
-                            </div>
-                            <div className="text-[11px] text-ink-3 truncate mt-0.5">{pl.channel || "پلی‌لیست شما"}</div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Mixes View (shown ONLY when user clicks «میکس‌ها (Mixes)» chip — never overrides real playlists!) */}
-              {page === "home" && activeChipId === "mixes-only" && (
+              {/* YouTube Auto-Generated Mixes & Playlists Rail (NOT user's own playlists — with global & per-card hide!) */}
+              {page === "home" &&
+                (activeChipId === "mixes-only" || (!hideHomePlaylists && (visibleHomeMixes.length > 0 || loadingAutoMixes))) && (
                 <div className="flex flex-col gap-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <h3 className="text-xs font-bold text-ink-2 flex items-center gap-1.5">
                       <Radio className="w-4 h-4 text-purple" />
-                      <span>میکس‌های پیشنهادی بر اساس لایک‌ها و علایق شما ({toFaDigits(homeMixes.length)})</span>
+                      <span>پلی‌لیست‌ها و میکس‌های ساخته‌شده توسط یوتیوب برای شما ({toFaDigits(visibleHomeMixes.length)})</span>
                     </h3>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {hiddenPlaylistIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={restoreHiddenPlaylists}
+                          className="h-7 px-2.5 rounded-full bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-2 hover:text-accent transition"
+                        >
+                          بازگردانی مخفی‌شده‌ها ({toFaDigits(hiddenPlaylistIds.length)})
+                        </button>
+                      )}
                       {activeChipId === "mixes-only" ? (
                         <button
                           type="button"
@@ -5255,43 +5257,54 @@ export const YouTubeView: React.FC = () => {
                           بازگشت به همه ویدیوها
                         </button>
                       ) : (
-                        homeMixes.length > 4 && (
-                          <>
-                            <button
-                              type="button"
-                              aria-label="اسکرول به راست"
-                              onClick={() => {
-                                const el = homeMixesScrollRef.current;
-                                if (el) el.scrollBy({ left: Math.max(300, el.clientWidth * 0.78), behavior: "smooth" });
-                              }}
-                              className="w-7 h-7 rounded-full bg-surface-2 hover:bg-elevated border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
-                            >
-                              <ChevronRight className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="اسکرول به چپ"
-                              onClick={() => {
-                                const el = homeMixesScrollRef.current;
-                                if (el) el.scrollBy({ left: -Math.max(300, el.clientWidth * 0.78), behavior: "smooth" });
-                              }}
-                              className="w-7 h-7 rounded-full bg-surface-2 hover:bg-elevated border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
-                            >
-                              <ChevronLeft className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setActiveChipId("mixes-only")}
-                              className="h-7 px-2.5 rounded-full bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-2 hover:text-accent transition"
-                            >
-                              نمایش همه
-                            </button>
-                          </>
-                        )
+                        <>
+                          {visibleHomeMixes.length > 4 && (
+                            <>
+                              <button
+                                type="button"
+                                aria-label="اسکرول به راست"
+                                onClick={() => {
+                                  const el = homeMixesScrollRef.current;
+                                  if (el) el.scrollBy({ left: Math.max(300, el.clientWidth * 0.78), behavior: "smooth" });
+                                }}
+                                className="w-7 h-7 rounded-full bg-surface-2 hover:bg-elevated border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
+                              >
+                                <ChevronRight className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="اسکرول به چپ"
+                                onClick={() => {
+                                  const el = homeMixesScrollRef.current;
+                                  if (el) el.scrollBy({ left: -Math.max(300, el.clientWidth * 0.78), behavior: "smooth" });
+                                }}
+                                className="w-7 h-7 rounded-full bg-surface-2 hover:bg-elevated border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
+                              >
+                                <ChevronLeft className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveChipId("mixes-only")}
+                                className="h-7 px-2.5 rounded-full bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-2 hover:text-accent transition"
+                              >
+                                نمایش همه
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={toggleHideHomePlaylists}
+                            title="مخفی کردن بخش پلی‌لیست‌ها در صفحه خانه"
+                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-2 hover:text-ink-1 transition"
+                          >
+                            <EyeOff className="w-3 h-3" />
+                            <span>مخفی کردن</span>
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
-                  {homeMixes.length > 0 ? (
+                  {visibleHomeMixes.length > 0 ? (
                     <div
                       ref={activeChipId === "mixes-only" ? undefined : homeMixesScrollRef}
                       onWheel={activeChipId === "mixes-only" ? undefined : (e) => {
@@ -5303,79 +5316,110 @@ export const YouTubeView: React.FC = () => {
                           : "flex flex-nowrap gap-4 overflow-x-auto sb-x-scroll pb-3 scroll-smooth snap-x snap-mandatory"
                       }
                     >
-                      {homeMixes.map((mx) => {
+                      {visibleHomeMixes.map((mx) => {
                         const mxBidi = getBidiTextClasses(mx.title);
                         return (
-                          <button
+                          <div
                             key={mx.playlistId}
-                            type="button"
-                            onClick={() => openYouTubePlaylist(mx.playlistId, mx.title, mx.startVideoId)}
                             className={clsx(
-                              "group flex flex-col text-right transition",
+                              "group relative flex flex-col text-right transition",
                               activeChipId !== "mixes-only" && "shrink-0 snap-start w-[250px] sm:w-[272px] lg:w-[285px] xl:w-[296px]"
                             )}
                           >
-                            {/* Signature YouTube Layered Mix Top Bars */}
-                            <div className="px-3">
-                              <div className="h-1 rounded-t-lg bg-white/15 mx-2" />
-                              <div className="h-1 rounded-t-lg bg-white/30" />
-                            </div>
-                            <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-surface-2 border border-line group-hover:border-purple-border transition shadow-sm">
-                              {mx.thumbnail ? (
-                                <img
-                                  src={mx.thumbnail}
-                                  alt={mx.title}
-                                  loading="lazy"
-                                  className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center text-ink-3">
-                                  <Radio className="w-8 h-8 opacity-50" />
-                                </div>
-                              )}
-                              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-                              <span
-                                dir="ltr"
-                                className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/82 text-white text-[10.5px] font-en font-bold inline-flex items-center gap-1 shadow"
-                              >
-                                <Radio className="w-3 h-3 text-purple" />
-                                <span>Mix</span>
-                              </span>
-                              <span className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
-                                <span className="h-9 px-3.5 rounded-full bg-black/85 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-lg">
-                                  <Play className="w-3.5 h-3.5 fill-current" />
-                                  <span>پخش میکس</span>
+                            <button
+                              type="button"
+                              title="مخفی کردن این پلی‌لیست"
+                              aria-label="مخفی کردن این پلی‌لیست"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                hideSinglePlaylist(mx.playlistId, mx.title);
+                              }}
+                              className="absolute top-4 left-2 z-20 w-7 h-7 rounded-full bg-black/75 hover:bg-danger text-white inline-flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition shadow"
+                            >
+                              <EyeOff className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openYouTubePlaylist(mx.playlistId, mx.title, mx.startVideoId)}
+                              className="flex flex-col text-right w-full"
+                            >
+                              {/* Signature YouTube Layered Mix Top Bars */}
+                              <div className="px-3">
+                                <div className="h-1 rounded-t-lg bg-white/15 mx-2" />
+                                <div className="h-1 rounded-t-lg bg-white/30" />
+                              </div>
+                              <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-surface-2 border border-line group-hover:border-purple-border transition shadow-sm">
+                                {mx.thumbnail ? (
+                                  <img
+                                    src={mx.thumbnail}
+                                    alt={mx.title}
+                                    loading="lazy"
+                                    className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300"
+                                  />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center text-ink-3">
+                                    <Radio className="w-8 h-8 opacity-50" />
+                                  </div>
+                                )}
+                                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
+                                <span
+                                  dir="ltr"
+                                  className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/82 text-white text-[10.5px] font-en font-bold inline-flex items-center gap-1 shadow"
+                                >
+                                  <Radio className="w-3 h-3 text-purple" />
+                                  <span>Mix</span>
                                 </span>
-                              </span>
-                            </div>
-                            <div className="pt-2.5 px-0.5 flex flex-col gap-1 w-full">
-                              <div
-                                dir={mxBidi.dir}
-                                className={clsx(
-                                  mxBidi.className,
-                                  mxBidi.dir === "ltr" ? "text-left" : "text-right",
-                                  "text-[13.5px] font-bold text-ink-1 line-clamp-2 leading-snug group-hover:text-accent transition"
-                                )}
-                              >
-                                {mx.title}
+                                <span className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+                                  <span className="h-9 px-3.5 rounded-full bg-black/85 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-lg">
+                                    <Play className="w-3.5 h-3.5 fill-current" />
+                                    <span>پخش میکس</span>
+                                  </span>
+                                </span>
                               </div>
-                              <div
-                                dir={mxBidi.dir}
-                                className={clsx(
-                                  mxBidi.dir === "ltr" ? "text-left" : "text-right",
-                                  "text-[11.5px] text-ink-3 line-clamp-1"
-                                )}
-                              >
-                                {mx.channel || "میکس خودکار یوتیوب"} · <span className="font-bold text-ink-2">Playlist</span>
+                              <div className="pt-2.5 px-0.5 flex flex-col gap-1 w-full">
+                                <div
+                                  dir={mxBidi.dir}
+                                  className={clsx(
+                                    mxBidi.className,
+                                    mxBidi.dir === "ltr" ? "text-left" : "text-right",
+                                    "text-[13.5px] font-bold text-ink-1 line-clamp-2 leading-snug group-hover:text-accent transition"
+                                  )}
+                                >
+                                  {mx.title}
+                                </div>
+                                <div
+                                  dir={mxBidi.dir}
+                                  className={clsx(
+                                    mxBidi.dir === "ltr" ? "text-left" : "text-right",
+                                    "text-[11.5px] text-ink-3 line-clamp-1"
+                                  )}
+                                >
+                                  {mx.channel || "میکس خودکار یوتیوب"} · <span className="font-bold text-ink-2">Playlist</span>
+                                </div>
                               </div>
-                            </div>
-                          </button>
+                            </button>
+                          </div>
                         );
                       })}
                     </div>
+                  ) : loadingAutoMixes ? (
+                    <div className="flex flex-nowrap gap-4 overflow-hidden pb-2 animate-pulse">
+                      {[0, 1, 2, 3].map((i) => (
+                        <div key={i} className="shrink-0 w-[260px] flex flex-col gap-2">
+                          <div className="aspect-video rounded-2xl bg-surface-2" />
+                          <div className="h-3.5 rounded bg-surface-2 w-4/5" />
+                          <div className="h-3 rounded bg-surface-2 w-1/2" />
+                        </div>
+                      ))}
+                    </div>
                   ) : (
-                    <div className="rounded-2xl surface-card p-6 text-center text-xs text-ink-3">
-                      در حال ساخت میکس‌های خودکار یوتیوب برای شما...
+                    <div className="rounded-2xl surface-card py-10 px-6 text-center flex flex-col items-center gap-2 text-xs text-ink-3">
+                      <Radio className="w-6 h-6 opacity-50" />
+                      <span>
+                        {hiddenPlaylistIds.length > 0
+                          ? "همه میکس‌های این بخش مخفی شده‌اند؛ از دکمه «بازگردانی مخفی‌شده‌ها» برگردانید."
+                          : "با لایک کردن یا پخش چند ویدیو، میکس‌های اختصاصی یوتیوب شما اینجا ساخته می‌شوند."}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -5634,6 +5678,16 @@ export const YouTubeView: React.FC = () => {
                   <Link2 className="w-3.5 h-3.5" />
                   <span>افزودن با لینک</span>
                 </button>
+                {hiddenPlaylistIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={restoreHiddenPlaylists}
+                    className="h-9 px-3 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-2 hover:text-accent text-xs font-bold inline-flex items-center gap-1.5 transition"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>نمایش مخفی‌شده‌ها ({toFaDigits(hiddenPlaylistIds.length)})</span>
+                  </button>
+                )}
                 {oauthConnected && (
                   <button
                     type="button"
@@ -5753,7 +5807,7 @@ export const YouTubeView: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-xs sm:text-sm font-bold text-ink-1">
-                    میکس‌ها و پلی‌لیست‌های پیشنهادی بر اساس فعالیت شما ({toFaDigits(homeMixes.length + discoveredYtPlaylists.length)})
+                    پلی‌لیست‌ها و میکس‌های ساخته‌شده توسط یوتیوب برای شما ({toFaDigits(visibleHomeMixes.length + visibleDiscoveredPlaylists.length)})
                   </h3>
                   <p className="text-[11px] text-ink-3">
                     میکس‌های اختصاصی (Mix / My Mix) و پلی‌لیست‌هایی که خود الگوریتم یوتیوب برای سلیقه شما ساخته است
@@ -5771,9 +5825,9 @@ export const YouTubeView: React.FC = () => {
               </button>
             </div>
 
-            {homeMixes.length > 0 || discoveredYtPlaylists.length > 0 ? (
+            {visibleHomeMixes.length > 0 || visibleDiscoveredPlaylists.length > 0 ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
-                {homeMixes.map((mx) => {
+                {visibleHomeMixes.map((mx) => {
                   const mxBidi = getBidiTextClasses(mx.title);
                   return (
                     <button
@@ -5839,8 +5893,8 @@ export const YouTubeView: React.FC = () => {
                   );
                 })}
 
-                {discoveredYtPlaylists
-                  .filter((dp) => !homeMixes.some((m) => m.playlistId === dp.playlistId))
+                {visibleDiscoveredPlaylists
+                  .filter((dp) => !visibleHomeMixes.some((m) => m.playlistId === dp.playlistId))
                   .slice(0, 8)
                   .map((dp) => {
                     const dpBidi = getBidiTextClasses(dp.title);
@@ -6036,7 +6090,7 @@ export const YouTubeView: React.FC = () => {
           </div>
 
           {/* 4. Secondary Collapsible Section: User's Own Personal Playlists (Hidden by default so YouTube Mixes stay focused!) */}
-          {data.youtubeSavedPlaylists.length > 0 && (
+          {visibleSavedPlaylists.length > 0 && (
             <div className="rounded-2xl surface-card overflow-hidden border border-line">
               <button
                 type="button"
@@ -6045,7 +6099,7 @@ export const YouTubeView: React.FC = () => {
               >
                 <div className="flex items-center gap-2 text-xs font-bold text-ink-2">
                   <ListVideo className="w-4 h-4 text-ink-3" />
-                  <span>پلی‌لیست‌های رسمی اکانت یوتیوب من ({toFaDigits(data.youtubeSavedPlaylists.length)})</span>
+                  <span>پلی‌لیست‌های شخصی ساخته‌شده توسط من ({toFaDigits(visibleSavedPlaylists.length)})</span>
                 </div>
                 {showPersonalPlaylists ? (
                   <ChevronUp className="w-4 h-4 text-ink-3" />
@@ -6056,7 +6110,7 @@ export const YouTubeView: React.FC = () => {
 
               {showPersonalPlaylists && (
                 <div className="p-4 pt-1 border-t border-line/60 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-5">
-                  {data.youtubeSavedPlaylists.map((pl) => {
+                  {visibleSavedPlaylists.map((pl) => {
                     const plBidi = getBidiTextClasses(pl.title);
                     return (
                       <div key={pl.playlistId} className="group yt-card-opt flex flex-col">
@@ -6093,14 +6147,24 @@ export const YouTubeView: React.FC = () => {
                               {pl.title}
                             </div>
                           </button>
-                          <button
-                            type="button"
-                            title="حذف از فهرست"
-                            onClick={() => toggleSavedYouTubePlaylist(pl)}
-                            className="w-6 h-6 rounded-lg text-ink-3 hover:text-danger hover:bg-danger-soft inline-flex items-center justify-center shrink-0 transition"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              title="مخفی کردن این پلی‌لیست"
+                              onClick={() => hideSinglePlaylist(pl.playlistId, pl.title)}
+                              className="w-6 h-6 rounded-lg text-ink-3 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center transition"
+                            >
+                              <EyeOff className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              title="حذف از فهرست"
+                              onClick={() => toggleSavedYouTubePlaylist(pl)}
+                              className="w-6 h-6 rounded-lg text-ink-3 hover:text-danger hover:bg-danger-soft inline-flex items-center justify-center transition"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     );
