@@ -356,7 +356,7 @@ interface PlannerStore {
   createYouTubePlaylistOnAccount: (
     title: string,
     privacy?: "PRIVATE" | "UNLISTED" | "PUBLIC",
-    initialVideo?: MediaItem | null
+    initialVideo?: MediaItem | MediaItem[] | null
   ) => Promise<SavedYouTubePlaylist | null>;
 
   playMediaItem: (item: MediaItem, playlistId?: string | null, opts?: { audioOnly?: boolean }) => void;
@@ -2301,17 +2301,24 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     async createYouTubePlaylistOnAccount(title, privacy = "PRIVATE", initialVideo = null) {
       const clean = title.trim();
       if (!clean) return null;
+      const initialList: MediaItem[] = Array.isArray(initialVideo)
+        ? initialVideo.filter((v) => Boolean(v?.videoId))
+        : initialVideo?.videoId
+        ? [initialVideo]
+        : [];
+      const videoIds = Array.from(new Set(initialList.map((v) => v.videoId!).filter(Boolean))).slice(0, 20);
+
       const res = await sendYouTubeAccountAction(
         {
           action: "playlist_create",
           title: clean,
           privacy,
-          ...(initialVideo?.videoId ? { videoIds: [initialVideo.videoId] } : {}),
+          ...(videoIds.length ? { videoIds } : {}),
         },
         get().data.settings.ytProxyUrl
       );
       if (!res.ok || !res.playlistId) {
-        get().addToast("ساخت پلی‌لیست در یوتیوب انجام نشد (کوکی YT_COOKIE ورکر را بررسی کنید).", { type: "warn" });
+        get().addToast("ساخت پلی‌لیست در یوتیوب انجام نشد — مطمئن شوید به اکانت گوگل/یوتیوب متصل هستید.", { type: "warn" });
         return null;
       }
       const now = Date.now();
@@ -2320,15 +2327,19 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         playlistId: res.playlistId,
         title: clean,
         channel: get().data.settings.displayName || "شما",
-        thumbnail: initialVideo?.thumbnail,
-        videosCount: initialVideo ? 1 : 0,
+        thumbnail: initialList[0]?.thumbnail,
+        videosCount: videoIds.length,
         addedAt: now,
         updatedAt: now,
       };
       commit((d) => {
         d.youtubeSavedPlaylists = [entry, ...d.youtubeSavedPlaylists.filter((p) => p.playlistId !== res.playlistId)];
       });
-      get().addToast(`پلی‌لیست «${clean}» مستقیم در اکانت یوتیوب شما ساخته شد!`);
+      get().addToast(
+        videoIds.length > 1
+          ? `پلی‌لیست «${clean}» با ${videoIds.length} ویدیو مستقیم در اکانت یوتیوب شما ساخته شد!`
+          : `پلی‌لیست «${clean}» مستقیم در اکانت یوتیوب شما ساخته شد!`
+      );
       return entry;
     },
 

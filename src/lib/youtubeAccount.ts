@@ -1,7 +1,10 @@
-import type { MediaItem, YouTubeSubscription } from "../types/planner";
+import type { MediaItem, SavedYouTubePlaylist, VideoWatchProgress, YouTubeSubscription } from "../types/planner";
 import {
+  fetchSmartPlaylistDiscovery,
   fetchTrendingVideos,
   fetchTurboHomeFeed,
+  getEffectiveProxyUrl,
+  videoCardToMediaItem,
   fetchYouTubeChannel,
   searchYouTubeFull,
   type YouTubePlaylistCard,
@@ -397,4 +400,337 @@ export async function buildUniversalForYouWithMixes(
   if (turboRes.items.length >= 12) return turboRes;
   const fallbackItems = await buildUniversalForYouFeed(input, region, userProxyUrl);
   return { items: fallbackItems, mixes: turboRes.mixes };
+}
+
+
+export interface SmartGeneratedPlaylist {
+  id: string;
+  title: string;
+  subtitle: string;
+  reason: string;
+  badge: string;
+  accent: "accent" | "purple" | "ok" | "warn";
+  thumbnail: string;
+  items: MediaItem[];
+  sourceQuery?: string;
+  createdAt: number;
+}
+
+export interface SmartPlaylistInput extends UniversalTasteInput {
+  savedPlaylists: SavedYouTubePlaylist[];
+  watchLater: MediaItem[];
+  watchProgress: Record<string, VideoWatchProgress>;
+  feedVideos: YouTubeVideoCard[];
+}
+
+const GENERIC_PLAYLIST_WORDS = new Set([
+  "playlist", "my playlist", "favorites", "favourites", "watch later", "liked videos", "untitled",
+  "پلی‌لیست", "پلی لیست", "پلی‌لیست من", "پلی لیست من", "مورد علاقه", "علاقه‌مندی‌ها", "ذخیره شده", "جدید",
+]);
+
+function extractPlaylistThemes(savedPlaylists: SavedYouTubePlaylist[]): Array<{ title: string; query: string }> {
+  const out: Array<{ title: string; query: string }> = [];
+  const seen = new Set<string>();
+  for (const pl of savedPlaylists) {
+    const clean = (pl.title || "").replace(/[^\u0600-\u06FFa-zA-Z0-9\s\-+]/g, " ").replace(/\s+/g, " ").trim();
+    const low = clean.toLowerCase();
+    if (clean.length < 3 || GENERIC_PLAYLIST_WORDS.has(low) || seen.has(low)) continue;
+    seen.add(low);
+    out.push({ title: pl.title.trim(), query: clean });
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+function dedupeMediaItems(list: MediaItem[], limit = 24): MediaItem[] {
+  const seen = new Set<string>();
+  const out: MediaItem[] = [];
+  for (const it of list) {
+    const key = it.videoId || it.id;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(it);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/**
+ * Automatically builds smart, ready-to-play playlists tailored to the user's
+ * synced YouTube playlists, watch history, liked videos, watch later, subscriptions, and interests!
+ */
+export async function buildSmartActivityPlaylists(
+  input: SmartPlaylistInput,
+  userProxyUrl?: string,
+  bypassCache = false
+): Promise<{
+  smartPlaylists: SmartGeneratedPlaylist[];
+  discoveredYtPlaylists: YouTubePlaylistCard[];
+  mixes: YouTubePlaylistCard[];
+}> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  const now = Date.now();
+  const smartPlaylists: SmartGeneratedPlaylist[] = [];
+
+  // 1. Instant Local Smart Playlist: Continue Watching & Unfinished (5%..89% + Watch Later)
+  const unfinishedItems: MediaItem[] = [];
+  const unfinishedIds = new Set<string>();
+  for (const h of input.history) {
+    const vid = h.videoId || "";
+    if (!vid) continue;
+    const p = input.watchProgress[vid];
+    const pct = p
+      ? p.completed
+        ? 100
+        : p.percentWatched || (p.durationSec && p.durationSec > 0 ? Math.round((p.progressSec / p.durationSec) * 100) : 0)
+      : 0;
+    if (pct >= 3 && pct < 88 && !unfinishedIds.has(vid)) {
+      unfinishedIds.add(vid);
+      unfinishedItems.push(h);
+    }
+  }
+  for (const wl of input.watchLater) {
+    const vid = wl.videoId || wl.id;
+    const p = vid ? input.watchProgress[vid] : undefined;
+    if (vid && !p?.completed && !unfinishedIds.has(vid)) {
+      unfinishedIds.add(vid);
+      unfinishedItems.push(wl);
+    }
+  }
+  if (unfinishedItems.length >= 2) {
+    const items = dedupeMediaItems(unfinishedItems, 20);
+    smartPlaylists.push({
+      id: "smart_continue_watching",
+      title: "ادامه تماشا و ناتمام‌ها",
+      subtitle: `${items.length} ویدیو آماده ادامه از آخرین ثانیه`,
+      reason: "ساخته‌شده خودکار از ویدیوهای نیمه‌تمام و لیست تماشای بعدی شما",
+      badge: "ادامه تماشا",
+      accent: "warn",
+      thumbnail: items[0]?.thumbnail || "",
+      items,
+      createdAt: now,
+    });
+  }
+
+  // 2. Instant Local Smart Playlist: Fresh Unwatched from Subscribed Channels
+  if (input.subscriptions.length > 0 && input.feedVideos.length > 0) {
+    const subIdSet = new Set(input.subscriptions.map((s) => s.channelId));
+    const subNameSet = new Set(input.subscriptions.map((s) => s.name.toLowerCase()));
+    const freshSubCards = input.feedVideos.filter((v) => {
+      if (!v.videoId) return false;
+      const p = input.watchProgress[v.videoId];
+      if (p?.completed) return false;
+      return (v.channelId && subIdSet.has(v.channelId)) || (v.channel && subNameSet.has(v.channel.toLowerCase()));
+    });
+    if (freshSubCards.length >= 3) {
+      const items = dedupeMediaItems(
+        freshSubCards.map((v) => videoCardToMediaItem(v, proxy)),
+        18
+      );
+      smartPlaylists.push({
+        id: "smart_subs_fresh",
+        title: "تازه‌های کانال‌های محبوب شما",
+        subtitle: `جدیدترین‌های ${input.subscriptions.slice(0, 3).map((s) => s.name).join("، ")}`,
+        reason: "ساخته‌شده خودکار از تازه‌ترین ویدیوهای دیده‌نشده اشتراک‌های شما",
+        badge: "کانال‌های محبوب",
+        accent: "ok",
+        thumbnail: items[0]?.thumbnail || "",
+        items,
+        createdAt: now,
+      });
+    }
+  }
+
+  // 3. Collect smart discovery queries from: (a) User's synced YouTube Playlists, (b) Liked/History learned topics, (c) Interests
+  const playlistThemes = extractPlaylistThemes(input.savedPlaylists);
+  const learnedQueries = extractLearnedQueries(input);
+  const queryCandidates: Array<{ label: string; query: string; fromPlaylist: boolean }> = [];
+  const seenQ = new Set<string>();
+
+  for (const pt of playlistThemes) {
+    const k = pt.query.toLowerCase();
+    if (!seenQ.has(k)) {
+      seenQ.add(k);
+      queryCandidates.push({ label: pt.title, query: pt.query, fromPlaylist: true });
+    }
+  }
+  for (const lq of learnedQueries) {
+    const k = lq.query.toLowerCase();
+    if (!seenQ.has(k)) {
+      seenQ.add(k);
+      queryCandidates.push({ label: lq.label, query: lq.query, fromPlaylist: false });
+    }
+  }
+  if (!queryCandidates.length && input.feedVideos.length > 0) {
+    const firstCh = input.feedVideos[0]?.channel || input.feedVideos[0]?.title.slice(0, 32) || "music focus";
+    queryCandidates.push({ label: firstCh, query: firstCh, fromPlaylist: false });
+  }
+
+  const seedVids = Array.from(
+    new Set(
+      [
+        ...input.likedVideos.slice(0, 2).map((x) => x.videoId || ""),
+        ...input.history.slice(0, 2).map((x) => x.videoId || ""),
+        ...input.feedVideos.slice(0, 2).map((x) => x.videoId || ""),
+      ].filter((v) => /^[a-zA-Z0-9_-]{11}$/.test(v))
+    )
+  ).slice(0, 2);
+
+  const selectedQueries = queryCandidates.slice(0, 3);
+  const disc = await fetchSmartPlaylistDiscovery(
+    selectedQueries.map((x) => x.query),
+    seedVids,
+    userProxyUrl,
+    bypassCache
+  );
+
+  // Build Thematic Smart Playlists from Worker topic buckets (Playlist-Inspired + Activity-Inspired!)
+  const completedIds = new Set(
+    Object.values(input.watchProgress)
+      .filter((p) => p.completed || (p.percentWatched || 0) >= 90)
+      .map((p) => p.videoId)
+  );
+
+  for (let i = 0; i < disc.topicBuckets.length; i++) {
+    const bucket = disc.topicBuckets[i];
+    const meta = selectedQueries.find((q) => q.query.toLowerCase() === bucket.query.toLowerCase()) || selectedQueries[i];
+    if (!bucket.videos.length) continue;
+
+    // Prioritize unwatched videos first, then blend in matching liked videos for familiarity
+    const unwatched = bucket.videos.filter((v) => !completedIds.has(v.videoId));
+    const watched = bucket.videos.filter((v) => completedIds.has(v.videoId));
+    const orderedCards = [...unwatched, ...watched].slice(0, 18);
+    const items = dedupeMediaItems(
+      orderedCards.map((v) => videoCardToMediaItem(v, proxy)),
+      18
+    );
+    if (items.length < 3) continue;
+
+    const isFromPl = Boolean(meta?.fromPlaylist);
+    const label = meta?.label || bucket.query;
+    smartPlaylists.push({
+      id: `smart_topic_${i}_${bucket.query.toLowerCase().replace(/[^a-z0-9\u0600-\u06FF]+/g, "_").slice(0, 24)}`,
+      title: isFromPl ? `الهام‌گرفته از «${label}»` : `پلی‌لیست هوشمند: ${label}`,
+      subtitle: `${items.length} ویدیوی منتخب و تازه`,
+      reason: isFromPl
+        ? `ساخته‌شده بر اساس پلی‌لیست «${label}» در اکانت یوتیوب شما`
+        : `ساخته‌شده بر اساس علایق، لایک‌ها و فعالیت اخیر شما در موضوع «${label}»`,
+      badge: isFromPl ? "بر اساس پلی‌لیست‌ها" : "هوشمند · فعالیت شما",
+      accent: isFromPl ? "purple" : "accent",
+      thumbnail: items[0]?.thumbnail || "",
+      items,
+      sourceQuery: bucket.query,
+      createdAt: now,
+    });
+  }
+
+  // Also synthesize a "میکس اختصاصی لایک‌ها و تاریخچه" if RD Mixes returned items and we have < 4 smart playlists
+  if (disc.mixes.length > 0 && smartPlaylists.length < 4) {
+    const firstMix = disc.mixes[0];
+    if (Array.isArray(firstMix.items) && firstMix.items.length >= 4) {
+      const items = dedupeMediaItems(
+        firstMix.items.map((v) => videoCardToMediaItem(v, proxy)),
+        20
+      );
+      smartPlaylists.push({
+        id: `smart_mix_${firstMix.playlistId}`,
+        title: `میکس هوشمند فعالیت شما`,
+        subtitle: firstMix.channel || `${items.length} ویدیوی هماهنگ با سلیقه شما`,
+        reason: "ترکیب هوشمند از ویدیوهای پسندیده‌شده و پیشنهادهای الگوریتم یوتیوب",
+        badge: "میکس فعالیت",
+        accent: "purple",
+        thumbnail: firstMix.thumbnail || items[0]?.thumbnail || "",
+        items,
+        createdAt: now,
+      });
+    }
+  }
+
+  // Clean mixes list (strip inline `items` so it matches YouTubePlaylistCard cleanly)
+  const cleanMixes: YouTubePlaylistCard[] = disc.mixes.map(({ items: _omit, ...rest }) => rest);
+
+  return {
+    smartPlaylists: smartPlaylists.slice(0, 6),
+    discoveredYtPlaylists: disc.youtubePlaylists,
+    mixes: cleanMixes,
+  };
+}
+
+/**
+ * On-demand Smart Playlist Builder:
+ * Generates a fresh 16-22 video playlist from either a user-entered mood/topic
+ * OR automatically from their playlists + activity!
+ */
+export async function generateCustomSmartPlaylist(
+  customTopic: string,
+  input: SmartPlaylistInput,
+  userProxyUrl?: string
+): Promise<SmartGeneratedPlaylist | null> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  const cleanTopic = customTopic.trim();
+  const now = Date.now();
+
+  let targetQuery = cleanTopic;
+  let title = cleanTopic ? `پلی‌لیست هوشمند: ${cleanTopic}` : "";
+  let reason = cleanTopic
+    ? `ساخته‌شده اختصاصی برای موضوع «${cleanTopic}» با ترکیب ویدیوهای مرتبط`
+    : "ساخته‌شده خودکار از ترکیب پلی‌لیست‌های یوتیوب، لایک‌ها و تاریخچه تماشای شما";
+
+  if (!targetQuery) {
+    const themes = extractPlaylistThemes(input.savedPlaylists);
+    const learned = extractLearnedQueries(input);
+    const pool = [...themes.map((t) => ({ label: t.title, query: t.query })), ...learned];
+    const picked = pool.length ? pool[Math.floor(Math.random() * Math.min(pool.length, 5))] : null;
+    targetQuery = picked?.query || input.feedVideos[0]?.channel || "focus music coding playlist";
+    title = picked ? `پلی‌لیست پیشنهادی: ${picked.label}` : "پلی‌لیست هوشمند روزانه شما";
+  }
+
+  const seedVid =
+    input.likedVideos[Math.floor(Math.random() * Math.min(4, Math.max(1, input.likedVideos.length)))]?.videoId ||
+    input.history[0]?.videoId ||
+    input.feedVideos[0]?.videoId ||
+    "";
+
+  const [searchRes, disc] = await Promise.all([
+    searchYouTubeFull(targetQuery, "videos", userProxyUrl).catch(() => ({ items: [] as YouTubeVideoCard[], channels: [], playlists: [], continuation: "" })),
+    !cleanTopic && seedVid
+      ? fetchSmartPlaylistDiscovery([targetQuery], [seedVid], userProxyUrl, true)
+      : Promise.resolve({ youtubePlaylists: [], topicBuckets: [], mixes: [] }),
+  ]);
+
+  const rawCards: YouTubeVideoCard[] = [
+    ...searchRes.items,
+    ...disc.topicBuckets.flatMap((b) => b.videos),
+    ...disc.mixes.flatMap((m) => m.items || []),
+  ];
+
+  // Prioritize unwatched videos so the new playlist feels genuinely fresh
+  const completedIds = new Set(
+    Object.values(input.watchProgress)
+      .filter((p) => p.completed || (p.percentWatched || 0) >= 90)
+      .map((p) => p.videoId)
+  );
+  const ordered = [
+    ...rawCards.filter((v) => v.videoId && !completedIds.has(v.videoId)),
+    ...rawCards.filter((v) => v.videoId && completedIds.has(v.videoId)),
+  ];
+
+  const items = dedupeMediaItems(
+    ordered.map((v) => videoCardToMediaItem(v, proxy)),
+    20
+  );
+  if (items.length < 2) return null;
+
+  return {
+    id: `smart_custom_${now}`,
+    title,
+    subtitle: `${items.length} ویدیوی منتخب`,
+    reason,
+    badge: cleanTopic ? "ساخته‌شده توسط شما" : "پیشنهاد هوشمند مدار",
+    accent: cleanTopic ? "accent" : "purple",
+    thumbnail: items[0]?.thumbnail || "",
+    items,
+    sourceQuery: targetQuery,
+    createdAt: now,
+  };
 }

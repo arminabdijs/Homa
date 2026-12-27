@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v4.9.4 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.9.5 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -1556,9 +1556,16 @@ function extractPlaylistsFromBrowse(data, originBase, chInfo = null, limit = 48)
   for (const n of nodes) {
     let mapped = null;
     if (n.type === "lockupViewModel") {
+      const ct = String(n.data?.contentType || "");
+      const cid = String(n.data?.contentId || "");
+      const bid = String(
+        n.data?.rendererContext?.commandContext?.onTap?.innertubeCommand?.browseEndpoint?.browseId || ""
+      );
       if (
-        n.data?.contentType === "LOCKUP_CONTENT_TYPE_PLAYLIST" ||
-        n.data?.contentType === "LOCKUP_CONTENT_TYPE_PODCAST"
+        ct === "LOCKUP_CONTENT_TYPE_PLAYLIST" ||
+        ct === "LOCKUP_CONTENT_TYPE_PODCAST" ||
+        /^(PL|OLAK|UU|FL|LL|WL)/.test(cid) ||
+        bid.startsWith("VL")
       ) {
         mapped = mapLockupPlaylist(originBase, n.data);
       }
@@ -2401,8 +2408,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "4.9.4",
-            engine: "youtube-pro-fast-mixes-v4.9.4",
+            version: "4.9.5",
+            engine: "youtube-pro-smart-playlists-v4.9.5",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -2974,6 +2981,112 @@ export default {
           return jsonResponse({ mixes }, request, 200, mixes.length ? 300 : 0);
         });
       }
+
+      // 0.968. SMART PLAYLIST & YOUTUBE PLAYLIST DISCOVERY (/api/smart-playlist-discover?queries=q1|q2|q3&vids=v1,v2)
+      // Strictly <= 5 concurrent fetches (respects Cloudflare 6-connection cap):
+      // Fetches curated YouTube playlists + thematic video buckets + RD Mixes in ~1.2s!
+      if (path === "/api/smart-playlist-discover" && request.method === "GET") {
+        const rawQueries = (url.searchParams.get("queries") || "").trim();
+        const rawVids = (url.searchParams.get("vids") || "").trim();
+        const queries = Array.from(
+          new Set(
+            rawQueries
+              .split("|")
+              .map((s) => s.trim())
+              .filter((s) => s.length >= 2)
+          )
+        ).slice(0, 3);
+        const vids = Array.from(
+          new Set(
+            rawVids
+              .split(",")
+              .map((s) => s.trim())
+              .filter((s) => /^[a-zA-Z0-9_-]{11}$/.test(s))
+          )
+        ).slice(0, 2);
+
+        if (!queries.length && !vids.length) {
+          return jsonResponse({ youtubePlaylists: [], topicBuckets: [], mixes: [] }, request, 200, 60);
+        }
+
+        return cachedGet(request, ctx, reqCookie ? 0 : 240, async () => {
+          const playlistSp = buildYouTubeSearchParams("playlists", "relevance", "any", "any");
+          const videoSp = buildYouTubeSearchParams("videos", "relevance", "any", "any");
+
+          // Max 5 parallel sub-fetches:
+          // - 1 playlist search on primary query (finds real YouTube curated playlists!)
+          // - Up to 2 video searches for thematic smart playlists
+          // - Up to 2 RD Mix queues from user's seed videos
+          const plSearchPromise = queries[0]
+            ? ytInnerTubeSmart(
+                "search",
+                { query: queries[0], ...(playlistSp ? { params: playlistSp } : {}), context: WEB_CONTEXT },
+                effEnv,
+                3400
+              )
+                .then((d) => extractPlaylistsFromBrowse(d, originBase, null, 12))
+                .catch(() => [])
+            : Promise.resolve([]);
+
+          const topicJobs = queries.slice(0, 2).map(async (q) => {
+            try {
+              const d = await ytInnerTubeSmart(
+                "search",
+                { query: q, ...(videoSp ? { params: videoSp } : {}), context: WEB_CONTEXT },
+                effEnv,
+                3400
+              );
+              return { query: q, videos: extractVideosFromBrowse(d, originBase, null, 18) };
+            } catch {
+              return { query: q, videos: [] };
+            }
+          });
+
+          const mixJobs = vids.slice(0, 2).map(async (vid) => {
+            try {
+              const mix = await fetchYouTubeMixQueue(`RD${vid}`, vid, originBase, effEnv, 3400);
+              if (!mix.items || mix.items.length < 3) return null;
+              const artists = Array.from(new Set(mix.items.slice(0, 6).map((x) => x.channel).filter(Boolean))).slice(0, 3);
+              return {
+                playlistId: mix.playlistId,
+                title:
+                  mix.title && mix.title !== "میکس یوتیوب"
+                    ? mix.title
+                    : `Mix - ${mix.items[0]?.title?.slice(0, 44) || "YouTube"}`,
+                channel: artists.length ? `${artists.join("، ")} و بیشتر` : "میکس خودکار یوتیوب",
+                videosCount: mix.items.length,
+                thumbnail: `${originBase}/api/thumb/${vid}`,
+                isMix: true,
+                startVideoId: vid,
+                items: mix.items.slice(0, 20),
+              };
+            } catch {
+              return null;
+            }
+          });
+
+          const [ytPlaylists, topicBuckets, mixResults] = await Promise.all([
+            plSearchPromise,
+            Promise.all(topicJobs),
+            Promise.all(mixJobs),
+          ]);
+
+          const mixes = mixResults.filter(Boolean);
+          const cleanTopics = topicBuckets.filter((b) => b.videos.length > 0);
+
+          return jsonResponse(
+            {
+              youtubePlaylists: ytPlaylists.slice(0, 10),
+              topicBuckets: cleanTopics,
+              mixes,
+            },
+            request,
+            200,
+            ytPlaylists.length || cleanTopics.length || mixes.length ? 240 : 0
+          );
+        });
+      }
+
 
       // 0.97. FULL TWO-WAY REAL-TIME YOUTUBE ACCOUNT WRITE ACTIONS (/api/yt-action)
       // Mirrors Like, Unlike, Subscribe, Unsubscribe, Watch Later, Playlist Add/Remove & Create Playlist directly to YouTube!

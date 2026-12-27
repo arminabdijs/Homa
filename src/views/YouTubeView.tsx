@@ -98,8 +98,11 @@ import {
 import {
   buildRandomDiscoveryFeed,
   buildUniversalForYouFeed,
+  buildSmartActivityPlaylists,
   buildUniversalForYouWithMixes,
   buildUniversalPersonalizedChips,
+  generateCustomSmartPlaylist,
+  type SmartGeneratedPlaylist,
   CURATED_INTEREST_TOPICS,
   fetchMoreForYouVideos,
   fetchMoreRandomVideos,
@@ -218,6 +221,46 @@ function saveInstantMixesCache(mixes: YouTubePlaylistCard[]) {
   if (!mixes.length) return;
   try {
     localStorage.setItem(HOME_MIXES_KEY, JSON.stringify({ mixes: mixes.slice(0, 16), ts: Date.now() }));
+  } catch {}
+}
+
+const SMART_PLAYLISTS_KEY = "sb_yt_smart_playlists_v1";
+
+function loadInstantSmartPlaylistsCache(): {
+  smartPlaylists: SmartGeneratedPlaylist[];
+  discoveredYtPlaylists: YouTubePlaylistCard[];
+} {
+  try {
+    const raw = localStorage.getItem(SMART_PLAYLISTS_KEY);
+    if (!raw) return { smartPlaylists: [], discoveredYtPlaylists: [] };
+    const p = JSON.parse(raw) as {
+      smartPlaylists?: SmartGeneratedPlaylist[];
+      discoveredYtPlaylists?: YouTubePlaylistCard[];
+      ts?: number;
+    };
+    if (p?.ts && Date.now() - p.ts < 8 * 3600 * 1000) {
+      return {
+        smartPlaylists: Array.isArray(p.smartPlaylists) ? p.smartPlaylists : [],
+        discoveredYtPlaylists: Array.isArray(p.discoveredYtPlaylists) ? p.discoveredYtPlaylists : [],
+      };
+    }
+  } catch {}
+  return { smartPlaylists: [], discoveredYtPlaylists: [] };
+}
+
+function saveInstantSmartPlaylistsCache(
+  smartPlaylists: SmartGeneratedPlaylist[],
+  discoveredYtPlaylists: YouTubePlaylistCard[]
+) {
+  try {
+    localStorage.setItem(
+      SMART_PLAYLISTS_KEY,
+      JSON.stringify({
+        smartPlaylists: smartPlaylists.slice(0, 8),
+        discoveredYtPlaylists: discoveredYtPlaylists.slice(0, 12),
+        ts: Date.now(),
+      })
+    );
   } catch {}
 }
 
@@ -958,6 +1001,17 @@ export const YouTubeView: React.FC = () => {
   const [homeMixes, setHomeMixes] = useState<YouTubePlaylistCard[]>(() => loadInstantMixesCache());
   const [loadingMix, setLoadingMix] = useState(false);
   const [loadingAutoMixes, setLoadingAutoMixes] = useState(false);
+  const [smartPlaylists, setSmartPlaylists] = useState<SmartGeneratedPlaylist[]>(
+    () => loadInstantSmartPlaylistsCache().smartPlaylists
+  );
+  const [discoveredYtPlaylists, setDiscoveredYtPlaylists] = useState<YouTubePlaylistCard[]>(
+    () => loadInstantSmartPlaylistsCache().discoveredYtPlaylists
+  );
+  const [loadingSmartPlaylists, setLoadingSmartPlaylists] = useState(false);
+  const [smartPromptInput, setSmartPromptInput] = useState("");
+  const [generatingCustomSmartPl, setGeneratingCustomSmartPl] = useState(false);
+  const [savingSmartPlId, setSavingSmartPlId] = useState<string | null>(null);
+  const [showManualCreatePl, setShowManualCreatePl] = useState(false);
   const [showSaveToYtPl, setShowSaveToYtPl] = useState(false);
   const [newPlTitle, setNewPlTitle] = useState("");
   const [newPlPrivacy, setNewPlPrivacy] = useState<"PRIVATE" | "UNLISTED" | "PUBLIC">("PRIVATE");
@@ -1268,6 +1322,7 @@ export const YouTubeView: React.FC = () => {
             if (likedSeedIds.length) {
               refreshAutoYouTubeMixes(likedSeedIds, true).catch(() => {});
             }
+            window.setTimeout(() => refreshSmartPlaylists(true).catch(() => {}), 350);
           } else if (synced.reason || synced.error) {
             addToast(synced.reason || synced.error || "اطلاعات یوتیوب دریافت نشد.", { type: "warn" });
           }
@@ -1359,6 +1414,154 @@ export const YouTubeView: React.FC = () => {
       });
     return () => { cancelled = true; };
   }, [page, homeMixes.length, feedVideos, data.youtubeHistory, data.youtubeLikedVideos, data.settings.ytProxyUrl]);
+
+  const smartPlSignatureRef = useRef<string>("");
+
+  const refreshSmartPlaylists = useCallback(
+    async (bypassCache = false) => {
+      if (loadingSmartPlaylists) return;
+      setLoadingSmartPlaylists(true);
+      try {
+        const res = await buildSmartActivityPlaylists(
+          {
+            interests: data.youtubeInterests || [],
+            subscriptions: data.youtubeSubscriptions,
+            likedVideos: data.youtubeLikedVideos,
+            history: data.youtubeHistory,
+            savedPlaylists: data.youtubeSavedPlaylists,
+            watchLater: data.youtubeWatchLater,
+            watchProgress: data.youtubeWatchProgress || {},
+            feedVideos,
+          },
+          data.settings.ytProxyUrl,
+          bypassCache
+        );
+        if (res.smartPlaylists.length > 0) {
+          setSmartPlaylists((prev) => {
+            // Preserve user-generated custom playlists while refreshing auto ones
+            const customOnes = prev.filter((p) => p.id.startsWith("smart_custom_")).slice(0, 3);
+            const merged = [...customOnes, ...res.smartPlaylists].slice(0, 8);
+            saveInstantSmartPlaylistsCache(merged, res.discoveredYtPlaylists.length ? res.discoveredYtPlaylists : discoveredYtPlaylists);
+            return merged;
+          });
+        }
+        if (res.discoveredYtPlaylists.length > 0) {
+          setDiscoveredYtPlaylists(res.discoveredYtPlaylists);
+          saveInstantSmartPlaylistsCache(
+            res.smartPlaylists.length ? res.smartPlaylists : smartPlaylists,
+            res.discoveredYtPlaylists
+          );
+        }
+        if (res.mixes.length > 0) {
+          setHomeMixes((prev) => {
+            const merged = new Map<string, YouTubePlaylistCard>();
+            for (const m of res.mixes) merged.set(m.playlistId, m);
+            for (const p of prev) if (!merged.has(p.playlistId)) merged.set(p.playlistId, p);
+            const list = Array.from(merged.values()).slice(0, 14);
+            saveInstantMixesCache(list);
+            return list;
+          });
+        }
+      } finally {
+        setLoadingSmartPlaylists(false);
+      }
+    },
+    [
+      loadingSmartPlaylists,
+      data.youtubeInterests,
+      data.youtubeSubscriptions,
+      data.youtubeLikedVideos,
+      data.youtubeHistory,
+      data.youtubeSavedPlaylists,
+      data.youtubeWatchLater,
+      data.youtubeWatchProgress,
+      feedVideos,
+      data.settings.ytProxyUrl,
+      discoveredYtPlaylists,
+      smartPlaylists,
+    ]
+  );
+
+  // Automatically generate Smart Playlists based on synced YouTube playlists & user activity!
+  useEffect(() => {
+    if (page !== "home" && page !== "myPlaylists") return;
+    const sig = [
+      data.youtubeSavedPlaylists.slice(0, 3).map((p) => p.playlistId).join(","),
+      data.youtubeLikedVideos.slice(0, 3).map((v) => v.videoId || "").join(","),
+      data.youtubeHistory.slice(0, 2).map((v) => v.videoId || "").join(","),
+      feedVideos.slice(0, 2).map((v) => v.videoId).join(","),
+    ].join("|");
+    if (!sig.replace(/\|/g, "")) return;
+    if (smartPlSignatureRef.current === sig && smartPlaylists.length > 0) return;
+    smartPlSignatureRef.current = sig;
+
+    const tid = window.setTimeout(() => {
+      refreshSmartPlaylists(false);
+    }, page === "myPlaylists" ? 150 : 1200);
+    return () => window.clearTimeout(tid);
+  }, [
+    page,
+    data.youtubeSavedPlaylists.length,
+    data.youtubeLikedVideos.length,
+    data.youtubeHistory.length,
+    feedVideos.length,
+  ]);
+
+  const handleGenerateCustomSmartPlaylist = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (generatingCustomSmartPl) return;
+    setGeneratingCustomSmartPl(true);
+    try {
+      const created = await generateCustomSmartPlaylist(
+        smartPromptInput,
+        {
+          interests: data.youtubeInterests || [],
+          subscriptions: data.youtubeSubscriptions,
+          likedVideos: data.youtubeLikedVideos,
+          history: data.youtubeHistory,
+          savedPlaylists: data.youtubeSavedPlaylists,
+          watchLater: data.youtubeWatchLater,
+          watchProgress: data.youtubeWatchProgress || {},
+          feedVideos,
+        },
+        data.settings.ytProxyUrl
+      );
+      if (created) {
+        setSmartPlaylists((prev) => {
+          const next = [created, ...prev.filter((p) => p.id !== created.id)].slice(0, 8);
+          saveInstantSmartPlaylistsCache(next, discoveredYtPlaylists);
+          return next;
+        });
+        setSmartPromptInput("");
+        addToast(`پلی‌لیست هوشمند «${created.title}» با ${toFaDigits(created.items.length)} ویدیو ساخته شد!`);
+      } else {
+        addToast("ویدیوی کافی برای ساخت این پلی‌لیست پیدا نشد؛ موضوع دیگری امتحان کنید.", { type: "warn" });
+      }
+    } finally {
+      setGeneratingCustomSmartPl(false);
+    }
+  };
+
+  const playSmartPlaylist = (pl: SmartGeneratedPlaylist) => {
+    if (!pl.items.length) return;
+    setYtQueue({
+      playlistId: pl.id,
+      isMix: true,
+      title: pl.title,
+      items: pl.items,
+    });
+    openWatchVideo(pl.items[0], true, true);
+  };
+
+  const saveSmartPlaylistToYouTube = async (pl: SmartGeneratedPlaylist) => {
+    if (savingSmartPlId || !pl.items.length) return;
+    setSavingSmartPlId(pl.id);
+    try {
+      await createYouTubePlaylistOnAccount(pl.title, "PRIVATE", pl.items);
+    } finally {
+      setSavingSmartPlId(null);
+    }
+  };
 
   useEffect(() => {
     return subscribeYouTubeAuth((connected) => setOauthConnected(connected));
@@ -2817,7 +3020,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.9.4)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.9.5)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -4699,6 +4902,80 @@ export const YouTubeView: React.FC = () => {
               )}
 
               {/* Authentic YouTube-Style Stacked Mix Cards (2-layer top bars + Mix badge + Playlist label!) */}
+              {/* Smart Auto-Generated Playlists based on User's YouTube Playlists & Activity */}
+              {page === "home" && activeChipId !== "mixes-only" && smartPlaylists.length > 0 && (
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold text-ink-2 flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4 text-accent" />
+                      <span>پلی‌لیست‌های هوشمند ساخته‌شده برای شما ({toFaDigits(smartPlaylists.length)})</span>
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => navigateTab("myPlaylists")}
+                      className="text-[11px] font-bold text-accent hover:underline"
+                    >
+                      استودیو ساخت پلی‌لیست هوشمند
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                    {smartPlaylists.slice(0, 4).map((spl) => {
+                      const sBidi = getBidiTextClasses(spl.title);
+                      return (
+                        <button
+                          key={`homesmart_${spl.id}`}
+                          type="button"
+                          onClick={() => playSmartPlaylist(spl)}
+                          className="group flex flex-col text-right transition"
+                        >
+                          <div className="px-3">
+                            <div className="h-1 rounded-t-lg bg-accent/25 mx-2" />
+                            <div className="h-1 rounded-t-lg bg-accent/45" />
+                          </div>
+                          <div className="relative aspect-video rounded-2xl overflow-hidden bg-surface-2 border border-line group-hover:border-accent-border transition shadow-sm">
+                            {spl.thumbnail ? (
+                              <img src={spl.thumbnail} alt={spl.title} loading="lazy" className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300" />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-accent/60">
+                                <Sparkles className="w-8 h-8" />
+                              </div>
+                            )}
+                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+                            <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/78 backdrop-blur-xs border border-white/15 text-white text-[10px] font-bold inline-flex items-center gap-1">
+                              <Sparkles className="w-2.5 h-2.5 text-accent" />
+                              <span>{spl.badge}</span>
+                            </span>
+                            <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/82 text-white text-[10.5px] font-bold font-tnum inline-flex items-center gap-1">
+                              <ListVideo className="w-3 h-3" />
+                              <span>{toFaDigits(spl.items.length)} ویدیو</span>
+                            </span>
+                            <span className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+                              <span className="h-9 px-3.5 rounded-full bg-black/85 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-lg">
+                                <Play className="w-3.5 h-3.5 fill-current" />
+                                <span>پخش هوشمند</span>
+                              </span>
+                            </span>
+                          </div>
+                          <div className="pt-2 px-0.5 flex flex-col gap-0.5">
+                            <div
+                              dir={sBidi.dir}
+                              className={clsx(
+                                sBidi.className,
+                                sBidi.dir === "ltr" ? "text-left" : "text-right",
+                                "text-[13px] font-bold text-ink-1 line-clamp-1 group-hover:text-accent transition"
+                              )}
+                            >
+                              {spl.title}
+                            </div>
+                            <div className="text-[11px] text-ink-3 line-clamp-1">{spl.reason}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Quick Strip of User's Own YouTube Playlists on Home Page */}
               {page === "home" && activeChipId !== "mixes-only" && data.youtubeSavedPlaylists.length > 0 && (
                 <div className="flex flex-col gap-2.5">
@@ -5051,20 +5328,20 @@ export const YouTubeView: React.FC = () => {
           PAGE 6: SAVED YOUTUBE PLAYLISTS
          ========================================================= */}
       {page === "myPlaylists" && (
-        <section className="flex flex-col gap-5">
-          {/* Unified Compact Playlists Header Bar */}
-          <div className="rounded-2xl surface-card p-4 flex flex-col gap-3.5">
+        <section className="flex flex-col gap-6">
+          {/* 1. Smart Playlist Studio Header & On-Demand Generator */}
+          <div className="rounded-2xl surface-card p-4 sm:p-5 flex flex-col gap-4">
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center shrink-0">
-                  <ListVideo className="w-5 h-5" />
+                <div className="w-10 h-10 rounded-xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center shrink-0">
+                  <Sparkles className="w-5 h-5" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-bold text-ink-1">
-                    پلی‌لیست‌های من ({toFaDigits(data.youtubeSavedPlaylists.length)})
+                  <h2 className="text-sm sm:text-base font-bold text-ink-1">
+                    پلی‌لیست‌های یوتیوب و سازنده هوشمند
                   </h2>
-                  <p className="text-[11px] text-ink-3 mt-0.5">
-                    پلی‌لیست‌های همگام‌شده از اکانت یوتیوب و پلی‌لیست‌های ذخیره‌شده شما
+                  <p className="text-[11.5px] text-ink-3 mt-0.5">
+                    دریافت کامل پلی‌لیست‌های اکانت یوتیوب شما + ساخت خودکار پلی‌لیست جدید بر اساس پلی‌لیست‌ها و فعالیتتان
                   </p>
                 </div>
               </div>
@@ -5072,7 +5349,26 @@ export const YouTubeView: React.FC = () => {
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => setShowImportPlBox((v) => !v)}
+                  onClick={() => {
+                    setShowManualCreatePl((v) => !v);
+                    setShowImportPlBox(false);
+                  }}
+                  className={clsx(
+                    "h-9 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition",
+                    showManualCreatePl
+                      ? "bg-accent-soft border-accent-border text-accent"
+                      : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
+                  )}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>ساخت دستی</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowImportPlBox((v) => !v);
+                    setShowManualCreatePl(false);
+                  }}
                   className={clsx(
                     "h-9 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition",
                     showImportPlBox
@@ -5090,51 +5386,81 @@ export const YouTubeView: React.FC = () => {
                   className="h-9 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition disabled:opacity-60"
                 >
                   <RefreshCw className={clsx("w-3.5 h-3.5", syncingFullAccount && "animate-spin")} />
-                  <span>همگام‌سازی با یوتیوب</span>
+                  <span>همگام‌سازی یوتیوب</span>
                 </button>
               </div>
             </div>
 
-            {/* Inline Create New Playlist on YouTube */}
+            {/* Smart On-Demand Playlist Generator Bar */}
             <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!newPlTitle.trim() || creatingPl) return;
-                setCreatingPl(true);
-                try {
-                  const created = await createYouTubePlaylistOnAccount(newPlTitle, newPlPrivacy, null);
-                  if (created) setNewPlTitle("");
-                } finally {
-                  setCreatingPl(false);
-                }
-              }}
+              onSubmit={handleGenerateCustomSmartPlaylist}
               className="pt-3 border-t border-line/70 flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
             >
-              <input
-                value={newPlTitle}
-                onChange={(e) => setNewPlTitle(e.target.value)}
-                placeholder="ساخت پلی‌لیست جدید مستقیم در اکانت یوتیوب شما..."
-                className="sb-field flex-1 min-w-0"
-              />
-              <select
-                aria-label="حریم خصوصی پلی‌لیست جدید"
-                value={newPlPrivacy}
-                onChange={(e) => setNewPlPrivacy(e.target.value as "PRIVATE" | "UNLISTED" | "PUBLIC")}
-                className="h-10 rounded-xl bg-app border border-line pr-3 pl-8 text-xs text-ink-1 shrink-0"
-              >
-                <option value="PRIVATE">خصوصی</option>
-                <option value="UNLISTED">لیست‌نشده</option>
-                <option value="PUBLIC">عمومی</option>
-              </select>
+              <div className="relative flex-1 min-w-0">
+                <Sparkles className="w-4 h-4 text-accent absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  value={smartPromptInput}
+                  onChange={(e) => setSmartPromptInput(e.target.value)}
+                  placeholder="موضوع یا حال‌وهوا بنویسید (یا خالی بگذارید تا خودکار از روی پلی‌لیست‌ها و فعالیت شما بسازد)..."
+                  className="sb-field pr-9"
+                />
+              </div>
               <button
                 type="submit"
-                disabled={creatingPl || !newPlTitle.trim()}
-                className="h-10 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
+                disabled={generatingCustomSmartPl}
+                className="h-10 px-5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60 transition"
               >
-                {creatingPl ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                <span>ساخت پلی‌لیست</span>
+                {generatingCustomSmartPl ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                <span>{generatingCustomSmartPl ? "در حال ساخت..." : "ساخت پلی‌لیست هوشمند"}</span>
               </button>
             </form>
+
+            {/* Collapsible Manual Create on YouTube */}
+            {showManualCreatePl && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!newPlTitle.trim() || creatingPl) return;
+                  setCreatingPl(true);
+                  try {
+                    const created = await createYouTubePlaylistOnAccount(newPlTitle, newPlPrivacy, null);
+                    if (created) {
+                      setNewPlTitle("");
+                      setShowManualCreatePl(false);
+                    }
+                  } finally {
+                    setCreatingPl(false);
+                  }
+                }}
+                className="pt-2.5 border-t border-line/60 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 animate-fade"
+              >
+                <input
+                  autoFocus
+                  value={newPlTitle}
+                  onChange={(e) => setNewPlTitle(e.target.value)}
+                  placeholder="نام پلی‌لیست جدید برای ساخت مستقیم در اکانت یوتیوب شما..."
+                  className="sb-field flex-1 min-w-0"
+                />
+                <select
+                  aria-label="حریم خصوصی پلی‌لیست جدید"
+                  value={newPlPrivacy}
+                  onChange={(e) => setNewPlPrivacy(e.target.value as "PRIVATE" | "UNLISTED" | "PUBLIC")}
+                  className="h-10 rounded-xl bg-app border border-line pr-3 pl-8 text-xs text-ink-1 shrink-0"
+                >
+                  <option value="PRIVATE">خصوصی</option>
+                  <option value="UNLISTED">لیست‌نشده</option>
+                  <option value="PUBLIC">عمومی</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={creatingPl || !newPlTitle.trim()}
+                  className="h-10 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
+                >
+                  {creatingPl ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                  <span>ساخت در یوتیوب</span>
+                </button>
+              </form>
+            )}
 
             {/* Collapsible Import by URL form */}
             {showImportPlBox && (
@@ -5161,7 +5487,258 @@ export const YouTubeView: React.FC = () => {
             )}
           </div>
 
-          {/* YouTube Auto-Generated Mixes & Radio Playlists right inside the Playlists Tab! */}
+          {/* 2. Smart Auto-Generated Playlists (Based on User's YouTube Playlists & Activity!) */}
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-xs sm:text-sm font-bold text-ink-1">
+                    پلی‌لیست‌های هوشمند ساخته‌شده برای شما ({toFaDigits(smartPlaylists.length)})
+                  </h3>
+                  <p className="text-[11px] text-ink-3">
+                    ساخته‌شده خودکار از روی پلی‌لیست‌های یوتیوب، ویدیوهای لایک‌شده، اشتراک‌ها و تاریخچه تماشای شما — قابل ذخیره مستقیم در اکانت یوتیوب
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={loadingSmartPlaylists}
+                onClick={() => refreshSmartPlaylists(true)}
+                className="h-8 px-3 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1 inline-flex items-center gap-1.5 transition disabled:opacity-60"
+              >
+                <RefreshCw className={clsx("w-3.5 h-3.5", loadingSmartPlaylists && "animate-spin")} />
+                <span>{loadingSmartPlaylists ? "در حال تحلیل و ساخت..." : "بازسازی هوشمند"}</span>
+              </button>
+            </div>
+
+            {smartPlaylists.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
+                {smartPlaylists.map((spl) => {
+                  const sBidi = getBidiTextClasses(spl.title);
+                  const isSavingThis = savingSmartPlId === spl.id;
+                  return (
+                    <div key={spl.id} className="group yt-card-opt flex flex-col">
+                      <div className="px-3">
+                        <div className="h-1 rounded-t-lg bg-accent/25 mx-2" />
+                        <div className="h-1 rounded-t-lg bg-accent/45" />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => playSmartPlaylist(spl)}
+                        className="relative aspect-video rounded-2xl overflow-hidden bg-surface-2 border border-line group-hover:border-accent-border transition shadow-sm"
+                      >
+                        {spl.thumbnail ? (
+                          <img
+                            src={spl.thumbnail}
+                            alt={spl.title}
+                            loading="lazy"
+                            className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-accent/60 bg-gradient-to-br from-surface-2 to-app">
+                            <Sparkles className="w-9 h-9" />
+                          </div>
+                        )}
+                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/78 via-transparent to-transparent" />
+                        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/78 backdrop-blur-xs border border-white/15 text-white text-[10px] font-bold inline-flex items-center gap-1">
+                          <Sparkles className="w-2.5 h-2.5 text-accent" />
+                          <span>{spl.badge}</span>
+                        </span>
+                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/84 text-white text-[10.5px] font-bold font-tnum inline-flex items-center gap-1">
+                          <ListVideo className="w-3 h-3" />
+                          <span>{toFaDigits(spl.items.length)} ویدیو</span>
+                        </span>
+                        <span className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+                          <span className="h-9 px-4 rounded-full bg-black/85 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-lg">
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                            <span>پخش همه</span>
+                          </span>
+                        </span>
+                      </button>
+
+                      <div className="pt-2.5 px-0.5 flex flex-col gap-1.5">
+                        <button type="button" onClick={() => playSmartPlaylist(spl)} className="text-right">
+                          <div
+                            dir={sBidi.dir}
+                            className={clsx(
+                              "text-[13.5px] font-bold text-ink-1 line-clamp-2 leading-snug group-hover:text-accent transition",
+                              sBidi.className,
+                              sBidi.dir === "ltr" ? "text-left" : "text-right"
+                            )}
+                          >
+                            {spl.title}
+                          </div>
+                          <div className="text-[11px] text-ink-3 line-clamp-2 mt-1 leading-4">{spl.reason}</div>
+                        </button>
+
+                        <div className="flex items-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => playSmartPlaylist(spl)}
+                            className="flex-1 h-8 px-2.5 rounded-xl bg-accent-soft hover:bg-accent text-accent hover:text-accent-fg border border-accent-border text-[11px] font-bold inline-flex items-center justify-center gap-1 transition"
+                          >
+                            <Play className="w-3 h-3 fill-current" />
+                            <span>پخش</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSavingThis}
+                            onClick={() => saveSmartPlaylistToYouTube(spl)}
+                            title="ذخیره کامل این پلی‌لیست هوشمند داخل اکانت یوتیوب شما"
+                            className="h-8 px-2.5 rounded-xl bg-surface-2 hover:bg-red-600/15 hover:border-red-500/40 hover:text-red-400 border border-line text-ink-2 text-[11px] font-bold inline-flex items-center justify-center gap-1 transition disabled:opacity-50"
+                          >
+                            {isSavingThis ? <Loader2 className="w-3 h-3 animate-spin" /> : <ListPlus className="w-3.5 h-3.5" />}
+                            <span>ثبت در یوتیوب</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-2xl surface-card p-6 text-center text-xs text-ink-3 flex flex-col items-center gap-2">
+                {loadingSmartPlaylists ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin text-accent" />
+                    <span>در حال تحلیل پلی‌لیست‌ها و فعالیت شما برای ساخت پلی‌لیست‌های هوشمند...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>برای ساخت خودکار پلی‌لیست بر اساس سلیقه و فعالیت شما کلیک کنید.</span>
+                    <button
+                      type="button"
+                      onClick={() => refreshSmartPlaylists(true)}
+                      className="h-8 px-4 rounded-full bg-accent-soft border border-accent-border text-accent text-xs font-bold"
+                    >
+                      ساخت پلی‌لیست‌های هوشمند
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="h-px bg-line/70" />
+
+          {/* 3. User's Synced & Created YouTube Playlists */}
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-red-600/15 border border-red-500/30 text-red-500 flex items-center justify-center shrink-0">
+                  <ListVideo className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-xs sm:text-sm font-bold text-ink-1">
+                    پلی‌لیست‌های اکانت یوتیوب من ({toFaDigits(data.youtubeSavedPlaylists.length)})
+                  </h3>
+                  <p className="text-[11px] text-ink-3">
+                    پلی‌لیست‌های دریافت‌شده از یوتیوب شما و پلی‌لیست‌هایی که در مدار ساخته‌اید
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {data.youtubeSavedPlaylists.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
+                {data.youtubeSavedPlaylists.map((pl) => {
+                  const plBidi = getBidiTextClasses(pl.title);
+                  return (
+                    <div key={pl.playlistId} className="group yt-card-opt flex flex-col">
+                      <div className="px-3">
+                        <div className="h-1 rounded-t-lg bg-white/12 mx-2" />
+                        <div className="h-1 rounded-t-lg bg-white/24" />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openYouTubePlaylist(pl.playlistId, pl.title, pl.startVideoId)}
+                        className="relative aspect-video rounded-2xl overflow-hidden bg-surface-2 border border-line group-hover:border-accent-border transition shadow-sm"
+                      >
+                        {pl.thumbnail ? (
+                          <img
+                            src={pl.thumbnail}
+                            alt={pl.title}
+                            loading="lazy"
+                            className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-ink-3 bg-gradient-to-br from-surface-2 to-app">
+                            <ListVideo className="w-9 h-9 opacity-45" />
+                          </div>
+                        )}
+                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
+                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/82 backdrop-blur-xs text-white text-[10.5px] font-bold font-tnum inline-flex items-center gap-1 shadow">
+                          <ListVideo className="w-3 h-3" />
+                          <span>{pl.videosCount ? `${toFaDigits(pl.videosCount)} ویدیو` : "پلی‌لیست"}</span>
+                        </span>
+                        <span className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+                          <span className="h-9 px-4 rounded-full bg-black/85 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-lg">
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                            <span>پخش همه</span>
+                          </span>
+                        </span>
+                      </button>
+
+                      <div className="pt-2.5 px-0.5 flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openYouTubePlaylist(pl.playlistId, pl.title, pl.startVideoId)}
+                          className="min-w-0 flex-1"
+                        >
+                          <div
+                            dir={plBidi.dir}
+                            className={clsx(
+                              "text-[13.5px] font-bold text-ink-1 line-clamp-2 leading-snug group-hover:text-accent transition",
+                              plBidi.className,
+                              plBidi.dir === "ltr" ? "text-left" : "text-right"
+                            )}
+                          >
+                            {pl.title}
+                          </div>
+                          {pl.channel && (
+                            <div
+                              dir={plBidi.dir}
+                              className={clsx(
+                                "text-[11px] text-ink-3 truncate mt-1",
+                                plBidi.dir === "ltr" ? "text-left" : "text-right"
+                              )}
+                            >
+                              {pl.channel}
+                            </div>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          title="حذف از فهرست"
+                          onClick={() => toggleSavedYouTubePlaylist(pl)}
+                          className="w-7 h-7 rounded-lg text-ink-3 hover:text-danger hover:bg-danger-soft inline-flex items-center justify-center shrink-0 transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-3xl surface-card py-10 px-6 text-center flex flex-col items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-surface-2 border border-line text-ink-3 flex items-center justify-center">
+                  <ListVideo className="w-5 h-5" />
+                </div>
+                <div className="text-sm font-bold text-ink-1">هنوز پلی‌لیستی از یوتیوب همگام نشده است</div>
+                <p className="text-xs text-ink-3 max-w-md leading-6">
+                  روی دکمه «همگام‌سازی یوتیوب» در بالا کلیک کنید تا تمام پلی‌لیست‌های اکانت شما وارد شوند.
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div className="h-px bg-line/70" />
+
+          {/* 4. YouTube Auto-Generated Mixes & Curated YouTube Playlists */}
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">
@@ -5170,10 +5747,10 @@ export const YouTubeView: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-xs sm:text-sm font-bold text-ink-1">
-                    پلی‌لیست‌ها و میکس‌های خودکار یوتیوب ({toFaDigits(homeMixes.length)})
+                    میکس‌ها و پلی‌لیست‌های پیشنهادی یوتیوب ({toFaDigits(homeMixes.length + discoveredYtPlaylists.length)})
                   </h3>
                   <p className="text-[11px] text-ink-3">
-                    میکس‌های اختصاصی (Mix / Radio) ساخته‌شده توسط الگوریتم یوتیوب بر اساس سلیقه و لایک‌های شما
+                    میکس‌های خودکار یوتیوب (Mix / Radio) و پلی‌لیست‌های مرتبط با موضوعات شما در یوتیوب
                   </p>
                 </div>
               </div>
@@ -5184,11 +5761,11 @@ export const YouTubeView: React.FC = () => {
                 className="h-8 px-3 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1 inline-flex items-center gap-1.5 transition disabled:opacity-60"
               >
                 <RefreshCw className={clsx("w-3.5 h-3.5", loadingAutoMixes && "animate-spin")} />
-                <span>{loadingAutoMixes ? "در حال ساخت میکس‌ها..." : "تازه‌سازی میکس‌ها"}</span>
+                <span>{loadingAutoMixes ? "در حال دریافت..." : "تازه‌سازی میکس‌ها"}</span>
               </button>
             </div>
 
-            {homeMixes.length > 0 ? (
+            {homeMixes.length > 0 || discoveredYtPlaylists.length > 0 ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
                 {homeMixes.map((mx) => {
                   const mxBidi = getBidiTextClasses(mx.title);
@@ -5255,6 +5832,76 @@ export const YouTubeView: React.FC = () => {
                     </button>
                   );
                 })}
+
+                {discoveredYtPlaylists
+                  .filter((dp) => !isPlaylistSaved(dp.playlistId))
+                  .slice(0, 8)
+                  .map((dp) => {
+                    const dpBidi = getBidiTextClasses(dp.title);
+                    return (
+                      <div key={`discpl_${dp.playlistId}`} className="group yt-card-opt flex flex-col">
+                        <div className="px-3">
+                          <div className="h-1 rounded-t-lg bg-white/12 mx-2" />
+                          <div className="h-1 rounded-t-lg bg-white/24" />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openYouTubePlaylist(dp.playlistId, dp.title, dp.startVideoId)}
+                          className="relative aspect-video rounded-2xl overflow-hidden bg-surface-2 border border-line group-hover:border-accent-border transition shadow-sm"
+                        >
+                          {dp.thumbnail ? (
+                            <img src={dp.thumbnail} alt={dp.title} loading="lazy" className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300" />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-ink-3">
+                              <ListVideo className="w-8 h-8 opacity-45" />
+                            </div>
+                          )}
+                          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
+                          <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/82 text-white text-[10.5px] font-bold font-tnum inline-flex items-center gap-1">
+                            <ListVideo className="w-3 h-3" />
+                            <span>{dp.videosCount ? `${toFaDigits(dp.videosCount)} ویدیو` : "پلی‌لیست یوتیوب"}</span>
+                          </span>
+                        </button>
+                        <div className="pt-2.5 px-0.5 flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openYouTubePlaylist(dp.playlistId, dp.title, dp.startVideoId)}
+                            className="min-w-0 flex-1"
+                          >
+                            <div
+                              dir={dpBidi.dir}
+                              className={clsx(
+                                "text-[13.5px] font-bold text-ink-1 line-clamp-2 leading-snug group-hover:text-accent transition",
+                                dpBidi.className,
+                                dpBidi.dir === "ltr" ? "text-left" : "text-right"
+                              )}
+                            >
+                              {dp.title}
+                            </div>
+                            {dp.channel && (
+                              <div
+                                dir={dpBidi.dir}
+                                className={clsx(
+                                  "text-[11px] text-ink-3 truncate mt-1",
+                                  dpBidi.dir === "ltr" ? "text-left" : "text-right"
+                                )}
+                              >
+                                {dp.channel}
+                              </div>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            title="ذخیره در پلی‌لیست‌های من"
+                            onClick={() => toggleSavedYouTubePlaylist(dp)}
+                            className="w-7 h-7 rounded-lg text-ink-3 hover:text-accent hover:bg-accent-soft inline-flex items-center justify-center shrink-0 transition"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
               </div>
             ) : (
               <div className="rounded-2xl surface-card p-6 text-center text-xs text-ink-3 flex flex-col items-center gap-2">
@@ -5265,7 +5912,7 @@ export const YouTubeView: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <span>میکس‌های خودکار یوتیوب هنوز ساخته نشده‌اند.</span>
+                    <span>برای دریافت میکس‌های یوتیوب کلیک کنید.</span>
                     <button
                       type="button"
                       onClick={() => refreshAutoYouTubeMixes([], true)}
@@ -5278,109 +5925,6 @@ export const YouTubeView: React.FC = () => {
               </div>
             )}
           </div>
-
-          <div className="h-px bg-line/70" />
-
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-bold text-ink-1">
-              پلی‌لیست‌های ساخته‌شده و ذخیره‌شده من ({toFaDigits(data.youtubeSavedPlaylists.length)})
-            </h3>
-          </div>
-
-          {/* Authentic YouTube / Material 3 Layered Playlist Cards */}
-          {data.youtubeSavedPlaylists.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
-              {data.youtubeSavedPlaylists.map((pl) => {
-                const plBidi = getBidiTextClasses(pl.title);
-                return (
-                  <div key={pl.playlistId} className="group yt-card-opt flex flex-col">
-                    {/* Layered Stacked Top Bars */}
-                    <div className="px-3">
-                      <div className="h-1 rounded-t-lg bg-white/12 mx-2" />
-                      <div className="h-1 rounded-t-lg bg-white/24" />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => openYouTubePlaylist(pl.playlistId, pl.title, pl.startVideoId)}
-                      className="relative aspect-video rounded-2xl overflow-hidden bg-surface-2 border border-line group-hover:border-accent-border transition shadow-sm"
-                    >
-                      {pl.thumbnail ? (
-                        <img
-                          src={pl.thumbnail}
-                          alt={pl.title}
-                          loading="lazy"
-                          className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-ink-3 bg-gradient-to-br from-surface-2 to-app">
-                          <ListVideo className="w-9 h-9 opacity-45" />
-                        </div>
-                      )}
-                      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-                      <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/82 backdrop-blur-xs text-white text-[10.5px] font-bold font-tnum inline-flex items-center gap-1 shadow">
-                        <ListVideo className="w-3 h-3" />
-                        <span>{pl.videosCount ? `${toFaDigits(pl.videosCount)} ویدیو` : "پلی‌لیست"}</span>
-                      </span>
-                      <span className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
-                        <span className="h-9 px-4 rounded-full bg-black/85 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-lg">
-                          <Play className="w-3.5 h-3.5 fill-current" />
-                          <span>پخش همه</span>
-                        </span>
-                      </span>
-                    </button>
-
-                    <div className="pt-2.5 px-0.5 flex items-start justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openYouTubePlaylist(pl.playlistId, pl.title, pl.startVideoId)}
-                        className="min-w-0 flex-1"
-                      >
-                        <div
-                          dir={plBidi.dir}
-                          className={clsx(
-                            "text-[13.5px] font-bold text-ink-1 line-clamp-2 leading-snug group-hover:text-accent transition",
-                            plBidi.className,
-                            plBidi.dir === "ltr" ? "text-left" : "text-right"
-                          )}
-                        >
-                          {pl.title}
-                        </div>
-                        {pl.channel && (
-                          <div
-                            dir={plBidi.dir}
-                            className={clsx(
-                              "text-[11px] text-ink-3 truncate mt-1",
-                              plBidi.dir === "ltr" ? "text-left" : "text-right"
-                            )}
-                          >
-                            {pl.channel}
-                          </div>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        title="حذف پلی‌لیست"
-                        onClick={() => toggleSavedYouTubePlaylist(pl)}
-                        className="w-7 h-7 rounded-lg text-ink-3 hover:text-danger hover:bg-danger-soft inline-flex items-center justify-center shrink-0 transition"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="rounded-3xl surface-card py-14 px-6 text-center flex flex-col items-center gap-3">
-              <div className="w-12 h-12 rounded-2xl bg-surface-2 border border-line text-ink-3 flex items-center justify-center">
-                <ListVideo className="w-6 h-6" />
-              </div>
-              <div className="text-sm font-bold text-ink-1">هنوز پلی‌لیستی اضافه نشده است</div>
-              <p className="text-xs text-ink-3 max-w-md leading-6">
-                روی دکمه «همگام‌سازی با یوتیوب» کلیک کنید تا تمام پلی‌لیست‌های اکانت شما به‌صورت خودکار وارد شوند.
-              </p>
-            </div>
-          )}
         </section>
       )}
 
