@@ -236,7 +236,7 @@ export const WelcomeOnboarding: React.FC = () => {
             className="w-full h-10 px-4 rounded-xl bg-app hover:bg-surface-2 border border-line text-ink-2 hover:text-ink-1 font-bold text-xs inline-flex items-center justify-center gap-2.5 transition disabled:opacity-60"
           >
             <GoogleLogo className="w-4 h-4" />
-            <span>{loadingGoogle ? "در حال اتصال به گوگل..." : "ورود با گوگل درایو (اختیاری)"}</span>
+            <span>{loadingGoogle ? "در حال اتصال به گوگل و یوتیوب..." : "ورود / ثبت‌نام با گوگل (همگام‌سازی ابری + اتصال یوتیوب)"}</span>
           </button>
         </div>
 

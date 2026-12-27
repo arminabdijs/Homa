@@ -447,7 +447,7 @@ export const SettingsView: React.FC = () => {
             <div>
               <div className="text-sm font-bold text-ink-1">حساب گوگل خود را متصل کنید</div>
               <div className="text-xs text-ink-2 mt-1">
-                تنها با یک کلیک، اطلاعات فعلی شما به‌صورت خودکار در فضای خصوصی گوگل شما ذخیره و همگام می‌شود.
+                تنها با یک کلیک، همگام‌سازی ابری گوگل درایو و اتصال اکانت یوتیوب (پلی‌لیست‌ها، اشتراک‌ها، لایک‌ها و میکس‌ها) هم‌زمان فعال می‌شوند.
               </div>
             </div>
             <button
@@ -457,7 +457,7 @@ export const SettingsView: React.FC = () => {
               className="inline-flex items-center justify-center gap-2.5 h-10 px-5 rounded-xl bg-ink-1 text-app hover:opacity-90 text-xs font-bold shadow-md transition disabled:opacity-60 shrink-0"
             >
               <GoogleLogo className="w-4 h-4" />
-              <span>{signingIn ? "در حال اتصال..." : "ورود با حساب گوگل"}</span>
+              <span>{signingIn ? "در حال اتصال..." : "ورود با گوگل (درایو + یوتیوب)"}</span>
             </button>
           </div>
         )}

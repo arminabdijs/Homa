@@ -20,7 +20,8 @@ const CLOUD_SNAPSHOT_PREFIX = "sb-snapshot-";
 const DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
 const YOUTUBE_FULL_SCOPE = "https://www.googleapis.com/auth/youtube";
 const YT_SCOPE_HINT_KEY = "sb_google_yt_scope_v1";
-const GOOGLE_SCOPES = `${DRIVE_APPDATA_SCOPE} openid email profile`;
+// Unified Google OAuth Scope: requests Google Drive AppData + YouTube access in ONE single sign-in screen!
+const GOOGLE_SCOPES = `${DRIVE_APPDATA_SCOPE} ${YOUTUBE_FULL_SCOPE} openid email profile`;
 
 interface TokenResponse {
   access_token?: string;
@@ -574,12 +575,20 @@ export async function signInGoogle(): Promise<GoogleProfile | null> {
   }
   try {
     emitStatus("syncing", "در حال ورود با حساب گوگل...");
-    // Always request consent on explicit sign-in so Google shows the Drive AppData permission checkbox cleanly
-    await requestToken("select_account consent");
+    // Unified Sign-In: requests Google Drive + YouTube permissions together in ONE single popup!
+    await requestToken("select_account consent", true);
     const profile = await fetchUserProfile();
-    await pullAndReconcile(true, true);
-    if (profile && grantedDriveScope) {
-      callbacks?.onToast(`خوش آمدید ${profile.name}! همگام‌سازی ابری گوگل فعال شد.`);
+    if (grantedDriveScope) {
+      await pullAndReconcile(true, true);
+    }
+    if (profile) {
+      if (grantedDriveScope && grantedYouTubeScope) {
+        callbacks?.onToast(`خوش آمدید ${profile.name}! همگام‌سازی ابری گوگل و اتصال یوتیوب هم‌زمان فعال شدند.`);
+      } else if (grantedYouTubeScope) {
+        callbacks?.onToast(`خوش آمدید ${profile.name}! حساب یوتیوب شما متصل شد.`);
+      } else if (grantedDriveScope) {
+        callbacks?.onToast(`خوش آمدید ${profile.name}! همگام‌سازی ابری گوگل فعال شد.`);
+      }
     }
     return profile;
   } catch (err) {

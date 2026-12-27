@@ -43,11 +43,11 @@ import {
   persistStateLocally,
   uid,
 } from "../lib/storage";
-import { connectYouTubeAccount, getStoredProfile, hasYouTubeAccess, initGoogleSync, scheduleGooglePush, signInGoogle, subscribeYouTubeAuth } from "../lib/googleSync";
+import { connectYouTubeAccount, getStoredProfile, getYouTubeAccessToken, hasYouTubeAccess, initGoogleSync, scheduleGooglePush, signInGoogle, subscribeYouTubeAuth } from "../lib/googleSync";
 import { getUniversalUser, initUniversalAuth, loginUniversalAccount, logoutUniversalAccount, registerUniversalAccount, scheduleUniversalPush } from "../lib/universalAuth";
 import { playAlarmLoop, stopAlarm } from "../lib/audio";
 import { deleteLocalMediaFile } from "../lib/mediaVault";
-import { sendYouTubeAccountAction, videoCardToMediaItem, type FullYouTubeAccountSyncResult } from "../lib/youtube";
+import { fetchYouTubeOAuthSync, sendYouTubeAccountAction, videoCardToMediaItem, type FullYouTubeAccountSyncResult } from "../lib/youtube";
 import { decryptPayload, isEncryptedEnvelope, safeJsonParse } from "../lib/security";
 
 const TIMER_STORAGE_KEY = "sb_os_v2_timer";
@@ -719,6 +719,21 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           if (!d.settings.displayName) d.settings.displayName = profile.name;
         });
         set({ authModalOpen: false });
+        // Immediately sync user's YouTube Subscriptions, Playlists & Liked Videos right after Google Sign-In!
+        if (hasYouTubeAccess()) {
+          getYouTubeAccessToken(false)
+            .then(async (tok) => {
+              if (!tok) return;
+              const synced = await fetchYouTubeOAuthSync(tok, get().data.settings.ytProxyUrl);
+              if (synced.ok) {
+                get().mergeFullYouTubeAccountSync(synced);
+                get().addToast(
+                  `یوتیوب شما هم همگام شد: ${synced.subscriptions.length} اشتراک · ${synced.playlists.length} پلی‌لیست · ${synced.likedVideos.length} لایک`
+                );
+              }
+            })
+            .catch(() => {});
+        }
         return true;
       }
       return false;
