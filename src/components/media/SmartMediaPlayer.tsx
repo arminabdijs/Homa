@@ -406,6 +406,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const maxMainDurRef = useRef<number>(item.durationSec || 0);
   const lastSeekAtRef = useRef<number>(0);
   const manualAdTimerRef = useRef<number | null>(null);
+  const resumeWatchdogRef = useRef<number | null>(null);
   const stateRef = useRef<number>(-1);
   const mpPlayingRef = useRef<boolean>(mpPlaying);
   mpPlayingRef.current = mpPlaying;
@@ -597,6 +598,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setIsAdPlaying(false);
     setManualAdMode(false);
     if (manualAdTimerRef.current) { window.clearTimeout(manualAdTimerRef.current); manualAdTimerRef.current = null; }
+    if (resumeWatchdogRef.current) { window.clearTimeout(resumeWatchdogRef.current); resumeWatchdogRef.current = null; }
     setBufferedSec(0);
     setAutoNextCountdown(null);
     setSettingsOpen(false);
@@ -861,21 +863,29 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           return;
         }
         if (st === 1) {
+          if (resumeWatchdogRef.current) {
+            window.clearTimeout(resumeWatchdogRef.current);
+            resumeWatchdogRef.current = null;
+          }
           endedFiredRef.current = false;
           setEmbedErrorCode(null);
           setAutoNextCountdown(null);
           setMediaPlaying(true);
-          if (!adActiveLocal && (confirmedMainVidLocal || !item.durationSec || item.durationSec <= 75 || durRef.current > 65)) {
+          if (!adActiveLocal && confirmedMainVidLocal && curTimeRef.current > 0.4) {
             markRealVideoStarted();
           }
         } else if (st === 2) {
           setMediaPlaying(false);
-          if (!adActiveLocal && item.videoId && curTimeRef.current > 1) {
+          // If paused during an ad or before main video even started (< 2s), keep full YouTube iframe directly clickable!
+          if (adActiveLocal || !hasRealStartedLocal || curTimeRef.current < 2) {
+            return;
+          }
+          if (item.videoId && curTimeRef.current > 1) {
             const d = durRef.current || item.durationSec || 0;
             recordVideoWatchProgress(item.videoId, curTimeRef.current, d);
             reportYouTubeWatchProgress(item.videoId, curTimeRef.current, d, "paused", ytProxyUrl);
           }
-        } else if (st === 0 && !adActiveLocal && !endedFiredRef.current) {
+        } else if (st === 0 && !adActiveLocal && hasRealStartedLocal && !endedFiredRef.current) {
           endedFiredRef.current = true;
           setMediaPlaying(false);
           if (item.videoId) {
@@ -904,53 +914,69 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           videoData?: { video_id?: string; isAd?: boolean; isPlayable?: boolean };
         };
 
-        // MULTI-SIGNAL REAL-TIME AD DETECTOR (Safe because &list= is never passed to iframe!)
-        // Immediately exposes full 100% iframe & Skip Ad button during pre-roll and mid-roll ads!
+        // BULLETPROOF AD DETECTOR (NEVER fooled by YouTube sending host video_id during ads!)
+        // - Keeps full 100% iframe & Skip Ad button natively clickable during ALL pre-roll & mid-roll ads
+        // - NEVER exits ad mode when the user pauses an ad (`playerState === 2`)!
         const deliveredVid = info.videoData?.video_id || "";
         const knownMainDur = Math.max(item.durationSec || 0, maxMainDurRef.current);
+        const reportedDur = typeof info.duration === "number" && info.duration > 0 ? info.duration : 0;
+        const reportedCur = typeof info.currentTime === "number" && Number.isFinite(info.currentTime) ? info.currentTime : -1;
+        const pState = typeof info.playerState === "number" ? info.playerState : stateRef.current;
+
         let detectedAd: boolean | null = null;
 
-        if (info.videoData?.isAd === true || info.adState === 1 || Boolean(info.adVideoId)) {
+        // 1. Explicit ad signals
+        if (
+          info.videoData?.isAd === true ||
+          info.adState === 1 ||
+          Boolean(info.adVideoId) ||
+          (deliveredVid && item.videoId && deliveredVid !== item.videoId) ||
+          (typeof info.videoUrl === "string" && info.videoUrl.includes("watch?v=") && item.videoId && !info.videoUrl.includes(item.videoId))
+        ) {
           detectedAd = true;
-        } else if (deliveredVid && item.videoId) {
-          if (deliveredVid !== item.videoId) {
+        }
+
+        // 2. Duration mismatch signal (YouTube sends short ad duration <= 65s when main video is > 70s)
+        if (detectedAd === null && reportedDur > 0 && knownMainDur > 70) {
+          const durDiff = Math.abs(reportedDur - knownMainDur);
+          if (reportedDur <= 65 && durDiff > 20) {
             detectedAd = true;
-          } else {
-            confirmedMainVidLocal = true;
-            detectedAd = false;
-          }
-        } else if (typeof info.videoUrl === "string" && info.videoUrl.includes("watch?v=") && item.videoId) {
-          if (!info.videoUrl.includes(item.videoId)) {
-            detectedAd = true;
-          } else {
-            confirmedMainVidLocal = true;
-            detectedAd = false;
           }
         }
 
-        // Duration mismatch heuristic (catches ads when YouTube omits video_id)
-        if (detectedAd === null && typeof info.duration === "number" && info.duration > 0 && knownMainDur > 75) {
-          const durDiff = Math.abs(info.duration - knownMainDur);
-          if (info.duration <= 65 && durDiff > 25) {
-            detectedAd = true;
-          } else if (durDiff <= 12) {
-            confirmedMainVidLocal = true;
-            detectedAd = false;
-          }
-        }
-
-        // Mid-roll sudden reset to 0s without user seek
+        // 3. Mid-roll sudden reset to 0s without user seek
         if (
           detectedAd === null &&
           hasRealStartedLocal &&
           !adActiveLocal &&
-          curTimeRef.current > 15 &&
-          typeof info.currentTime === "number" &&
-          info.currentTime >= 0 &&
-          info.currentTime < 1.8 &&
+          curTimeRef.current > 12 &&
+          reportedCur >= 0 &&
+          reportedCur < 2.2 &&
           Date.now() - lastSeekAtRef.current > 2500
         ) {
           detectedAd = true;
+        }
+
+        // 4. Confirming main video is genuinely playing (ONLY when playerState === 1 AND duration matches real video!)
+        if (detectedAd === null) {
+          const explicitAdEnded = info.videoData?.isAd === false || info.adState === 0;
+          const durMatchesMain =
+            knownMainDur > 70
+              ? reportedDur > 65 && Math.abs(reportedDur - knownMainDur) <= Math.max(20, knownMainDur * 0.15)
+              : reportedDur > 65 || (reportedDur > 0 && reportedCur > 2.0 && (info.videoLoadedFraction || 0) > 0);
+
+          if (explicitAdEnded && pState === 1) {
+            confirmedMainVidLocal = true;
+            detectedAd = false;
+          } else if (durMatchesMain && pState === 1 && reportedCur > 0.45) {
+            confirmedMainVidLocal = true;
+            detectedAd = false;
+          }
+        }
+
+        // Never drop out of ad mode while paused (prevents paused-ad freeze!)
+        if (detectedAd === false && pState === 2 && adActiveLocal) {
+          detectedAd = null;
         }
 
         if (detectedAd !== null && detectedAd !== adActiveLocal) {
@@ -962,25 +988,32 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
 
         if (adActiveLocal) {
-          // Never overwrite real video duration or progress with ad telemetry!
+          // Keep stateRef synced during ad so watchdog knows if ad resumed/paused, without polluting real video progress
+          if (typeof info.playerState === "number") stateRef.current = info.playerState;
           return;
         }
 
-        if (typeof info.duration === "number" && info.duration > 0) {
-          durRef.current = info.duration;
-          if (info.duration > maxMainDurRef.current) maxMainDurRef.current = info.duration;
+        if (reportedDur > 0) {
+          durRef.current = reportedDur;
+          if (reportedDur > maxMainDurRef.current) maxMainDurRef.current = reportedDur;
         }
         if (typeof info.videoLoadedFraction === "number" && durRef.current > 0) {
           setBufferedSec(info.videoLoadedFraction * durRef.current);
         }
-        if (typeof info.currentTime === "number" && Number.isFinite(info.currentTime)) {
+        if (reportedCur >= 0) {
           const prevCur = curTimeRef.current;
-          curTimeRef.current = info.currentTime;
-          if (
-            info.currentTime > 0.35 &&
-            (confirmedMainVidLocal || !item.durationSec || item.durationSec <= 75 || durRef.current > 65)
-          ) {
+          curTimeRef.current = reportedCur;
+          const mainDurOk =
+            knownMainDur > 70
+              ? durRef.current > 65
+              : durRef.current > 65 || (durRef.current > 0 && reportedCur > 2.0);
+          if (reportedCur > 0.45 && mainDurOk && pState === 1) {
+            confirmedMainVidLocal = true;
             markRealVideoStarted();
+          }
+          if (reportedCur > prevCur + 0.12 && resumeWatchdogRef.current) {
+            window.clearTimeout(resumeWatchdogRef.current);
+            resumeWatchdogRef.current = null;
           }
           if (info.currentTime > prevCur + 0.12 && info.playerState !== 2 && info.playerState !== 0) {
             stateRef.current = 1;
@@ -1170,6 +1203,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
       if (clickTimerRef.current) window.clearTimeout(clickTimerRef.current);
       if (manualAdTimerRef.current) window.clearTimeout(manualAdTimerRef.current);
+      if (resumeWatchdogRef.current) window.clearTimeout(resumeWatchdogRef.current);
     };
   }, []);
 
@@ -1243,12 +1277,26 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
     if (useOfficialEmbed) {
+      if (resumeWatchdogRef.current) {
+        window.clearTimeout(resumeWatchdogRef.current);
+        resumeWatchdogRef.current = null;
+      }
       if (stateRef.current === 1) {
         sendYtCommand("pauseVideo");
         setMediaPlaying(false);
       } else {
+        const beforeSec = curTimeRef.current;
         sendYtCommand("playVideo");
         setMediaPlaying(true);
+        // 550ms Anti-Freeze Watchdog: YouTube ignores `playVideo` postMessage on paused ads!
+        // If playback didn't actually start within 550ms, instantly unlock full native YouTube controls so user can Play or Skip!
+        resumeWatchdogRef.current = window.setTimeout(() => {
+          resumeWatchdogRef.current = null;
+          if (stateRef.current !== 1 && Math.abs(curTimeRef.current - beforeSec) < 0.08) {
+            setIsAdPlaying(true);
+            setMediaPlaying(false);
+          }
+        }, 550);
       }
     }
   };
@@ -1406,6 +1454,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     addToast("زیرنویسی برای این ویدیو ثبت نشده است.", { type: "warn" });
   };
 
+  const adPassThrough = Boolean(useOfficialEmbed && (isAdPlaying || manualAdMode || !hasRealVideoStarted));
+
   useEffect(() => {
     if (compact) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1415,15 +1465,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.code === "Space" || e.code === "KeyK") {
-        if (hasControllablePlayer && !isAdPlaying) { e.preventDefault(); togglePlay(); }
+        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); togglePlay(); }
       } else if (e.code === "KeyJ") {
-        if (hasControllablePlayer && !isAdPlaying) { e.preventDefault(); handleSeek(getCurrentSec() - 10); flashGesture("-10"); }
+        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(getCurrentSec() - 10); flashGesture("-10"); }
       } else if (e.code === "KeyL") {
-        if (hasControllablePlayer && !isAdPlaying) { e.preventDefault(); handleSeek(getCurrentSec() + 10); flashGesture("+10"); }
+        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(getCurrentSec() + 10); flashGesture("+10"); }
       } else if (e.code === "ArrowLeft") {
-        if (hasControllablePlayer && !isAdPlaying) { e.preventDefault(); handleSeek(getCurrentSec() - 5); }
+        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(getCurrentSec() - 5); }
       } else if (e.code === "ArrowRight") {
-        if (hasControllablePlayer && !isAdPlaying) { e.preventDefault(); handleSeek(getCurrentSec() + 5); }
+        if (hasControllablePlayer && !adPassThrough) { e.preventDefault(); handleSeek(getCurrentSec() + 5); }
       } else if (e.code === "KeyM") {
         if (hasControllablePlayer) { e.preventDefault(); setMuted((m) => !m); }
       } else if (e.code === "KeyC") {
@@ -1459,7 +1509,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [compact, hasControllablePlayer, isAdPlaying, onToggleTheater, subtitleTracks, subtitlesEnabled, ytNativeCcActive, selectedSubCode, captionsFetched]);
+  }, [compact, hasControllablePlayer, adPassThrough, onToggleTheater, subtitleTracks, subtitlesEnabled, ytNativeCcActive, selectedSubCode, captionsFetched]);
 
   const handleNativeTimeUpdate = (el: HTMLMediaElement) => {
     const cur = el.currentTime || 0;
@@ -1509,10 +1559,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (next) {
         setSettingsOpen(false);
         setQuickNoteOpen(false);
-        manualAdTimerRef.current = window.setTimeout(() => {
-          setManualAdMode(false);
-          manualAdTimerRef.current = null;
-        }, 14000);
       }
       return next;
     });
@@ -1545,7 +1591,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   // Unclip & hand full click access to YouTube whenever an Ad is playing, manual Skip-Ad mode is on,
   // or before the real main video has confirmed playback (protects pre-roll Skip Ad 100%!)
-  const adPassThrough = Boolean(useOfficialEmbed && (isAdPlaying || manualAdMode || !hasRealVideoStarted));
 
   // Gesture layer activates ONLY once real main video is playing (NEVER blocks Skip Ad!)
   const enableEmbedGestureLayer = Boolean(
@@ -1554,7 +1599,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   // Sleek Cinema Pause Shield masks YouTube's messy "More videos" pause shelf cleanly!
   const showEmbedPauseShield = Boolean(
-    useOfficialEmbed && hasRealVideoStarted && !mpPlaying && !adPassThrough && !pipActive && !embedErrorCode && autoNextCountdown === null
+    useOfficialEmbed && hasRealVideoStarted && curTimeRef.current >= 2 && !mpPlaying && !adPassThrough && !pipActive && !embedErrorCode && autoNextCountdown === null
   );
 
   const showCinemaHud = Boolean(hasControllablePlayer && !adPassThrough && !pipActive && !embedErrorCode && !errorMsg);

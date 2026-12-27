@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v4.9.5 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.9.6 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -678,7 +678,7 @@ function extractJsonAfter(html, marker) {
   let depth = 0;
   let inStr = false;
   let esc = false;
-  for (let i = start; i < html.length && i < start + 600000; i++) {
+  for (let i = start; i < html.length && i < start + 3500000; i++) {
     const ch = html[i];
     if (inStr) {
       if (esc) esc = false;
@@ -1020,6 +1020,54 @@ function extractMixesFromBrowse(data, originBase, limit = 16) {
     }
   }
   return mixes;
+}
+
+function findMixesChipToken(homeData) {
+  if (!homeData || typeof homeData !== "object") return "";
+  const chips = collectRenderers(homeData, ["chipCloudChipRenderer", "chipViewModel"]);
+  for (const c of chips) {
+    const label = String(c.type === "chipViewModel" ? (c.data?.text || textOf(c.data?.text)) : textOf(c.data?.text)).trim();
+    if (/^mixes$/i.test(label) || /^میکس/.test(label)) {
+      const tok =
+        c.data?.navigationEndpoint?.continuationCommand?.token ||
+        c.data?.onTap?.continuationCommand?.token ||
+        c.data?.onTap?.innertubeCommand?.continuationCommand?.token ||
+        c.data?.rendererContext?.commandContext?.onTap?.innertubeCommand?.continuationCommand?.token ||
+        "";
+      if (tok) return tok;
+    }
+  }
+  return "";
+}
+
+// Fetch ALL playlists that YouTube itself generated for the user (Home Mixes + official "Mixes" chip + RDMM "My Mix")
+async function fetchOfficialYouTubeHomeMixes(homeData, originBase, env, maxCount = 20) {
+  const seen = new Set();
+  const out = [];
+  const pushUnique = (list) => {
+    for (const m of list || []) {
+      if (m && m.playlistId && !seen.has(m.playlistId)) {
+        seen.add(m.playlistId);
+        out.push(m);
+        if (out.length >= maxCount) break;
+      }
+    }
+  };
+
+  if (homeData) {
+    pushUnique(extractMixesFromBrowse(homeData, originBase, maxCount));
+    const mixChipTok = findMixesChipToken(homeData);
+    if (mixChipTok && out.length < maxCount) {
+      try {
+        const chipRes = await ytInnerTubeAuthStrict("browse", { continuation: mixChipTok }, env, 4200);
+        if (chipRes.data) {
+          pushUnique(extractMixesFromBrowse(chipRes.data, originBase, maxCount));
+        }
+      } catch {}
+    }
+  }
+
+  return out;
 }
 
 // Fetch YouTube Auto-Generated Mix / Radio Queue via InnerTube `next` (personalized with YT_COOKIE!)
@@ -2408,8 +2456,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "4.9.5",
-            engine: "youtube-pro-smart-playlists-v4.9.5",
+            version: "4.9.6",
+            engine: "youtube-pro-real-mixes-v4.9.6",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -2848,7 +2896,7 @@ export default {
             const hRes = await ytInnerTubeAuthStrict("browse", { browseId: "FEwhat_to_watch" }, effEnv, 4500);
             homeData = hRes.data;
           }
-          const mixes = homeData ? extractMixesFromBrowse(homeData, originBase, 16) : [];
+          const mixes = homeData ? await fetchOfficialYouTubeHomeMixes(homeData, originBase, effEnv, 20) : [];
           const homeVideos = homeData ? extractVideosFromBrowse(homeData, originBase, null, 36) : [];
 
           const history = rawHistory.map((it) => ({
@@ -2905,9 +2953,10 @@ export default {
         }
       }
 
-      // 0.965. AUTO-GENERATED REAL YOUTUBE MIXES FROM SEED VIDEOS (/api/auto-mixes?vids=id1,id2,...)
-      // Builds up to 8 distinct genuine YouTube RD{videoId} / RDMM Mix playlists in parallel!
-      if (path === "/api/auto-mixes" && request.method === "GET") {
+      // 0.965. YOUTUBE'S OWN AUTO-GENERATED MIX PLAYLISTS FOR USER (/api/auto-mixes?vids=id1,id2,...)
+      // Priority 1: Real Mixes from user's YouTube Home + "Mixes" chip (when YT_COOKIE active)
+      // Priority 2: Real YouTube-generated RD{videoId} & RDMM Mixes directly from YouTube InnerTube `next`!
+      if ((path === "/api/auto-mixes" || path === "/api/yt-mixes") && request.method === "GET") {
         const rawVids = (url.searchParams.get("vids") || "").trim();
         const vids = Array.from(
           new Set(
@@ -2917,68 +2966,92 @@ export default {
               .filter((s) => /^[a-zA-Z0-9_-]{11}$/.test(s))
           )
         ).slice(0, 5);
-        if (!vids.length) return jsonResponse({ mixes: [] }, request, 200, 60);
-        return cachedGet(request, ctx, reqCookie ? 0 : 300, async () => {
-          const hasAuthMix = Boolean(effEnv?.YT_COOKIE && authCfgCache.exp > Date.now() && authCfgCache.loggedIn);
-          const seedSlice = hasAuthMix ? vids.slice(0, 4) : vids.slice(0, 5);
-          const jobs = seedSlice.map(async (vid) => {
-            const mix = await fetchYouTubeMixQueue(`RD${vid}`, vid, originBase, effEnv, 3400);
-            if (!mix.items || mix.items.length < 3) return null;
-            const artists = Array.from(new Set(mix.items.slice(0, 6).map((x) => x.channel).filter(Boolean))).slice(0, 3);
-            const firstTitle = mix.items[0]?.title || "";
-            const cleanTitle =
-              mix.title && mix.title !== "میکس یوتیوب"
-                ? mix.title
-                : `Mix - ${firstTitle.slice(0, 46) || "YouTube"}`;
-            return {
-              playlistId: mix.playlistId,
-              title: cleanTitle,
-              channel: artists.length ? `${artists.join("، ")} و بیشتر` : "میکس خودکار یوتیوب",
-              videosCount: mix.items.length,
-              thumbnail: `${originBase}/api/thumb/${vid}`,
-              isMix: true,
-              startVideoId: vid,
-              _sig: mix.items.slice(0, 3).map((x) => x.videoId).sort().join(","),
-            };
-          });
-
-          // If user has an active YouTube cookie, also include their official YouTube "My Mix" (`RDMM`)!
-          if (hasAuthMix) {
-            jobs.unshift(
-              fetchYouTubeMixQueue("RDMM", vids[0], originBase, effEnv, 3400)
-                .then((mix) => {
-                  if (!mix.items || mix.items.length < 3) return null;
-                  const artists = Array.from(new Set(mix.items.slice(0, 6).map((x) => x.channel).filter(Boolean))).slice(0, 3);
-                  return {
-                    playlistId: "RDMM",
-                    title: mix.title && mix.title !== "میکس یوتیوب" ? mix.title : "My Mix — میکس اختصاصی شما",
-                    channel: artists.length ? `${artists.join("، ")} و بیشتر` : "میکس اختصاصی یوتیوب",
-                    videosCount: mix.items.length,
-                    thumbnail: `${originBase}/api/thumb/${mix.items[0].videoId}`,
-                    isMix: true,
-                    startVideoId: mix.items[0].videoId,
-                    _sig: "RDMM",
-                  };
-                })
-                .catch(() => null)
-            );
-          }
-
-          const settled = await Promise.allSettled(jobs);
+        return cachedGet(request, ctx, reqCookie ? 0 : 240, async () => {
           const seenPid = new Set();
           const seenSig = new Set();
           const mixes = [];
-          for (const r of settled) {
-            if (r.status !== "fulfilled" || !r.value) continue;
-            const m = r.value;
-            if (seenPid.has(m.playlistId) || (m._sig && seenSig.has(m._sig))) continue;
-            seenPid.add(m.playlistId);
-            if (m._sig) seenSig.add(m._sig);
-            const { _sig, ...clean } = m;
-            mixes.push(clean);
-            if (mixes.length >= 8) break;
+
+          // Step 1: If user has YT_COOKIE, pull YouTube's EXACT Home + "Mixes" chip playlists first!
+          if (effEnv?.YT_COOKIE) {
+            try {
+              const cfg = await getAuthenticatedYouTubeConfig(effEnv.YT_COOKIE, false);
+              if (cfg.loggedIn) {
+                let homeData = cfg.initialHomeData;
+                if (!homeData) {
+                  const r = await ytInnerTubeAuthStrict("browse", { browseId: "FEwhat_to_watch" }, effEnv, 4000);
+                  homeData = r.data;
+                }
+                const official = await fetchOfficialYouTubeHomeMixes(homeData, originBase, effEnv, 16);
+                for (const m of official) {
+                  if (!seenPid.has(m.playlistId)) {
+                    seenPid.add(m.playlistId);
+                    mixes.push(m);
+                  }
+                }
+              }
+            } catch {}
           }
-          return jsonResponse({ mixes }, request, 200, mixes.length ? 300 : 0);
+
+          // Step 2: If fewer than 6 mixes (e.g., OAuth-only without cookie), build genuine YouTube RD{videoId} Mixes!
+          if (mixes.length < 6 && vids.length > 0) {
+            const hasAuthMix = Boolean(effEnv?.YT_COOKIE && authCfgCache.exp > Date.now() && authCfgCache.loggedIn);
+            const seedSlice = hasAuthMix ? vids.slice(0, 4) : vids.slice(0, 5);
+            const jobs = seedSlice.map(async (vid) => {
+              const mix = await fetchYouTubeMixQueue(`RD${vid}`, vid, originBase, effEnv, 3400);
+              if (!mix.items || mix.items.length < 3) return null;
+              const artists = Array.from(new Set(mix.items.slice(0, 6).map((x) => x.channel).filter(Boolean))).slice(0, 3);
+              const firstTitle = mix.items[0]?.title || "";
+              const cleanTitle =
+                mix.title && mix.title !== "میکس یوتیوب"
+                  ? mix.title
+                  : `Mix - ${firstTitle.slice(0, 46) || "YouTube"}`;
+              return {
+                playlistId: mix.playlistId,
+                title: cleanTitle,
+                channel: artists.length ? `${artists.join("، ")} و بیشتر` : "میکس خودکار یوتیوب",
+                videosCount: mix.items.length,
+                thumbnail: `${originBase}/api/thumb/${vid}`,
+                isMix: true,
+                startVideoId: vid,
+                _sig: mix.items.slice(0, 3).map((x) => x.videoId).sort().join(","),
+              };
+            });
+
+            if (hasAuthMix && !seenPid.has("RDMM")) {
+              jobs.unshift(
+                fetchYouTubeMixQueue("RDMM", vids[0], originBase, effEnv, 3400)
+                  .then((mix) => {
+                    if (!mix.items || mix.items.length < 3) return null;
+                    const artists = Array.from(new Set(mix.items.slice(0, 6).map((x) => x.channel).filter(Boolean))).slice(0, 3);
+                    return {
+                      playlistId: "RDMM",
+                      title: mix.title && mix.title !== "میکس یوتیوب" ? mix.title : "My Mix",
+                      channel: artists.length ? `${artists.join("، ")} و بیشتر` : "میکس اختصاصی یوتیوب",
+                      videosCount: mix.items.length,
+                      thumbnail: `${originBase}/api/thumb/${mix.items[0].videoId}`,
+                      isMix: true,
+                      startVideoId: mix.items[0].videoId,
+                      _sig: "RDMM",
+                    };
+                  })
+                  .catch(() => null)
+              );
+            }
+
+            const settled = await Promise.allSettled(jobs);
+            for (const r of settled) {
+              if (r.status !== "fulfilled" || !r.value) continue;
+              const m = r.value;
+              if (seenPid.has(m.playlistId) || (m._sig && seenSig.has(m._sig))) continue;
+              seenPid.add(m.playlistId);
+              if (m._sig) seenSig.add(m._sig);
+              const { _sig, ...clean } = m;
+              mixes.push(clean);
+              if (mixes.length >= 12) break;
+            }
+          }
+
+          return jsonResponse({ mixes }, request, 200, mixes.length ? 240 : 0);
         });
       }
 
@@ -3209,7 +3282,7 @@ export default {
                     d = r.data;
                   }
                   if (!d) return [];
-                  realHomeMixes = extractMixesFromBrowse(d, originBase, 14);
+                  realHomeMixes = await fetchOfficialYouTubeHomeMixes(d, originBase, effEnv, 16);
                   return extractVideosFromBrowse(d, originBase, null, 28);
                 })
                 .catch(() => [])
