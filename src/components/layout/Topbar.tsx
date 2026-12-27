@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Cloud, Globe, Menu, Moon, Plus, Search, Sun, Timer } from "lucide-react";
+import { Cloud, Menu, Moon, Plus, Search, Sun, Timer } from "lucide-react";
 import clsx from "clsx";
 import { ROUTE_META } from "../../lib/constants";
 import { getClockState, subscribeClock } from "../../lib/clock";
@@ -41,7 +41,7 @@ export const Topbar: React.FC = () => {
       setClock(`${pad2(p.h)}:${pad2(p.m)}`);
     };
     refresh();
-    const id = window.setInterval(refresh, 5000);
+    const id = window.setInterval(refresh, 15000);
     const unsub = subscribeClock((st) => {
       setClockInfo(st);
       refresh();
@@ -68,36 +68,35 @@ export const Topbar: React.FC = () => {
 
   const clockTooltip = `${clockInfo.timezone} · ${
     clockInfo.source === "gps"
-      ? "همگام با موقعیت مکانی و ساعت شبکه"
+      ? "ساعت شبکه همگام"
       : clockInfo.source === "server"
-      ? "همگام با ساعت دقیق UTC (مقاوم در برابر VPN)"
+      ? "ساعت دقیق UTC"
       : "ساعت سیستم"
   }`;
 
   return (
-    <header className="h-[62px] px-4 lg:px-7 border-b border-line bg-app/85 backdrop-blur-md flex items-center justify-between gap-3 shrink-0 z-20">
-      <div className="flex items-center gap-3 min-w-0">
+    <header className="h-[52px] px-4 lg:px-6 border-b border-line bg-app flex items-center justify-between gap-3 shrink-0 z-20">
+      <div className="flex items-center gap-2.5 min-w-0">
         <button
           type="button"
           onClick={() => setMobileMenuOpen(true)}
           aria-label="باز کردن منو"
-          className="lg:hidden w-9 h-9 rounded-xl inline-flex items-center justify-center text-ink-2 hover:bg-surface-2 hover:text-ink-1"
+          className="lg:hidden w-8 h-8 rounded-xl inline-flex items-center justify-center text-ink-2 hover:bg-surface-2 hover:text-ink-1 transition"
         >
           <Menu className="w-5 h-5" />
         </button>
-        <div className="flex items-baseline gap-2.5 min-w-0">
-          <h1 className="text-[16px] font-bold text-ink-1 whitespace-nowrap">{meta.title}</h1>
-          <span className="hidden xl:inline text-xs text-ink-3 truncate">{meta.subtitle}</span>
-        </div>
+        <h1 className="text-[15px] font-bold text-ink-1 tracking-tight whitespace-nowrap truncate">
+          {meta.title}
+        </h1>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         {timer.running && (
           <button
             type="button"
             onClick={() => setRoute("focus")}
             title="بازگشت به تایمر فعال"
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-accent-soft border border-accent-border text-accent text-xs font-bold"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-accent-soft border border-accent-border text-accent text-xs font-bold"
           >
             <Timer className="w-3.5 h-3.5" />
             <span className="font-clock" dir="ltr">{timerStr}</span>
@@ -108,12 +107,12 @@ export const Topbar: React.FC = () => {
           type="button"
           onClick={() => setCmdOpen(true)}
           title="جستجو و فرمان سریع (Ctrl+K)"
-          className="inline-flex items-center gap-2.5 h-9 px-3 rounded-xl surface-card text-ink-2 hover:border-line-strong hover:text-ink-1 transition text-xs"
+          className="inline-flex items-center gap-2 h-8 px-2.5 rounded-xl bg-surface hover:bg-surface-2 border border-line text-ink-2 hover:text-ink-1 transition text-xs"
         >
           <Search className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">جستجو یا فرمان سریع...</span>
-          <kbd className="hidden md:inline font-tnum text-[10px] px-1.5 py-0.5 rounded-md bg-surface-2 border border-line text-ink-3" dir="ltr">
-            Ctrl K
+          <span className="hidden md:inline text-ink-3">فرمان سریع...</span>
+          <kbd className="hidden md:inline font-en text-[10px] px-1.5 py-0.5 rounded bg-surface-2 text-ink-3" dir="ltr">
+            ⌘K
           </kbd>
         </button>
 
@@ -121,39 +120,39 @@ export const Topbar: React.FC = () => {
           type="button"
           onClick={() => openTaskModal()}
           title="وظیفه جدید (N)"
-          className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold shadow-sm shadow-none transition"
+          className="inline-flex items-center gap-1 h-8 px-3 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition"
         >
-          <Plus className="w-4 h-4" />
-          <span>وظیفه جدید</span>
+          <Plus className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">جدید</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => (googleProfile ? pullAndReconcile(false, true) : setAuthModalOpen(true))}
-          title={googleProfile ? `${syncMessage} — کلیک برای همگام‌سازی فوری` : "ورود با حساب گوگل"}
-          className="hidden sm:inline-flex items-center gap-1.5 h-9 px-2.5 rounded-xl surface-card text-xs text-ink-2 hover:border-line-strong hover:text-ink-1 transition"
-        >
-          <span className={clsx("w-2 h-2 rounded-full", syncDotCls)} />
-          <Cloud className="w-3.5 h-3.5" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setRoute("settings")}
-          title={clockTooltip}
-          className="hidden lg:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl surface-card text-xs font-bold text-ink-2 hover:border-line-strong hover:text-ink-1 transition"
-        >
-          <Globe className={clsx("w-3.5 h-3.5", clockInfo.source !== "device" ? "text-ok" : "text-ink-3")} />
-          <span className="font-clock" dir="ltr">{clock}</span>
-        </button>
+        <div className="hidden sm:flex items-center h-8 rounded-xl bg-surface border border-line divide-x divide-x-reverse divide-line overflow-hidden">
+          <button
+            type="button"
+            onClick={() => (googleProfile ? pullAndReconcile(false, true) : setAuthModalOpen(true))}
+            title={googleProfile ? `${syncMessage} — همگام‌سازی فوری` : "ورود و همگام‌سازی"}
+            className="h-full px-2.5 inline-flex items-center gap-1.5 text-ink-2 hover:text-ink-1 hover:bg-surface-2 transition"
+          >
+            <span className={clsx("w-1.5 h-1.5 rounded-full", syncDotCls)} />
+            <Cloud className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setRoute("settings")}
+            title={clockTooltip}
+            className="hidden lg:inline-flex h-full px-2.5 items-center text-[11.5px] font-bold text-ink-2 hover:text-ink-1 hover:bg-surface-2 transition"
+          >
+            <span className="font-clock" dir="ltr">{clock}</span>
+          </button>
+        </div>
 
         <button
           type="button"
           onClick={toggleTheme}
           title="تغییر تم روشن / تاریک"
-          className="w-9 h-9 rounded-xl surface-card text-ink-2 hover:border-line-strong hover:text-ink-1 inline-flex items-center justify-center transition"
+          className="w-8 h-8 rounded-xl bg-surface hover:bg-surface-2 border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
         >
-          {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
         </button>
       </div>
     </header>

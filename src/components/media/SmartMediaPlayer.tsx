@@ -208,7 +208,7 @@ const CinemaProgressBar: React.FC<{
           style={{ left: `clamp(42px, calc(${previewFrac * 100}% + 14px), calc(100% - 42px))` }}
         >
           {previewChapter && (
-            <span className="px-2 py-0.5 rounded-md bg-black/90 backdrop-blur-md border border-white/15 text-[10.5px] font-fa font-bold text-white max-w-[210px] truncate shadow-lg">
+            <span className="px-2 py-0.5 rounded-md bg-black/90 border border-white/15 text-[10.5px] font-fa font-bold text-white max-w-[210px] truncate shadow-lg">
               {previewChapter}
             </span>
           )}
@@ -633,6 +633,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [forceRelayForVid, setForceRelayForVid] = useState<string | null>(null);
   const [relayBypassing, setRelayBypassing] = useState<boolean>(false);
+  const [stalledBlackScreen, setStalledBlackScreen] = useState<boolean>(false);
+  const stallTimerRef = useRef<number | null>(null);
   const autoRelayAttemptedRef = useRef<boolean>(false);
   const osdTimerRef = useRef<number | null>(null);
   const holdTimerRef = useRef<number | null>(null);
@@ -739,6 +741,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (!boost2xActive) return;
     const prev = prevSpeedBeforeBoostRef.current || mpPlaybackRate || 1;
     setBoost2xActive(false);
+    setStalledBlackScreen(false);
+    if (stallTimerRef.current) { window.clearTimeout(stallTimerRef.current); stallTimerRef.current = null; }
     const el = activeMediaEl();
     if (el) el.playbackRate = prev;
     else if (useOfficialEmbed) sendYtCommand("setPlaybackRate", [Math.min(2, prev)]);
@@ -829,6 +833,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setEmbedErrorCode(null);
     setShortcutsOpen(false);
     setBoost2xActive(false);
+    setStalledBlackScreen(false);
+    if (stallTimerRef.current) { window.clearTimeout(stallTimerRef.current); stallTimerRef.current = null; }
     if (forceRelayForVid && forceRelayForVid !== item.videoId) {
       setForceRelayForVid(null);
       setRelayBypassing(false);
@@ -1315,8 +1321,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           detectedAd = true;
         }
 
-        // 2. Duration mismatch signal (YouTube reports short ad duration <= 65s while main video is > 75s)
-        const isShortAdDuration = Boolean(effDur > 0 && effDur <= 65 && knownMainDur > 75 && Math.abs(effDur - knownMainDur) > 25);
+        // 2. Duration mismatch signal:
+        //    (a) Short ad duration <= 65s while main video is > 75s
+        //    (b) Classic pre-roll ad (<= 32s like 0:00/0:09) before main video starts when knownMainDur wasn't loaded yet!
+        const isShortAdDuration = Boolean(
+          (effDur > 0 && effDur <= 65 && knownMainDur > 75 && Math.abs(effDur - knownMainDur) > 25) ||
+          (!hasRealStartedLocal && knownMainDur === 0 && reportedDur > 0 && reportedDur <= 32 && reportedCur <= 0.5)
+        );
         if (detectedAd === null && isShortAdDuration) {
           detectedAd = true;
         }
@@ -1392,6 +1403,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
           if (reportedCur > 0.18 && !isShortAdDuration && (pState === 1 || reportedCur > prevCur + 0.08)) {
             confirmedMainVidLocal = true;
+            setStalledBlackScreen(false);
             markRealVideoStarted();
           }
           if (reportedCur > prevCur + 0.12 && resumeWatchdogRef.current) {
@@ -1416,7 +1428,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
 
           const now = Date.now();
-          if (item.videoId && info.currentTime > 1.5 && now - lastSaveTs > 8000) {
+          if (item.videoId && info.currentTime > 1.5 && now - lastSaveTs > 20000) {
             lastSaveTs = now;
             const d = durRef.current || item.durationSec || 0;
             recordVideoWatchProgress(item.videoId, info.currentTime, d);
@@ -1577,6 +1589,37 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setReloadTick((t) => t + 1);
   }, [reloadNonce]);
 
+  // Automatic Black-Screen Stall Guard:
+  // If official embed loads but stays frozen at 0:00 (e.g. stalled pre-roll ad or network hang),
+  // nudges playVideo at 3s and reveals a 1-click Rescue/Relay pill at 5.5s so you're NEVER stuck on black!
+  useEffect(() => {
+    if (!useOfficialEmbed || !ytIframeLoaded || hasRealVideoStarted || isAdPlaying || embedErrorCode !== null || pipActive) {
+      setStalledBlackScreen(false);
+      if (stallTimerRef.current) {
+        window.clearTimeout(stallTimerRef.current);
+        stallTimerRef.current = null;
+      }
+      return;
+    }
+    const nudgeId = window.setTimeout(() => {
+      if (curTimeRef.current <= 0.15 && stateRef.current !== 1 && stateRef.current !== 2) {
+        sendYtCommand("playVideo");
+      }
+    }, 2800);
+    stallTimerRef.current = window.setTimeout(() => {
+      if (curTimeRef.current <= 0.15 && stateRef.current !== 1) {
+        setStalledBlackScreen(true);
+      }
+    }, 5200);
+    return () => {
+      window.clearTimeout(nudgeId);
+      if (stallTimerRef.current) {
+        window.clearTimeout(stallTimerRef.current);
+        stallTimerRef.current = null;
+      }
+    };
+  }, [useOfficialEmbed, ytIframeLoaded, hasRealVideoStarted, isAdPlaying, embedErrorCode, pipActive, item.videoId, reloadTick]);
+
   // Keep instant PiP window synced when switching videos while PiP is open
   useEffect(() => {
     const pipWin = pipWindowRef.current;
@@ -1608,6 +1651,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (adRecoveryTimerRef.current) window.clearTimeout(adRecoveryTimerRef.current);
       if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
       if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+      if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
     };
   }, []);
 
@@ -2243,7 +2287,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           EDGE-TO-EDGE VIDEO STAGE (100% Fullscreen — ZERO Squeeze, ZERO Black Side Bars!)
          ========================================================= */}
       <div className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden">
-        {((useOfficialEmbed && !ytIframeLoaded && !pipActive) || loading) && posterThumb && (
+        {((useOfficialEmbed && !hasRealVideoStarted && !isAdPlaying && !pipActive) || loading) && posterThumb && (
           <img
             src={posterThumb}
             alt=""
@@ -2253,7 +2297,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         {loading && (
           <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
-            <div className="px-4 py-2 rounded-full bg-black/75 backdrop-blur-md border border-white/10 flex items-center gap-2 text-xs text-white font-bold shadow-xl">
+            <div className="px-4 py-2 rounded-full bg-black/75 border border-white/10 flex items-center gap-2 text-xs text-white font-bold shadow-xl">
               <Loader2 className="w-4 h-4 animate-spin text-accent" />
               <span>{relayBypassing ? "در حال دور زدن محدودیت Embed از طریق سرور رله..." : "در حال اتصال به پخش..."}</span>
             </div>
@@ -2264,7 +2308,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         {/* Top Floating 2x Hold-to-Speed Pill (Exact YouTube Experience!) */}
         {boost2xActive && (
-          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-black/80 backdrop-blur-md border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xl animate-pop">
+          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-black/80 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xl animate-pop">
             <FastForward className="w-3.5 h-3.5 text-[#ff0033]" />
             <span className="font-en">2x</span>
             <span>سرعت موقت</span>
@@ -2273,7 +2317,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         {/* Top Floating OSD Feedback Badge (Volume %, Speed, Jump %) */}
         {osdBadge && !boost2xActive && (
-          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-black/78 backdrop-blur-md border border-white/15 text-white text-xs font-bold font-tnum shadow-xl animate-pop">
+          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-black/78 border border-white/15 text-white text-xs font-bold font-tnum shadow-xl animate-pop">
             {osdBadge}
           </div>
         )}
@@ -2281,7 +2325,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         {/* Center Gesture Ripple Indicator */}
         {gestureFlash && !isAdPlaying && (
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
-            <div className="w-16 h-16 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-white flex items-center justify-center shadow-2xl animate-pop">
+            <div className="w-16 h-16 rounded-full bg-black/65 border border-white/15 text-white flex items-center justify-center shadow-2xl animate-pop">
               {gestureFlash === "play" ? (
                 <Play className="w-7 h-7 fill-current ml-0.5" />
               ) : gestureFlash === "pause" ? (
@@ -2298,7 +2342,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           <div
             onClick={() => setShortcutsOpen(false)}
             dir="rtl"
-            className="absolute inset-0 z-50 bg-black/86 backdrop-blur-md p-4 sm:p-6 flex items-center justify-center animate-fade"
+            className="absolute inset-0 z-50 bg-black/86 p-4 sm:p-6 flex items-center justify-center animate-fade"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -2348,7 +2392,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         {/* Auto-Next Countdown Overlay */}
         {autoNextCountdown !== null && (
-          <div className="absolute inset-0 z-40 bg-black/82 backdrop-blur-md flex flex-col items-center justify-center p-5 text-center gap-3 animate-fade">
+          <div className="absolute inset-0 z-40 bg-black/82 flex flex-col items-center justify-center p-5 text-center gap-3 animate-fade">
             <div className="text-[11px] font-bold text-accent">پخش خودکار ویدیوی بعدی</div>
             <div className="text-sm sm:text-base font-bold text-white max-w-md line-clamp-2">
               {nextItemTitle || "ویدیوی بعدی"}
@@ -2383,7 +2427,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         {/* Embed Error Recovery */}
         {embedErrorCode !== null && useOfficialEmbed && (
-          <div className="absolute inset-0 z-40 bg-black/88 backdrop-blur-md p-6 text-center flex flex-col items-center justify-center gap-3">
+          <div className="absolute inset-0 z-40 bg-black/88 p-6 text-center flex flex-col items-center justify-center gap-3">
             <WifiOff className="w-7 h-7 text-warn" />
             <div className="text-xs sm:text-sm font-bold text-white max-w-md">
               {embedErrorCode === 101 || embedErrorCode === 150 || embedErrorCode === 153
@@ -2642,10 +2686,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               className="border-0 block"
             />
 
-            {(isAdPlaying || isAdPaused || manualAdMode) && (
+            {(isAdPlaying || isAdPaused || manualAdMode || stalledBlackScreen) && (
               <div className="absolute top-2.5 left-2.5 right-2.5 z-30 flex items-center justify-between gap-2 pointer-events-none">
                 <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
-                  {isAdPaused && (
+                  {(isAdPaused || stalledBlackScreen) && (
                     <button
                       type="button"
                       onClick={() => recoverFromPausedAd(true)}
@@ -2659,7 +2703,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     type="button"
                     onClick={() => recoverFromPausedAd(true)}
                     title="بارگذاری مجدد پلیر در همین ثانیه"
-                    className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-white/20 border border-white/20 backdrop-blur-md text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
+                    className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-white/20 border border-white/20 text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
                   >
                     <RefreshCw className="w-3 h-3" />
                     <span>بارگذاری مجدد</span>
@@ -2669,7 +2713,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       type="button"
                       onClick={() => triggerRelayBypass("انتقال به پخش مستقیم سرور رله (بدون تبلیغ)...")}
                       title="انتقال این ویدیو به سرور رله (بدون تبلیغ)"
-                      className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 backdrop-blur-md text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
+                      className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
                     >
                       <ShieldCheck className="w-3 h-3" />
                       <span>پخش بدون تبلیغ</span>
@@ -2684,7 +2728,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         setIsAdPaused(false);
                         setManualAdMode(false);
                       }}
-                      className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 backdrop-blur-md text-white text-[10.5px] font-bold shadow-lg transition"
+                      className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 text-white text-[10.5px] font-bold shadow-lg transition"
                     >
                       بازگشت به پلیر
                     </button>
@@ -2714,7 +2758,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               <div
                 onClick={handleStageClick}
                 onMouseMove={bumpHud}
-                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/48 backdrop-blur-[2px] animate-fade"
+                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/48 animate-fade"
               >
                 <button
                   type="button"
@@ -2723,7 +2767,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     e.stopPropagation();
                     togglePlay();
                   }}
-                  className="relative z-10 w-16 h-16 rounded-full bg-black/72 hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_8px_32px_rgba(0,0,0,0.65)] backdrop-blur-md transition-all duration-150 hover:scale-105"
+                  className="relative z-10 w-16 h-16 rounded-full bg-black/72 hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_8px_32px_rgba(0,0,0,0.65)] transition-all duration-150 hover:scale-105"
                 >
                   <Play className="w-7 h-7 fill-current ml-1" />
                 </button>
@@ -2765,7 +2809,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setQuickNoteText("");
             setQuickNoteOpen(false);
           }}
-          className="absolute bottom-[88px] left-1/2 -translate-x-1/2 z-50 w-[min(92%,480px)] p-2.5 rounded-2xl bg-[#111318]/94 backdrop-blur-xl border border-white/15 shadow-2xl flex items-center gap-2 animate-pop"
+          className="absolute bottom-[88px] left-1/2 -translate-x-1/2 z-50 w-[min(92%,480px)] p-2.5 rounded-2xl bg-[#111318]/94 border border-white/15 shadow-2xl flex items-center gap-2 animate-pop"
         >
           <span className="px-2.5 py-1.5 rounded-xl bg-accent/20 text-accent text-xs font-en font-bold tabular-nums shrink-0" dir="ltr">
             {formatDuration(quickNoteSec) || "0:00"}
@@ -2796,7 +2840,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       {settingsOpen && showCinemaHud && (
         <div
           dir="rtl"
-          className="absolute bottom-[76px] right-3 sm:right-4 z-50 w-64 max-h-[68%] overflow-y-auto rounded-2xl bg-[#12141a]/95 backdrop-blur-xl border border-white/15 text-white shadow-2xl py-2 animate-pop"
+          className="absolute bottom-[76px] right-3 sm:right-4 z-50 w-64 max-h-[68%] overflow-y-auto rounded-2xl bg-[#12141a]/95 border border-white/15 text-white shadow-2xl py-2 animate-pop"
         >
           {settingsPanel === "root" && (
             <div className="flex flex-col text-xs">

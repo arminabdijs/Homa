@@ -41,13 +41,13 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg-app: #101114;
-  --bg-sidebar: #14161a;
-  --bg-surface: #1a1d23;
-  --bg-surface-2: #22262e;
-  --bg-elevated: #2b303a;
-  --border: #282c34;
-  --border-strong: #393f4b;
+  --bg-app: #0c0d10;
+  --bg-sidebar: #111317;
+  --bg-surface: #16181f;
+  --bg-surface-2: #1e212a;
+  --bg-elevated: #262b36;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
 
   --text-1: #f3f4f6;
   --text-2: #a3aab8;

@@ -932,7 +932,7 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
               <span>جدید</span>
             </span>
           ) : isWatched ? (
-            <span className="pointer-events-none absolute top-2 right-2 px-2 py-0.5 rounded-md bg-black/85 backdrop-blur-xs border border-white/15 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-md">
+            <span className="pointer-events-none absolute top-2 right-2 px-2 py-0.5 rounded-md bg-black/85 border border-white/15 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-md">
               <CheckCircle2 className={clsx("w-3 h-3 shrink-0", watchPct >= 90 ? "text-emerald-400" : "text-red-400")} />
               <span className="font-tnum">
                 {watchPct >= 90
@@ -957,7 +957,7 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
             </span>
           ) : v.durationSec > 0 && !compactShort ? (
             <span
-              className="pointer-events-none absolute bottom-2.5 left-2 px-1.5 py-0.5 rounded-md bg-black/80 backdrop-blur-xs text-white text-[11px] font-en font-bold tabular-nums"
+              className="pointer-events-none absolute bottom-2.5 left-2 px-1.5 py-0.5 rounded-md bg-black/80 text-white text-[11px] font-en font-bold tabular-nums"
               dir="ltr"
             >
               {formatDuration(v.durationSec)}
@@ -974,7 +974,7 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
                 onToggleWatched(v);
               }}
               className={clsx(
-                "w-7 h-7 sm:w-8 sm:h-8 rounded-xl backdrop-blur-md flex items-center justify-center transition",
+                "w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center transition",
                 isWatched
                   ? "bg-emerald-600/90 text-white opacity-100"
                   : "bg-black/70 text-white hover:bg-black opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
@@ -990,7 +990,7 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
                 e.stopPropagation();
                 onAddQueue(v);
               }}
-              className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl backdrop-blur-md bg-black/70 text-white hover:bg-black flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-black/70 text-white hover:bg-black flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition"
             >
               <ListPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
@@ -1003,7 +1003,7 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
                 onToggleLike(v);
               }}
               className={clsx(
-                "w-7 h-7 sm:w-8 sm:h-8 rounded-xl backdrop-blur-md flex items-center justify-center transition",
+                "w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center transition",
                 liked
                   ? "bg-danger text-white opacity-100"
                   : "bg-black/70 text-white hover:bg-black opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
@@ -1020,7 +1020,7 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
                 onToggleWatchLater(v);
               }}
               className={clsx(
-                "w-7 h-7 sm:w-8 sm:h-8 rounded-xl backdrop-blur-md flex items-center justify-center transition",
+                "w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center transition",
                 savedWL
                   ? "bg-accent text-accent-fg opacity-100"
                   : "bg-black/70 text-white hover:bg-black opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
@@ -3281,18 +3281,18 @@ export const YouTubeView: React.FC = () => {
               <span className="w-8 h-8 rounded-xl bg-red-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition">
                 <Youtube className="w-5 h-5" />
               </span>
-              <span className="text-[15.5px] font-bold text-ink-1 tracking-tight hidden sm:inline">YouTube Pro</span>
+              <span className="text-sm font-bold text-ink-1 tracking-tight hidden xl:inline">YouTube</span>
             </button>
 
             <nav className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 flex-1 min-w-0">
               {(
                 [
                   ["home", hasPersonalProfile ? "برای شما" : "خانه", hasPersonalProfile ? Sparkles : Home, 0],
-                  ["subscriptions", `اشتراک‌ها${data.youtubeSubscriptions.length ? ` (${toFaDigits(data.youtubeSubscriptions.length)})` : ""}`, Tv, unreadSubsCount],
-                  ["liked", `لایک‌ها${data.youtubeLikedVideos.length ? ` (${toFaDigits(data.youtubeLikedVideos.length)})` : ""}`, Heart, 0],
-                  ["myPlaylists", `پلی‌لیست‌ها${homeMixes.length ? ` (${toFaDigits(homeMixes.length)})` : ""}`, ListVideo, 0],
-                  ["watchLater", `تماشای بعدی${data.youtubeWatchLater.length ? ` (${toFaDigits(data.youtubeWatchLater.length)})` : ""}`, Clock, 0],
-                  ["history", `تاریخچه${watchedTotalCount ? ` (${toFaDigits(watchedTotalCount)})` : ""}`, History, 0],
+                  ["subscriptions", "اشتراک‌ها", Tv, unreadSubsCount],
+                  ["liked", "لایک‌ها", Heart, 0],
+                  ["myPlaylists", "پلی‌لیست‌ها", ListVideo, 0],
+                  ["watchLater", "تماشای بعدی", Clock, 0],
+                  ["history", "تاریخچه", History, 0],
                 ] as Array<[YtPage, string, React.FC<{ className?: string }>, number]>
               ).map(([id, label, Icon, badgeCount]) => (
                 <button
@@ -3311,10 +3311,8 @@ export const YouTubeView: React.FC = () => {
                   {badgeCount > 0 && (
                     <span
                       title={`${toFaDigits(badgeCount)} کانال ویدیوی جدید منتشر کرده`}
-                      className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold animate-pulse"
-                    >
-                      {toFaDigits(badgeCount)}
-                    </span>
+                      className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0"
+                    />
                   )}
                 </button>
               ))}
@@ -3329,7 +3327,7 @@ export const YouTubeView: React.FC = () => {
                   e.preventDefault();
                   runSearch(query);
                 }}
-                className="flex items-center h-10 rounded-full bg-surface border border-line focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft overflow-hidden transition"
+                className="flex items-center h-9 rounded-full bg-surface border border-line focus-within:border-accent overflow-hidden transition"
               >
                 <input
                   value={query}
@@ -4692,7 +4690,7 @@ export const YouTubeView: React.FC = () => {
                                       )}
                                       <span
                                         dir="ltr"
-                                        className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/82 backdrop-blur-xs text-white text-[9.5px] font-en font-bold inline-flex items-center gap-1"
+                                        className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/82 text-white text-[9.5px] font-en font-bold inline-flex items-center gap-1"
                                       >
                                         <Radio className="w-2.5 h-2.5 text-purple" />
                                         <span>Mix</span>
@@ -5435,7 +5433,7 @@ export const YouTubeView: React.FC = () => {
                               <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
                               <span
                                 dir="ltr"
-                                className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/82 backdrop-blur-xs text-white text-[10.5px] font-en font-bold inline-flex items-center gap-1 shadow"
+                                className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/82 text-white text-[10.5px] font-en font-bold inline-flex items-center gap-1 shadow"
                               >
                                 <Radio className="w-3 h-3 text-purple" />
                                 <span>Mix</span>
@@ -5899,7 +5897,7 @@ export const YouTubeView: React.FC = () => {
                         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/72 via-transparent to-transparent" />
                         <span
                           dir="ltr"
-                          className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/84 backdrop-blur-xs text-white text-[10.5px] font-en font-bold inline-flex items-center gap-1 shadow"
+                          className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/84 text-white text-[10.5px] font-en font-bold inline-flex items-center gap-1 shadow"
                         >
                           <Radio className="w-3 h-3 text-purple" />
                           <span>Mix</span>
@@ -6079,7 +6077,7 @@ export const YouTubeView: React.FC = () => {
                           </div>
                         )}
                         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/78 via-transparent to-transparent" />
-                        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/78 backdrop-blur-xs border border-white/15 text-white text-[10px] font-bold inline-flex items-center gap-1">
+                        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/78 border border-white/15 text-white text-[10px] font-bold inline-flex items-center gap-1">
                           <Sparkles className="w-2.5 h-2.5 text-accent" />
                           <span>{spl.badge}</span>
                         </span>
@@ -6321,7 +6319,7 @@ export const YouTubeView: React.FC = () => {
          ========================================================= */}
       {showConnectModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 animate-fade"
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 animate-fade"
           onClick={() => setShowConnectModal(false)}
         >
           <div

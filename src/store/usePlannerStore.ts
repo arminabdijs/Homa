@@ -1940,7 +1940,8 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       const cleanDur = Math.max(0, Math.floor(durationSec || cur?.durationSec || 0));
       const pct = cleanDur > 0 ? Math.min(100, Math.max(cleanProg > 0 ? 1 : 0, Math.round((cleanProg / cleanDur) * 100))) : cur?.percentWatched || 0;
       const completed = cleanDur > 20 && pct >= 90;
-      if (cur && Math.abs(cur.progressSec - cleanProg) < 2 && (cur.durationSec || 0) === cleanDur && Boolean(cur.completed) === completed) return;
+      // Skip redundant writes (< 10s delta unless completion flipped) to keep 60fps playback silky smooth!
+      if (cur && Math.abs(cur.progressSec - cleanProg) < 10 && (cur.durationSec || 0) === cleanDur && Boolean(cur.completed) === completed) return;
 
       commit((d) => {
         if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
