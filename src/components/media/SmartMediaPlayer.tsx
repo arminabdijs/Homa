@@ -1431,7 +1431,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
 
   const speedList = useOfficialEmbed ? YT_SPEEDS : PRO_SPEEDS;
-  const titleBidi = useMemo(() => getBidiTextClasses(item.title), [item.title]);
 
   const activeNativeQualityLabel = useMemo(() => {
     if (useHlsPlayback) {
@@ -1776,7 +1775,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               ref={ytIframeRef}
               key={`${item.videoId}-${reloadTick}`}
               src={officialEmbedSrc}
-              title={item.title}
+              aria-label={item.title}
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
               referrerPolicy="strict-origin-when-cross-origin"
               onLoad={() => {
@@ -1791,7 +1790,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               style={
                 isAdPlaying
                   ? { position: "absolute", inset: 0, width: "100%", height: "100%" }
-                  : { position: "absolute", left: 0, width: "100%", top: "-115px", height: "calc(100% + 230px)" }
+                  : { position: "absolute", left: 0, width: "100%", top: "-180px", height: "calc(100% + 360px)" }
               }
               className="border-0 block"
             />
@@ -1801,7 +1800,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               <div
                 onClick={handleStageClick}
                 onMouseMove={bumpHud}
-                className="absolute inset-0 z-20 cursor-pointer"
+                className={clsx(
+                  "absolute inset-0 z-20",
+                  isFullscreen && !hudVisible ? "cursor-none" : "cursor-pointer"
+                )}
               />
             )}
 
@@ -1839,38 +1841,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         controlsVisible={hudVisible}
       />
 
-      {/* =========================================================
-          TOP AUTO-HIDING TITLE BAR (Fullscreen & Theater)
-         ========================================================= */}
-      {showCinemaHud && (isFullscreen || theaterMode) && (
-        <div
-          className={clsx(
-            "pointer-events-none absolute top-0 inset-x-0 z-30 px-4 sm:px-5 pt-3.5 pb-10 bg-gradient-to-b from-black/88 via-black/45 to-transparent flex items-start justify-between gap-4 transition-opacity duration-200",
-            hudVisible ? "opacity-100" : "opacity-0"
-          )}
-        >
-          <div className="min-w-0 flex-1">
-            <div
-              dir={titleBidi.dir}
-              className={clsx(titleBidi.className, "text-sm sm:text-base font-bold text-white truncate drop-shadow")}
-            >
-              {item.title}
-            </div>
-            {item.channel && <div className="text-[11px] text-white/75 truncate mt-0.5">{item.channel}</div>}
-          </div>
-          {isFullscreen && (
-            <button
-              type="button"
-              onClick={toggleContainerFullscreen}
-              title="خروج از تمام‌صفحه (F / Esc)"
-              className="pointer-events-auto h-8 px-3 rounded-full bg-white/15 hover:bg-white/25 border border-white/15 backdrop-blur-md text-white text-xs font-bold inline-flex items-center gap-1.5 transition shrink-0"
-            >
-              <Minimize className="w-3.5 h-3.5" />
-              <span>خروج</span>
-            </button>
-          )}
-        </div>
-      )}
+
 
 
 

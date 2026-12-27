@@ -47,6 +47,7 @@ import { connectYouTubeAccount, getStoredProfile, hasYouTubeAccess, initGoogleSy
 import { getUniversalUser, initUniversalAuth, loginUniversalAccount, logoutUniversalAccount, registerUniversalAccount, scheduleUniversalPush } from "../lib/universalAuth";
 import { playAlarmLoop, stopAlarm } from "../lib/audio";
 import { deleteLocalMediaFile } from "../lib/mediaVault";
+import { sendYouTubeAccountAction, videoCardToMediaItem, type FullYouTubeAccountSyncResult } from "../lib/youtube";
 import { decryptPayload, isEncryptedEnvelope, safeJsonParse } from "../lib/security";
 
 const TIMER_STORAGE_KEY = "sb_os_v2_timer";
@@ -349,6 +350,14 @@ interface PlannerStore {
     }>,
     appendToHistory?: boolean
   ) => number;
+  mergeFullYouTubeAccountSync: (res: FullYouTubeAccountSyncResult) => { addedSubs: number; addedPlaylists: number; addedHistory: number };
+  addVideoToYouTubePlaylist: (playlistId: string, videoId: string, playlistTitle?: string) => Promise<boolean>;
+  removeVideoFromYouTubePlaylist: (playlistId: string, videoId: string, playlistTitle?: string) => Promise<boolean>;
+  createYouTubePlaylistOnAccount: (
+    title: string,
+    privacy?: "PRIVATE" | "UNLISTED" | "PUBLIC",
+    initialVideo?: MediaItem | null
+  ) => Promise<SavedYouTubePlaylist | null>;
 
   playMediaItem: (item: MediaItem, playlistId?: string | null, opts?: { audioOnly?: boolean }) => void;
   playNextMedia: () => void;
@@ -1728,7 +1737,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           d.youtubeSubscriptions = [entry, ...d.youtubeSubscriptions];
         }
       });
-      get().addToast(exists ? `عضویت در «${channel.name}» لغو شد.` : `در کانال «${channel.name}» عضو شدید.`);
+      get().addToast(exists ? `عضویت در «${channel.name}» لغو شد و در یوتیوب ثبت گردید.` : `در کانال «${channel.name}» عضو شدید و در یوتیوب ثبت گردید.`);
+      sendYouTubeAccountAction(
+        { action: exists ? "unsubscribe" : "subscribe", channelId: channel.channelId },
+        get().data.settings.ytProxyUrl
+      ).catch(() => {});
     },
 
     toggleWatchLater(item) {
@@ -1744,7 +1757,13 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           d.youtubeWatchLater = [{ ...item, updatedAt: now }, ...d.youtubeWatchLater];
         }
       });
-      get().addToast(exists ? "از فهرست «تماشای بعدی» حذف شد." : "به فهرست «تماشای بعدی» اضافه شد.");
+      get().addToast(exists ? "از «تماشای بعدی» حذف شد و در یوتیوب ثبت گردید." : "به «تماشای بعدی» اضافه شد و در یوتیوب ثبت گردید.");
+      if (item.videoId) {
+        sendYouTubeAccountAction(
+          { action: exists ? "watch_later_remove" : "watch_later_add", videoId: item.videoId },
+          get().data.settings.ytProxyUrl
+        ).catch(() => {});
+      }
     },
 
     toggleYouTubeLike(item) {
@@ -1760,7 +1779,13 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           d.youtubeLikedVideos = [{ ...item, updatedAt: now }, ...d.youtubeLikedVideos];
         }
       });
-      get().addToast(exists ? "لایک ویدیو برداشته شد." : "ویدیو به علاقه‌مندی‌ها و لایک‌شده‌ها اضافه شد.");
+      get().addToast(exists ? "لایک ویدیو برداشته شد و در یوتیوب ثبت گردید." : "ویدیو پسندیده شد و در یوتیوب ثبت گردید.");
+      if (item.videoId) {
+        sendYouTubeAccountAction(
+          { action: exists ? "unlike" : "like", videoId: item.videoId },
+          get().data.settings.ytProxyUrl
+        ).catch(() => {});
+      }
     },
 
     toggleYouTubeInterest(topic) {
@@ -2146,6 +2171,152 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       }, { skipHistory: true });
       return updatedCount;
     },
+
+    mergeFullYouTubeAccountSync(res) {
+      if (!res?.ok) return { addedSubs: 0, addedPlaylists: 0, addedHistory: 0 };
+      const proxy = get().data.settings.ytProxyUrl;
+      const now = Date.now();
+      let addedSubs = 0;
+      let addedPlaylists = 0;
+
+      commit((d) => {
+        const subMap = new Map(d.youtubeSubscriptions.map((s) => [s.channelId, s]));
+        for (const ch of res.subscriptions || []) {
+          if (!ch.channelId) continue;
+          const prev = subMap.get(ch.channelId);
+          if (!prev) {
+            subMap.set(ch.channelId, {
+              id: ch.channelId,
+              channelId: ch.channelId,
+              name: ch.name || "کانال یوتیوب",
+              avatar: ch.avatar,
+              verified: ch.verified,
+              subscribedAt: now,
+              updatedAt: now,
+            });
+            addedSubs++;
+          } else if (ch.avatar && !prev.avatar) {
+            subMap.set(ch.channelId, { ...prev, avatar: ch.avatar, name: ch.name || prev.name });
+          }
+        }
+        d.youtubeSubscriptions = Array.from(subMap.values());
+
+        const plMap = new Map(d.youtubeSavedPlaylists.map((p) => [p.playlistId, p]));
+        for (const pl of res.playlists || []) {
+          if (!pl.playlistId) continue;
+          const prev = plMap.get(pl.playlistId);
+          if (!prev) {
+            plMap.set(pl.playlistId, {
+              id: `ytpl_${pl.playlistId}`,
+              playlistId: pl.playlistId,
+              title: pl.title || "پلی‌لیست یوتیوب",
+              channel: pl.channel,
+              thumbnail: pl.thumbnail,
+              videosCount: pl.videosCount,
+              addedAt: now,
+              updatedAt: now,
+            });
+            addedPlaylists++;
+          } else {
+            plMap.set(pl.playlistId, {
+              ...prev,
+              title: pl.title || prev.title,
+              thumbnail: pl.thumbnail || prev.thumbnail,
+              videosCount: pl.videosCount || prev.videosCount,
+            });
+          }
+        }
+        d.youtubeSavedPlaylists = Array.from(plMap.values());
+
+        const wlIds = new Set(d.youtubeWatchLater.map((x) => x.videoId || x.id));
+        const newWl: MediaItem[] = [];
+        for (const v of res.watchLater || []) {
+          if (v.videoId && !wlIds.has(v.videoId)) {
+            wlIds.add(v.videoId);
+            newWl.push(videoCardToMediaItem(v, proxy));
+          }
+        }
+        if (newWl.length) d.youtubeWatchLater = [...d.youtubeWatchLater, ...newWl].slice(0, 150);
+
+        const lkIds = new Set(d.youtubeLikedVideos.map((x) => x.videoId || x.id));
+        const newLk: MediaItem[] = [];
+        for (const v of res.likedVideos || []) {
+          if (v.videoId && !lkIds.has(v.videoId)) {
+            lkIds.add(v.videoId);
+            newLk.push(videoCardToMediaItem(v, proxy));
+          }
+        }
+        if (newLk.length) d.youtubeLikedVideos = [...d.youtubeLikedVideos, ...newLk].slice(0, 150);
+      }, { skipHistory: true });
+
+      const addedHistory = get().syncYouTubeWatchedCards(
+        [...(res.history || []), ...(res.homeVideos || []), ...(res.watchLater || []), ...(res.likedVideos || [])],
+        true
+      );
+      return { addedSubs, addedPlaylists, addedHistory };
+    },
+
+    async addVideoToYouTubePlaylist(playlistId, videoId, playlistTitle) {
+      if (!playlistId || !videoId) return false;
+      const res = await sendYouTubeAccountAction(
+        { action: "playlist_add", playlistId, videoId },
+        get().data.settings.ytProxyUrl
+      );
+      if (res.ok) {
+        get().addToast(`به پلی‌لیست «${playlistTitle || "یوتیوب"}» در اکانت یوتیوب شما اضافه شد!`);
+        return true;
+      }
+      get().addToast("ثبت در پلی‌لیست یوتیوب ناموفق بود (کوکی YT_COOKIE ورکر را بررسی کنید).", { type: "warn" });
+      return false;
+    },
+
+    async removeVideoFromYouTubePlaylist(playlistId, videoId, playlistTitle) {
+      if (!playlistId || !videoId) return false;
+      const res = await sendYouTubeAccountAction(
+        { action: "playlist_remove", playlistId, videoId },
+        get().data.settings.ytProxyUrl
+      );
+      if (res.ok) {
+        get().addToast(`از پلی‌لیست «${playlistTitle || "یوتیوب"}» در یوتیوب حذف شد.`);
+        return true;
+      }
+      return false;
+    },
+
+    async createYouTubePlaylistOnAccount(title, privacy = "PRIVATE", initialVideo = null) {
+      const clean = title.trim();
+      if (!clean) return null;
+      const res = await sendYouTubeAccountAction(
+        {
+          action: "playlist_create",
+          title: clean,
+          privacy,
+          ...(initialVideo?.videoId ? { videoIds: [initialVideo.videoId] } : {}),
+        },
+        get().data.settings.ytProxyUrl
+      );
+      if (!res.ok || !res.playlistId) {
+        get().addToast("ساخت پلی‌لیست در یوتیوب انجام نشد (کوکی YT_COOKIE ورکر را بررسی کنید).", { type: "warn" });
+        return null;
+      }
+      const now = Date.now();
+      const entry: SavedYouTubePlaylist = {
+        id: `ytpl_${res.playlistId}`,
+        playlistId: res.playlistId,
+        title: clean,
+        channel: get().data.settings.displayName || "شما",
+        thumbnail: initialVideo?.thumbnail,
+        videosCount: initialVideo ? 1 : 0,
+        addedAt: now,
+        updatedAt: now,
+      };
+      commit((d) => {
+        d.youtubeSavedPlaylists = [entry, ...d.youtubeSavedPlaylists.filter((p) => p.playlistId !== res.playlistId)];
+      });
+      get().addToast(`پلی‌لیست «${clean}» مستقیم در اکانت یوتیوب شما ساخته شد!`);
+      return entry;
+    },
+
 
 
 

@@ -4,6 +4,7 @@ import {
   fetchTurboHomeFeed,
   fetchYouTubeChannel,
   searchYouTubeFull,
+  type YouTubePlaylistCard,
   type YouTubeVideoCard,
 } from "./youtube";
 
@@ -186,15 +187,15 @@ export async function buildUniversalForYouFeed(
   const queries = shuffleArray(extractLearnedQueries(input)).slice(0, 3);
 
   // TURBO FAST-PATH: 1 single edge-cached Cloudflare Worker call instead of 15+ browser calls!
-  const turboItems = await fetchTurboHomeFeed(
+  const turboRes = await fetchTurboHomeFeed(
     subSample.map((s) => s.channelId),
     queries.map((q) => q.query),
     region,
     userProxyUrl
   );
-  if (turboItems.length >= 12) return turboItems;
+  if (turboRes.items.length >= 12) return turboRes.items;
 
-  const buckets: YouTubeVideoCard[][] = turboItems.length ? [turboItems] : [];
+  const buckets: YouTubeVideoCard[][] = turboRes.items.length ? [turboRes.items] : [];
 
   // Fallback: videos-only tab (1 call per channel, NOT 3!)
   const subProbes = subSample.map((sub) =>
@@ -377,4 +378,23 @@ export async function fetchMoreRandomVideos(
     }
   }
   return shuffleArray(out);
+}
+
+
+export async function buildUniversalForYouWithMixes(
+  input: UniversalTasteInput,
+  region: string,
+  userProxyUrl?: string
+): Promise<{ items: YouTubeVideoCard[]; mixes: YouTubePlaylistCard[] }> {
+  const subSample = shuffleArray(input.subscriptions).slice(0, 4);
+  const queries = shuffleArray(extractLearnedQueries(input)).slice(0, 3);
+  const turboRes = await fetchTurboHomeFeed(
+    subSample.map((s) => s.channelId),
+    queries.map((q) => q.query),
+    region,
+    userProxyUrl
+  );
+  if (turboRes.items.length >= 12) return turboRes;
+  const fallbackItems = await buildUniversalForYouFeed(input, region, userProxyUrl);
+  return { items: fallbackItems, mixes: turboRes.mixes };
 }

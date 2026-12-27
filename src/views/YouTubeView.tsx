@@ -49,6 +49,7 @@ import {
 import clsx from "clsx";
 import type { MediaItem, VideoTimestampNote, VideoWatchProgress, YouTubeEngineMode } from "../types/planner";
 import {
+  fetchFullYouTubeAccountSync,
   fetchRealYouTubeHistory,
   fetchSearchSuggestions,
   fetchSubscriptionUpdates,
@@ -56,6 +57,7 @@ import {
   fetchWatchDetails,
   fetchYouTubeChannel,
   fetchYouTubeComments,
+  fetchYouTubeMix,
   fetchYouTubePlaylistItems,
   fetchYouTubeVideoMeta,
   formatCompactCount,
@@ -89,6 +91,7 @@ import {
 import {
   buildRandomDiscoveryFeed,
   buildUniversalForYouFeed,
+  buildUniversalForYouWithMixes,
   buildUniversalPersonalizedChips,
   CURATED_INTEREST_TOPICS,
   fetchMoreForYouVideos,
@@ -128,7 +131,7 @@ interface NavSnapshot {
   page: YtPage;
   scrollTop: number;
   watchItem?: MediaItem | null;
-  ytQueue?: { title: string; items: MediaItem[] } | null;
+  ytQueue?: { playlistId?: string; isMix?: boolean; title: string; items: MediaItem[] } | null;
   channelId?: string | null;
   channelData?: YouTubeChannelPage | null;
   channelTab?: ChannelSubTab;
@@ -182,6 +185,27 @@ function loadInstantHomeCache(): YouTubeVideoCard[] {
     }
   } catch {}
   return [];
+}
+
+const HOME_MIXES_KEY = "sb_yt_home_mixes_v1";
+
+function loadInstantMixesCache(): YouTubePlaylistCard[] {
+  try {
+    const raw = localStorage.getItem(HOME_MIXES_KEY);
+    if (!raw) return [];
+    const p = JSON.parse(raw) as { mixes?: YouTubePlaylistCard[]; ts?: number };
+    if (Array.isArray(p?.mixes) && p.mixes.length > 0 && p.ts && Date.now() - p.ts < 6 * 3600 * 1000) {
+      return p.mixes;
+    }
+  } catch {}
+  return [];
+}
+
+function saveInstantMixesCache(mixes: YouTubePlaylistCard[]) {
+  if (!mixes.length) return;
+  try {
+    localStorage.setItem(HOME_MIXES_KEY, JSON.stringify({ mixes: mixes.slice(0, 16), ts: Date.now() }));
+  } catch {}
 }
 
 function saveInstantHomeCache(items: YouTubeVideoCard[]) {
@@ -857,6 +881,9 @@ export const YouTubeView: React.FC = () => {
   const markSubscriptionSeen = usePlannerStore((s) => s.markSubscriptionSeen);
   const markAllSubscriptionsSeen = usePlannerStore((s) => s.markAllSubscriptionsSeen);
   const syncYouTubeWatchedCards = usePlannerStore((s) => s.syncYouTubeWatchedCards);
+  const mergeFullYouTubeAccountSync = usePlannerStore((s) => s.mergeFullYouTubeAccountSync);
+  const addVideoToYouTubePlaylist = usePlannerStore((s) => s.addVideoToYouTubePlaylist);
+  const createYouTubePlaylistOnAccount = usePlannerStore((s) => s.createYouTubePlaylistOnAccount);
   const importTakeoutHistory = usePlannerStore((s) => s.importTakeoutHistory);
   const addVideoTimestampNote = usePlannerStore((s) => s.addVideoTimestampNote);
   const deleteVideoTimestampNote = usePlannerStore((s) => s.deleteVideoTimestampNote);
@@ -907,6 +934,13 @@ export const YouTubeView: React.FC = () => {
   const [loadingFeed, setLoadingFeed] = useState(false);
   const [feedVideos, setFeedVideos] = useState<YouTubeVideoCard[]>(() => loadInstantHomeCache());
   const [syncingYtHistory, setSyncingYtHistory] = useState(false);
+  const [syncingFullAccount, setSyncingFullAccount] = useState(false);
+  const [homeMixes, setHomeMixes] = useState<YouTubePlaylistCard[]>(() => loadInstantMixesCache());
+  const [loadingMix, setLoadingMix] = useState(false);
+  const [showSaveToYtPl, setShowSaveToYtPl] = useState(false);
+  const [newPlTitle, setNewPlTitle] = useState("");
+  const [newPlPrivacy, setNewPlPrivacy] = useState<"PRIVATE" | "UNLISTED" | "PUBLIC">("PRIVATE");
+  const [creatingPl, setCreatingPl] = useState(false);
   const [searchChannels, setSearchChannels] = useState<YouTubeChannelCard[]>([]);
   const [searchPlaylists, setSearchPlaylists] = useState<YouTubePlaylistCard[]>([]);
   const [feedError, setFeedError] = useState("");
@@ -935,7 +969,7 @@ export const YouTubeView: React.FC = () => {
   const [focusCinema, setFocusCinema] = useState(false);
   const [seekRequest, setSeekRequest] = useState<{ sec: number; nonce: number } | null>(null);
   const [noteCapturedSec, setNoteCapturedSec] = useState<number | null>(null);
-  const [ytQueue, setYtQueue] = useState<{ title: string; items: MediaItem[] } | null>(null);
+  const [ytQueue, setYtQueue] = useState<{ playlistId?: string; isMix?: boolean; title: string; items: MediaItem[] } | null>(null);
   const [showSendToFocus, setShowSendToFocus] = useState(false);
 
   // Channel Page State
@@ -1095,8 +1129,44 @@ export const YouTubeView: React.FC = () => {
     [syncingYtHistory, data.settings.ytProxyUrl, syncYouTubeWatchedCards, addToast]
   );
 
+  const runFullYouTubeAccountSync = useCallback(
+    async (showToast = false) => {
+      if (syncingFullAccount) return;
+      setSyncingFullAccount(true);
+      try {
+        const res = await fetchFullYouTubeAccountSync(data.settings.ytProxyUrl);
+        if (res.ok) {
+          const stats = mergeFullYouTubeAccountSync(res);
+          if (res.mixes.length > 0) {
+            setHomeMixes(res.mixes);
+            saveInstantMixesCache(res.mixes);
+          }
+          if (showToast) {
+            addToast(
+              `اکانت یوتیوب شما کامل همگام شد: ${toFaDigits(res.subscriptions.length)} اشتراک · ${toFaDigits(res.playlists.length)} پلی‌لیست · ${toFaDigits(res.history.length)} تاریخچه · ${toFaDigits(res.mixes.length)} میکس!`
+            );
+          }
+          return stats;
+        } else if (showToast) {
+          addToast(
+            res.hasCookie
+              ? "اطلاعات اکانت یوتیوب دریافت نشد — در صورت نیاز YT_COOKIE را روی ورکر کلودفلر تازه کنید."
+              : "برای همگام‌سازی کامل اکانت یوتیوب، متغیر YT_COOKIE را روی ورکر کلودفلر ثبت کنید.",
+            { type: "warn" }
+          );
+        }
+      } finally {
+        setSyncingFullAccount(false);
+      }
+      return null;
+    },
+    [syncingFullAccount, data.settings.ytProxyUrl, mergeFullYouTubeAccountSync, addToast]
+  );
+
   useEffect(() => {
-    const bootTid = window.setTimeout(() => runLiveYouTubeHistorySync(false), 2500);
+    const bootTid = window.setTimeout(() => {
+      runFullYouTubeAccountSync(false);
+    }, 2200);
     const intervalId = window.setInterval(() => runLiveYouTubeHistorySync(false), 3 * 60 * 1000);
     const onVis = () => {
       if (document.visibilityState === "visible") runLiveYouTubeHistorySync(false);
@@ -1299,11 +1369,15 @@ export const YouTubeView: React.FC = () => {
     setSearchChannels([]);
     setSearchPlaylists([]);
     try {
-      const items = await buildUniversalForYouFeed(tasteInput, reg, data.settings.ytProxyUrl);
-      if (items.length > 0) {
-        setFeedVideos(items);
-        saveInstantHomeCache(items);
-        syncYouTubeWatchedCards(items, false);
+      const res = await buildUniversalForYouWithMixes(tasteInput, reg, data.settings.ytProxyUrl);
+      if (res.mixes.length > 0) {
+        setHomeMixes(res.mixes);
+        saveInstantMixesCache(res.mixes);
+      }
+      if (res.items.length > 0) {
+        setFeedVideos(res.items);
+        saveInstantHomeCache(res.items);
+        syncYouTubeWatchedCards(res.items, false);
       } else if (feedVideos.length === 0) {
         setFeedError("ویدیویی برای نمایش دریافت نشد.");
       }
@@ -1947,18 +2021,47 @@ export const YouTubeView: React.FC = () => {
     }
   };
 
-  const openYouTubePlaylist = async (playlistId: string, fallbackTitle?: string) => {
-    setLoadingFeed(true);
+  const openYouTubePlaylist = async (playlistId: string, fallbackTitle?: string, startVideoId?: string) => {
+    setLoadingMix(true);
     try {
-      const pl = await fetchYouTubePlaylistItems(playlistId, data.settings.ytProxyUrl);
+      const isMixId = /^(RD|RDMM|RDAMVM|RDTMAK|RDCLAK|RDEM)/.test(playlistId);
+      const pl = isMixId
+        ? await fetchYouTubeMix(playlistId, startVideoId, data.settings.ytProxyUrl)
+        : await fetchYouTubePlaylistItems(playlistId, data.settings.ytProxyUrl, startVideoId);
       if (pl && pl.items.length > 0) {
-        setYtQueue({ title: pl.title || fallbackTitle || "پلی‌لیست یوتیوب", items: pl.items });
+        setYtQueue({
+          playlistId,
+          isMix: Boolean(isMixId || pl.isMix),
+          title: pl.title || fallbackTitle || (isMixId ? "میکس یوتیوب" : "پلی‌لیست یوتیوب"),
+          items: pl.items,
+        });
         openWatchVideo(pl.items[0], true, true);
       } else {
         addToast("امکان باز کردن این پلی‌لیست وجود نداشت.", { type: "warn" });
       }
     } finally {
-      setLoadingFeed(false);
+      setLoadingMix(false);
+    }
+  };
+
+  const openAutoMixForVideo = async (videoId?: string, videoTitle?: string) => {
+    if (!videoId || loadingMix) return;
+    setLoadingMix(true);
+    try {
+      const mix = await fetchYouTubeMix(`RD${videoId}`, videoId, data.settings.ytProxyUrl);
+      if (mix && mix.items.length > 0) {
+        setYtQueue({
+          playlistId: mix.playlistId,
+          isMix: true,
+          title: mix.title || `میکس: ${videoTitle || "یوتیوب"}`,
+          items: mix.items,
+        });
+        addToast(`میکس خودکار یوتیوب با ${toFaDigits(mix.items.length)} ویدیو ساخته شد!`);
+      } else {
+        addToast("میکس خودکاری برای این ویدیو از یوتیوب دریافت نشد.", { type: "warn" });
+      }
+    } finally {
+      setLoadingMix(false);
     }
   };
 
@@ -2504,7 +2607,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.6)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v4.7)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -2616,6 +2719,17 @@ export const YouTubeView: React.FC = () => {
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>علایق من</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={syncingFullAccount}
+                  onClick={() => runFullYouTubeAccountSync(true)}
+                  title="همگام‌سازی کامل اشتراک‌ها، پلی‌لیست‌ها، لایک‌ها، تماشای بعدی، تاریخچه و میکس‌ها با اکانت یوتیوب"
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-red-600/15 hover:bg-red-600 border border-red-500/35 text-red-400 hover:text-white text-xs font-bold transition disabled:opacity-60"
+                >
+                  <RefreshCw className={clsx("w-3.5 h-3.5", syncingFullAccount && "animate-spin")} />
+                  <span>همگام‌سازی یوتیوب</span>
                 </button>
 
                 <button
@@ -3109,10 +3223,131 @@ export const YouTubeView: React.FC = () => {
                       <span>{isVideoWatched(watchItem.videoId) ? "دیده شده" : "علامت دیده شده"}</span>
                     </button>
 
+                    {/* 1-Click Auto-Generated YouTube Mix for Current Video */}
+                    {watchItem.videoId && (
+                      <button
+                        type="button"
+                        disabled={loadingMix}
+                        onClick={() => openAutoMixForVideo(watchItem.videoId, mergedTitle)}
+                        title="ساخت میکس خودکار یوتیوب (Mix / Radio) مشابه این ویدیو"
+                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-purple-soft hover:bg-purple border border-purple-border text-purple hover:text-app text-xs font-bold transition disabled:opacity-60"
+                      >
+                        {loadingMix ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Radio className="w-3.5 h-3.5" />}
+                        <span>میکس (Mix)</span>
+                      </button>
+                    )}
+
+                    {/* Save to User's Real YouTube Playlists + Create New Playlist directly on YouTube! */}
+                    {watchItem.videoId && (
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowSaveToYtPl((v) => !v);
+                            setShowSendToFocus(false);
+                          }}
+                          className={clsx(
+                            "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-xs font-bold transition",
+                            showSaveToYtPl
+                              ? "bg-accent text-accent-fg border-accent"
+                              : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
+                          )}
+                        >
+                          <ListPlus className="w-3.5 h-3.5 text-accent" />
+                          <span>ذخیره در پلی‌لیست</span>
+                        </button>
+
+                        {showSaveToYtPl && (
+                          <div className="absolute left-0 top-11 z-40 w-72 rounded-2xl elevated-card p-3 flex flex-col gap-2 animate-pop">
+                            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-line">
+                              <span className="text-[11.5px] font-bold text-ink-1">پلی‌لیست‌های یوتیوب شما</span>
+                              <button
+                                type="button"
+                                onClick={() => setShowSaveToYtPl(false)}
+                                className="w-6 h-6 rounded-lg text-ink-3 hover:text-ink-1 inline-flex items-center justify-center"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            {data.youtubeSavedPlaylists.length > 0 ? (
+                              <div className="flex flex-col gap-1 max-h-48 overflow-y-auto">
+                                {data.youtubeSavedPlaylists.map((pl) => (
+                                  <button
+                                    key={pl.playlistId}
+                                    type="button"
+                                    onClick={async () => {
+                                      await addVideoToYouTubePlaylist(pl.playlistId, watchItem.videoId!, pl.title);
+                                      setShowSaveToYtPl(false);
+                                    }}
+                                    className="w-full px-2.5 py-2 rounded-xl text-right text-xs text-ink-1 hover:bg-surface-2 flex items-center justify-between gap-2 transition"
+                                  >
+                                    <span className="truncate font-bold">{pl.title}</span>
+                                    <Plus className="w-3.5 h-3.5 text-accent shrink-0" />
+                                  </button>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="text-[11px] text-ink-3 py-1.5">
+                                پلی‌لیستی همگام نشده است؛ دکمه «همگام‌سازی یوتیوب» را بزنید یا پایین یکی بسازید.
+                              </div>
+                            )}
+
+                            <form
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                if (!newPlTitle.trim() || creatingPl) return;
+                                setCreatingPl(true);
+                                try {
+                                  const created = await createYouTubePlaylistOnAccount(newPlTitle, newPlPrivacy, watchItem);
+                                  if (created) {
+                                    setNewPlTitle("");
+                                    setShowSaveToYtPl(false);
+                                  }
+                                } finally {
+                                  setCreatingPl(false);
+                                }
+                              }}
+                              className="pt-2 border-t border-line flex flex-col gap-1.5"
+                            >
+                              <input
+                                value={newPlTitle}
+                                onChange={(e) => setNewPlTitle(e.target.value)}
+                                placeholder="نام پلی‌لیست جدید در یوتیوب..."
+                                className="sb-field-sm"
+                              />
+                              <div className="flex items-center gap-1.5">
+                                <select
+                                  aria-label="حریم خصوصی پلی‌لیست"
+                                  value={newPlPrivacy}
+                                  onChange={(e) => setNewPlPrivacy(e.target.value as "PRIVATE" | "UNLISTED" | "PUBLIC")}
+                                  className="h-8 rounded-xl bg-app border border-line pr-2.5 pl-7 text-[11px] text-ink-1 flex-1"
+                                >
+                                  <option value="PRIVATE">خصوصی</option>
+                                  <option value="UNLISTED">لیست‌نشده</option>
+                                  <option value="PUBLIC">عمومی</option>
+                                </select>
+                                <button
+                                  type="submit"
+                                  disabled={creatingPl || !newPlTitle.trim()}
+                                  className="h-8 px-3 rounded-xl bg-accent text-accent-fg text-[11px] font-bold disabled:opacity-50"
+                                >
+                                  {creatingPl ? "..." : "+ ساخت و افزودن"}
+                                </button>
+                              </div>
+                            </form>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <div className="relative">
                       <button
                         type="button"
-                        onClick={() => setShowSendToFocus((v) => !v)}
+                        onClick={() => {
+                          setShowSendToFocus((v) => !v);
+                          setShowSaveToYtPl(false);
+                        }}
                         className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
                       >
                         <ListMusic className="w-3.5 h-3.5 text-accent" />
@@ -3298,10 +3533,38 @@ export const YouTubeView: React.FC = () => {
                 {ytQueue && ytQueue.items.length > 0 && (
                   <div className="rounded-2xl surface-card p-3.5 flex flex-col gap-2.5">
                     <div className="flex items-center justify-between gap-2 pb-2 border-b border-line">
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-ink-1 truncate">{ytQueue.title}</div>
-                        <div className="text-[11px] text-ink-3 font-tnum">{toFaDigits(ytQueue.items.length)} ویدیو در صف</div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          {ytQueue.isMix && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-purple-soft text-purple text-[9.5px] font-bold shrink-0">
+                              Mix
+                            </span>
+                          )}
+                          <div className="text-xs font-bold text-ink-1 truncate">{ytQueue.title}</div>
+                        </div>
+                        <div className="text-[11px] text-ink-3 font-tnum mt-0.5">
+                          {toFaDigits(ytQueue.items.length)} ویدیو در {ytQueue.isMix ? "میکس خودکار یوتیوب" : "صف پخش"}
+                        </div>
                       </div>
+                      <button
+                        type="button"
+                        title="بر زدن ترتیب صف"
+                        onClick={() =>
+                          setYtQueue((prev) => {
+                            if (!prev) return prev;
+                            const rest = prev.items.filter((x) => x.videoId !== watchItem.videoId);
+                            for (let i = rest.length - 1; i > 0; i--) {
+                              const j = Math.floor(Math.random() * (i + 1));
+                              [rest[i], rest[j]] = [rest[j], rest[i]];
+                            }
+                            const current = prev.items.find((x) => x.videoId === watchItem.videoId);
+                            return { ...prev, items: current ? [current, ...rest] : rest };
+                          })
+                        }
+                        className="w-7 h-7 rounded-lg text-ink-3 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center shrink-0"
+                      >
+                        <Shuffle className="w-3.5 h-3.5" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => setYtQueue(null)}
@@ -3373,8 +3636,40 @@ export const YouTubeView: React.FC = () => {
                         </div>
                       ))}
                     </div>
-                  ) : mergedRelated.length > 0 ? (
+                  ) : mergedRelated.length > 0 || (watchMeta?.relatedMixes && watchMeta.relatedMixes.length > 0) ? (
                     <div className="flex flex-col gap-2">
+                      {/* YouTube Auto-Generated Mixes in Watch Sidebar */}
+                      {watchMeta?.relatedMixes && watchMeta.relatedMixes.length > 0 && (
+                        <div className="flex flex-col gap-1.5 pb-2 mb-1 border-b border-line/70">
+                          {watchMeta.relatedMixes.slice(0, 4).map((mx) => (
+                            <button
+                              key={mx.playlistId}
+                              type="button"
+                              onClick={() => openYouTubePlaylist(mx.playlistId, mx.title, mx.startVideoId)}
+                              className="group flex items-start gap-2.5 rounded-xl p-1.5 hover:bg-surface-2 text-right transition"
+                            >
+                              <div className="relative w-32 sm:w-36 aspect-video rounded-xl overflow-hidden bg-surface-2 border border-purple-border/60 shrink-0">
+                                {mx.thumbnail && (
+                                  <img src={mx.thumbnail} alt={mx.title} loading="lazy" className="w-full h-full object-cover group-hover:scale-[1.03] transition" />
+                                )}
+                                <span className="absolute inset-x-0 bottom-0 py-1 px-2 bg-black/82 backdrop-blur-xs text-white text-[10px] font-bold flex items-center justify-between">
+                                  <span className="inline-flex items-center gap-1">
+                                    <Radio className="w-3 h-3 text-purple" />
+                                    <span>میکس یوتیوب</span>
+                                  </span>
+                                  <span className="font-en">Mix</span>
+                                </span>
+                              </div>
+                              <div className="min-w-0 flex-1 py-0.5">
+                                <div className="text-xs font-bold text-ink-1 line-clamp-2 leading-4 group-hover:text-accent transition">
+                                  {mx.title}
+                                </div>
+                                <div className="text-[11px] text-ink-3 truncate mt-1">{mx.channel || "میکس خودکار یوتیوب"}</div>
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       {mergedRelated.map((rv) => {
                         const watched = isVideoWatched(rv.videoId, rv.watchedPercent || 0);
                         const pct = getWatchPercent(rv.videoId, rv.durationSec || 0, rv.watchedPercent || 0);
@@ -3688,7 +3983,7 @@ export const YouTubeView: React.FC = () => {
                             >
                               <button
                                 type="button"
-                                onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
+                                onClick={() => openYouTubePlaylist(pl.playlistId, pl.title, (pl as YouTubePlaylistCard).startVideoId)}
                                 className="relative aspect-video bg-surface-2 overflow-hidden text-right"
                               >
                                 {pl.thumbnail ? (
@@ -3710,7 +4005,7 @@ export const YouTubeView: React.FC = () => {
                               <div className="p-3.5 flex items-center justify-between gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
+                                  onClick={() => openYouTubePlaylist(pl.playlistId, pl.title, (pl as YouTubePlaylistCard).startVideoId)}
                                   className="min-w-0 flex-1 text-right"
                                 >
                                   <div dir={plBidi.dir} className={clsx("text-xs font-bold text-ink-1 line-clamp-2", plBidi.className)}>{pl.title}</div>
@@ -3947,7 +4242,7 @@ export const YouTubeView: React.FC = () => {
                         >
                           <button
                             type="button"
-                            onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
+                            onClick={() => openYouTubePlaylist(pl.playlistId, pl.title, (pl as YouTubePlaylistCard).startVideoId)}
                             className="relative aspect-video bg-surface-2 overflow-hidden text-right"
                           >
                             {pl.thumbnail && (
@@ -3961,7 +4256,7 @@ export const YouTubeView: React.FC = () => {
                           <div className="p-3 flex items-center justify-between gap-2">
                             <button
                               type="button"
-                              onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
+                              onClick={() => openYouTubePlaylist(pl.playlistId, pl.title, (pl as YouTubePlaylistCard).startVideoId)}
                               className="min-w-0 flex-1 text-right"
                             >
                               <div dir={plBidi.dir} className={clsx("text-xs font-bold text-ink-1 line-clamp-2", plBidi.className)}>{pl.title}</div>
@@ -3982,6 +4277,54 @@ export const YouTubeView: React.FC = () => {
                         </div>
                       );
                     })}
+                  </div>
+                </div>
+              )}
+
+              {/* YouTube Auto-Generated Mixes & Radio Shelf on Home Page */}
+              {page === "home" && homeMixes.length > 0 && (
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold text-ink-2 flex items-center gap-1.5">
+                      <Radio className="w-4 h-4 text-purple" />
+                      <span>میکس‌ها و پلی‌لیست‌های خودکار یوتیوب برای شما ({toFaDigits(homeMixes.length)})</span>
+                    </h3>
+                  </div>
+                  <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1">
+                    {homeMixes.map((mx) => (
+                      <button
+                        key={mx.playlistId}
+                        type="button"
+                        onClick={() => openYouTubePlaylist(mx.playlistId, mx.title, mx.startVideoId)}
+                        className="group w-56 sm:w-64 shrink-0 rounded-2xl surface-card overflow-hidden hover:border-purple-border transition text-right flex flex-col"
+                      >
+                        <div className="relative aspect-video bg-surface-2 overflow-hidden">
+                          {mx.thumbnail ? (
+                            <img src={mx.thumbnail} alt={mx.title} loading="lazy" className="w-full h-full object-cover group-hover:scale-[1.03] transition" />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-ink-3">
+                              <Radio className="w-8 h-8 opacity-50" />
+                            </div>
+                          )}
+                          <span className="absolute inset-x-0 bottom-0 px-2.5 py-1 bg-black/82 backdrop-blur-xs text-white text-[10.5px] font-bold flex items-center justify-between">
+                            <span className="inline-flex items-center gap-1">
+                              <Radio className="w-3 h-3 text-purple" />
+                              <span>میکس یوتیوب</span>
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-white/80">
+                              <Play className="w-3 h-3 fill-current" />
+                              <span>پخش کامل</span>
+                            </span>
+                          </span>
+                        </div>
+                        <div className="p-3 flex flex-col gap-1">
+                          <div className="text-xs font-bold text-ink-1 line-clamp-2 leading-4 group-hover:text-accent transition">
+                            {mx.title}
+                          </div>
+                          <div className="text-[11px] text-ink-3 truncate">{mx.channel || "YouTube Mix"}</div>
+                        </div>
+                      </button>
+                    ))}
                   </div>
                 </div>
               )}
@@ -4189,6 +4532,67 @@ export const YouTubeView: React.FC = () => {
          ========================================================= */}
       {page === "myPlaylists" && (
         <section className="flex flex-col gap-5">
+          {/* Sync All Real YouTube Playlists + Create New Playlist directly on YouTube */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!newPlTitle.trim() || creatingPl) return;
+                setCreatingPl(true);
+                try {
+                  const created = await createYouTubePlaylistOnAccount(newPlTitle, newPlPrivacy, null);
+                  if (created) setNewPlTitle("");
+                } finally {
+                  setCreatingPl(false);
+                }
+              }}
+              className="rounded-2xl surface-card p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+            >
+              <input
+                value={newPlTitle}
+                onChange={(e) => setNewPlTitle(e.target.value)}
+                placeholder="ساخت پلی‌لیست جدید مستقیم در اکانت یوتیوب شما..."
+                className="sb-field flex-1 min-w-0"
+              />
+              <select
+                aria-label="حریم خصوصی پلی‌لیست جدید"
+                value={newPlPrivacy}
+                onChange={(e) => setNewPlPrivacy(e.target.value as "PRIVATE" | "UNLISTED" | "PUBLIC")}
+                className="h-10 rounded-xl bg-app border border-line pr-3 pl-8 text-xs text-ink-1 shrink-0"
+              >
+                <option value="PRIVATE">خصوصی</option>
+                <option value="UNLISTED">لیست‌نشده</option>
+                <option value="PUBLIC">عمومی</option>
+              </select>
+              <button
+                type="submit"
+                disabled={creatingPl || !newPlTitle.trim()}
+                className="h-10 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
+              >
+                {creatingPl ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                <span>ساخت در یوتیوب</span>
+              </button>
+            </form>
+
+            <div className="rounded-2xl surface-card p-4 flex items-center justify-between gap-3 flex-wrap">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-ink-1">همگام‌سازی کامل با کتابخانه یوتیوب</div>
+                <div className="text-[11px] text-ink-3 mt-0.5">
+                  دریافت همه پلی‌لیست‌ها، اشتراک‌ها، لایک‌ها، تماشای بعدی و میکس‌های اکانت یوتیوب شما
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={syncingFullAccount}
+                onClick={() => runFullYouTubeAccountSync(true)}
+                className="h-10 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+              >
+                <RefreshCw className={clsx("w-4 h-4", syncingFullAccount && "animate-spin")} />
+                <span>همگام‌سازی کامل</span>
+              </button>
+            </div>
+          </div>
+
           <form onSubmit={handleImportPlaylistUrl} className="rounded-2xl surface-card p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
             <div className="relative flex-1 min-w-0">
               <Link2 className="w-4 h-4 text-ink-3 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -4220,7 +4624,7 @@ export const YouTubeView: React.FC = () => {
                   >
                     <button
                       type="button"
-                      onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
+                      onClick={() => openYouTubePlaylist(pl.playlistId, pl.title, (pl as YouTubePlaylistCard).startVideoId)}
                       className="relative aspect-video bg-surface-2 overflow-hidden text-right"
                     >
                       {pl.thumbnail ? (
@@ -4238,7 +4642,7 @@ export const YouTubeView: React.FC = () => {
                     <div className="p-3.5 flex items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={() => openYouTubePlaylist(pl.playlistId, pl.title)}
+                        onClick={() => openYouTubePlaylist(pl.playlistId, pl.title, (pl as YouTubePlaylistCard).startVideoId)}
                         className="min-w-0 flex-1 text-right"
                       >
                         <div dir={plBidi.dir} className={clsx("text-xs font-bold text-ink-1 line-clamp-2", plBidi.className)}>{pl.title}</div>

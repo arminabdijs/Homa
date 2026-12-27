@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v4.6 — Direct YouTube InnerTube Relay with Live STS,
+ * Cloudflare Worker v4.7 — Direct YouTube InnerTube Relay with Live STS,
  * Full SAPISIDHASH Auth (`YT_COOKIE`), Multi-Client Authenticated Extraction,
  * Edge Cache, & Optional Cobalt Bridge
  *
@@ -712,6 +712,170 @@ function mapLockupPlaylist(originBase, vm) {
 }
 
 // Universal 2025/2026 YouTube `lockupViewModel` video mapper (fixes 0 videos on Channels, Home & Search!)
+
+function isMixPlaylistId(pid) {
+  return typeof pid === "string" && /^(RD|RDMM|RDAMVM|RDTMAK|RDCLAK|RDEM)/.test(pid);
+}
+
+// Universal YouTube Auto-Generated Mix / Radio mapper (supports radioRenderer, compactRadioRenderer & 2026 lockupViewModel)
+function mapMixOrPlaylist(originBase, nodeType, d) {
+  if (!d || typeof d !== "object") return null;
+
+  if (nodeType === "radioRenderer" || nodeType === "compactRadioRenderer") {
+    const pid = d.playlistId || d.navigationEndpoint?.watchEndpoint?.playlistId || "";
+    if (!pid) return null;
+    const title = textOf(d.title) || "میکس یوتیوب";
+    const startVideoId = d.navigationEndpoint?.watchEndpoint?.videoId || "";
+    const thumbs = d.thumbnail?.thumbnails || [];
+    const rawThumb = thumbs[thumbs.length - 1]?.url || "";
+    const subtitle = textOf(d.shortBylineText) || textOf(d.longBylineText) || textOf(d.videoCountShortText) || "Mix · YouTube";
+    return {
+      playlistId: pid,
+      title,
+      channel: subtitle,
+      videosCount: parseInt(String(textOf(d.videoCountText) || "0").replace(/[^0-9]/g, ""), 10) || 25,
+      thumbnail: wrapImg(originBase, rawThumb) || (startVideoId ? `${originBase}/api/thumb/${startVideoId}` : ""),
+      isMix: true,
+      startVideoId,
+    };
+  }
+
+  if (nodeType === "lockupViewModel") {
+    const ctype = String(d.contentType || "");
+    const pid =
+      d.contentId ||
+      d?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint?.playlistId ||
+      "";
+    const looksMix = isMixPlaylistId(pid) || ctype === "LOCKUP_CONTENT_TYPE_RADIO";
+    const looksPlaylist =
+      ctype === "LOCKUP_CONTENT_TYPE_PLAYLIST" ||
+      ctype === "LOCKUP_CONTENT_TYPE_PODCAST" ||
+      looksMix;
+    if (!looksPlaylist || !pid) return null;
+
+    const mapped = mapLockupPlaylist(originBase, d);
+    if (!mapped) return null;
+    const startVideoId =
+      d?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint?.videoId || "";
+    return {
+      ...mapped,
+      isMix: looksMix,
+      startVideoId,
+      thumbnail: mapped.thumbnail || (startVideoId ? `${originBase}/api/thumb/${startVideoId}` : ""),
+    };
+  }
+
+  return null;
+}
+
+function extractMixesFromBrowse(data, originBase, limit = 16) {
+  const nodes = collectRenderers(data, ["radioRenderer", "compactRadioRenderer", "lockupViewModel"]);
+  const seen = new Set();
+  const mixes = [];
+  for (const n of nodes) {
+    const m = mapMixOrPlaylist(originBase, n.type, n.data);
+    if (m && m.isMix && !seen.has(m.playlistId)) {
+      seen.add(m.playlistId);
+      mixes.push(m);
+      if (mixes.length >= limit) break;
+    }
+  }
+  return mixes;
+}
+
+// Fetch YouTube Auto-Generated Mix / Radio Queue via InnerTube `next` (personalized with YT_COOKIE!)
+async function fetchYouTubeMixQueue(playlistId, videoId, originBase, env) {
+  const cleanVid = /^[a-zA-Z0-9_-]{11}$/.test(videoId || "") ? videoId : "";
+  let cleanPid = String(playlistId || "").trim();
+  if ((!cleanPid || cleanPid === "auto") && cleanVid) {
+    cleanPid = `RD${cleanVid}`;
+  }
+  if (!cleanPid) return { playlistId: "", title: "میکس یوتیوب", channel: "YouTube Mix", isMix: true, items: [] };
+
+  const body = {
+    playlistId: cleanPid,
+    ...(cleanVid ? { videoId: cleanVid } : {}),
+    context: WEB_CONTEXT,
+  };
+  const data = await ytInnerTubeSmart("next", body, env, 5000);
+  const panel = collectRenderers(data, ["playlistPanelRenderer"])[0]?.data || {};
+  const title = textOf(panel.title) || panel.titleText?.simpleText || "میکس یوتیوب";
+  const subtitle = textOf(panel.shortBylineText) || textOf(panel.longBylineText) || "میکس خودکار یوتیوب";
+
+  const nodes = collectRenderers(panel.contents ? panel : data, ["playlistPanelVideoRenderer"]);
+  const seen = new Set();
+  const items = [];
+  for (const n of nodes) {
+    const v = n.data;
+    if (!v?.videoId || seen.has(v.videoId)) continue;
+    seen.add(v.videoId);
+    const durSec = parseDurationText(textOf(v.lengthText));
+    let watchedPercent = 0;
+    if (Array.isArray(v.thumbnailOverlays)) {
+      for (const ov of v.thumbnailOverlays) {
+        const pct = Number(ov?.thumbnailOverlayResumePlaybackRenderer?.percentDurationWatched);
+        if (Number.isFinite(pct) && pct > 0) { watchedPercent = Math.min(100, Math.round(pct)); break; }
+      }
+    }
+    items.push({
+      type: "video",
+      videoId: v.videoId,
+      title: textOf(v.title) || "ویدیو",
+      channel: textOf(v.shortBylineText) || textOf(v.longBylineText) || "",
+      channelId: v.shortBylineText?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId || "",
+      durationSec: durSec,
+      thumbnail: `${originBase}/api/thumb/${v.videoId}`,
+      ...(watchedPercent > 0 ? { watchedPercent } : {}),
+    });
+    if (items.length >= 60) break;
+  }
+
+  return {
+    playlistId: cleanPid,
+    title,
+    channel: subtitle,
+    isMix: isMixPlaylistId(cleanPid),
+    items,
+  };
+}
+
+// Authenticated InnerTube WRITE helper (Like, Subscribe, Watch Later, Add/Remove Playlist, Create Playlist)
+async function ytInnerTubeAuthWrite(endpoint, payload, env, timeoutMs = 5500) {
+  const auth = env?.YT_COOKIE ? await buildYouTubeAuthHeaders(env.YT_COOKIE, "https://www.youtube.com") : null;
+  if (!auth) {
+    return { ok: false, reason: "no_cookie", message: "YT_COOKIE روی ورکر کلودفلر تنظیم نشده است." };
+  }
+  const rtCfg = await getYouTubeRuntimeConfig(env.YT_COOKIE);
+  const body = {
+    ...payload,
+    context: {
+      client: {
+        clientName: "WEB",
+        clientVersion: rtCfg.webVersion,
+        hl: "en",
+        gl: "US",
+      },
+    },
+  };
+  try {
+    const data = await ytInnerTube(
+      endpoint,
+      body,
+      {
+        ...auth.headers,
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+        "X-YouTube-Client-Name": "1",
+        "X-YouTube-Client-Version": rtCfg.webVersion,
+      },
+      timeoutMs,
+      false
+    );
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, reason: String(err?.message || err) };
+  }
+}
+
 function mapLockupVideo(originBase, vm, fallbackCh = null) {
   if (!vm || typeof vm !== "object") return null;
   const ctype = String(vm.contentType || "");
@@ -1844,6 +2008,8 @@ async function fetchWatchMetadata(vid, originBase, env = null, continuation = ""
     }
   }
 
+  const relatedMixes = secPanel ? extractMixesFromBrowse(secPanel, originBase, 8) : extractMixesFromBrowse(data, originBase, 6);
+
   return {
     videoId: vid,
     title,
@@ -1858,6 +2024,7 @@ async function fetchWatchMetadata(vid, originBase, env = null, continuation = ""
     uploadDate,
     chapters: extractWatchChapters(data, description),
     related,
+    relatedMixes,
     relatedContinuation,
     commentsToken,
   };
@@ -2016,8 +2183,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "4.6",
-            engine: "youtube-pro-realtime-sync-v4.6",
+            version: "4.7",
+            engine: "youtube-pro-full-twoway-mixes-v4.7",
             hasCloudKV: Boolean(env?.SB_KV),
             hasAuthCookie: Boolean(cleanCookie),
             hasSapisid,
@@ -2359,6 +2526,184 @@ export default {
         return jsonResponse({ ok: true, queued: true }, request, 200, 0);
       }
 
+
+      // 0.96. FULL YOUTUBE ACCOUNT READ SYNC (/api/yt-account-sync)
+      // Pulls Subscriptions, User Playlists, Watch Later, Liked Videos, Watch History, and Auto-Generated Mixes in parallel!
+      if (path === "/api/yt-account-sync" && request.method === "GET") {
+        if (!env?.YT_COOKIE) {
+          return jsonResponse({ ok: false, hasCookie: false, reason: "YT_COOKIE not set" }, request, 200, 0);
+        }
+        try {
+          const [subsData, plsData, wlData, likedData, histData, homeData] = await Promise.all([
+            ytInnerTubeSmart("browse", { browseId: "FEchannels", context: WEB_CONTEXT }, env, 4800).catch(() => null),
+            ytInnerTubeSmart("browse", { browseId: "FEplaylist_aggregation", context: WEB_CONTEXT }, env, 4800).catch(() => null),
+            ytInnerTubeSmart("browse", { browseId: "VLWL", context: WEB_CONTEXT }, env, 4800).catch(() => null),
+            ytInnerTubeSmart("browse", { browseId: "VLLL", context: WEB_CONTEXT }, env, 4800).catch(() => null),
+            ytInnerTubeSmart("browse", { browseId: "FEhistory", context: WEB_CONTEXT }, env, 4800).catch(() => null),
+            ytInnerTubeSmart("browse", { browseId: "FEwhat_to_watch", context: WEB_CONTEXT }, env, 4800).catch(() => null),
+          ]);
+
+          // Subscriptions
+          const subNodes = subsData ? collectRenderers(subsData, ["channelRenderer", "gridChannelRenderer"]) : [];
+          const seenSub = new Set();
+          const subscriptions = [];
+          for (const n of subNodes) {
+            const m = mapInnerTubeChannel(originBase, n.data);
+            if (m && !seenSub.has(m.channelId)) {
+              seenSub.add(m.channelId);
+              subscriptions.push(m);
+              if (subscriptions.length >= 60) break;
+            }
+          }
+
+          // User's Own & Saved YouTube Playlists
+          let playlists = plsData ? extractPlaylistsFromBrowse(plsData, originBase, null, 60) : [];
+          if (!playlists.length) {
+            const libData = await ytInnerTubeSmart("browse", { browseId: "FElibrary", context: WEB_CONTEXT }, env, 4200).catch(() => null);
+            if (libData) playlists = extractPlaylistsFromBrowse(libData, originBase, null, 60);
+          }
+          // Filter out special pseudo playlists WL/LL since they have dedicated tabs
+          playlists = playlists.filter((p) => p.playlistId && p.playlistId !== "WL" && p.playlistId !== "LL");
+
+          // Watch Later, Liked Videos, Watch History, Auto-Generated Mixes
+          const watchLater = wlData ? extractVideosFromBrowse(wlData, originBase, null, 80) : [];
+          const likedVideos = likedData ? extractVideosFromBrowse(likedData, originBase, null, 80) : [];
+          const rawHistory = histData ? extractVideosFromBrowse(histData, originBase, null, 80) : [];
+          const history = rawHistory.map((it) => ({
+            ...it,
+            watchedPercent: it.watchedPercent && it.watchedPercent > 0 ? it.watchedPercent : 100,
+            watchedSec:
+              it.watchedSec && it.watchedSec > 0
+                ? it.watchedSec
+                : it.durationSec > 0
+                ? Math.round((it.durationSec * (it.watchedPercent || 100)) / 100)
+                : 0,
+          }));
+          const mixes = homeData ? extractMixesFromBrowse(homeData, originBase, 16) : [];
+          const homeVideos = homeData ? extractVideosFromBrowse(homeData, originBase, null, 32) : [];
+
+          return jsonResponse(
+            {
+              ok: true,
+              hasCookie: true,
+              syncedAt: Date.now(),
+              counts: {
+                subscriptions: subscriptions.length,
+                playlists: playlists.length,
+                watchLater: watchLater.length,
+                likedVideos: likedVideos.length,
+                history: history.length,
+                mixes: mixes.length,
+              },
+              subscriptions,
+              playlists,
+              watchLater,
+              likedVideos,
+              history,
+              mixes,
+              homeVideos,
+            },
+            request,
+            200,
+            60
+          );
+        } catch (err) {
+          return jsonResponse({ ok: false, hasCookie: true, error: String(err?.message || err) }, request, 200, 0);
+        }
+      }
+
+      // 0.97. FULL TWO-WAY REAL-TIME YOUTUBE ACCOUNT WRITE ACTIONS (/api/yt-action)
+      // Mirrors Like, Unlike, Subscribe, Unsubscribe, Watch Later, Playlist Add/Remove & Create Playlist directly to YouTube!
+      if (path === "/api/yt-action" && request.method === "POST") {
+        if (!env?.YT_COOKIE) {
+          return jsonResponse({ ok: false, reason: "no_cookie" }, request, 200, 0);
+        }
+        const body = await request.json().catch(() => ({}));
+        const action = String(body.action || "").trim();
+        const videoId = String(body.videoId || "").trim();
+        const channelId = String(body.channelId || "").trim();
+        const playlistId = String(body.playlistId || "").trim();
+
+        let result = { ok: false, reason: "unknown_action" };
+
+        if (action === "like" && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+          result = await ytInnerTubeAuthWrite("like/like", { target: { videoId } }, env);
+        } else if (action === "unlike" && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+          result = await ytInnerTubeAuthWrite("like/removelike", { target: { videoId } }, env);
+        } else if (action === "subscribe" && /^UC[a-zA-Z0-9_-]{18,30}$/.test(channelId)) {
+          result = await ytInnerTubeAuthWrite("subscription/subscribe", { channelIds: [channelId] }, env);
+        } else if (action === "unsubscribe" && /^UC[a-zA-Z0-9_-]{18,30}$/.test(channelId)) {
+          result = await ytInnerTubeAuthWrite("subscription/unsubscribe", { channelIds: [channelId] }, env);
+        } else if (action === "watch_later_add" && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+          result = await ytInnerTubeAuthWrite(
+            "browse/edit_playlist",
+            { playlistId: "WL", actions: [{ action: "ACTION_ADD_VIDEO", addedVideoId: videoId }] },
+            env
+          );
+        } else if (action === "watch_later_remove" && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+          result = await ytInnerTubeAuthWrite(
+            "browse/edit_playlist",
+            { playlistId: "WL", actions: [{ action: "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", removedVideoId: videoId }] },
+            env
+          );
+        } else if (action === "playlist_add" && playlistId && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+          result = await ytInnerTubeAuthWrite(
+            "browse/edit_playlist",
+            { playlistId, actions: [{ action: "ACTION_ADD_VIDEO", addedVideoId: videoId }] },
+            env
+          );
+        } else if (action === "playlist_remove" && playlistId && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+          result = await ytInnerTubeAuthWrite(
+            "browse/edit_playlist",
+            { playlistId, actions: [{ action: "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", removedVideoId: videoId }] },
+            env
+          );
+        } else if (action === "playlist_create") {
+          const title = String(body.title || "").trim();
+          const privacy = ["PUBLIC", "UNLISTED", "PRIVATE"].includes(String(body.privacy || "").toUpperCase())
+            ? String(body.privacy).toUpperCase()
+            : "PRIVATE";
+          const videoIds = Array.isArray(body.videoIds)
+            ? body.videoIds.filter((v) => /^[a-zA-Z0-9_-]{11}$/.test(String(v)))
+            : /^[a-zA-Z0-9_-]{11}$/.test(videoId)
+            ? [videoId]
+            : [];
+          if (!title) {
+            return jsonResponse({ ok: false, reason: "missing_title" }, request, 400, 0);
+          }
+          const created = await ytInnerTubeAuthWrite(
+            "playlist/create",
+            { title, privacyStatus: privacy, ...(videoIds.length ? { videoIds } : {}) },
+            env
+          );
+          return jsonResponse(
+            {
+              ok: created.ok,
+              playlistId: created.data?.playlistId || "",
+              title,
+              privacy,
+              reason: created.reason,
+            },
+            request,
+            200,
+            0
+          );
+        }
+
+        return jsonResponse({ ok: result.ok, action, reason: result.reason }, request, 200, 0);
+      }
+
+      // 0.975. YOUTUBE AUTO-GENERATED MIX / RADIO QUEUE (/api/mix/:playlistId?v=videoId)
+      const mixMatch = path.match(/^\/api\/mix\/([a-zA-Z0-9_-]+)$/);
+      if (mixMatch) {
+        const pid = mixMatch[1];
+        const vid = (url.searchParams.get("v") || "").trim();
+        return cachedGet(request, ctx, 180, async () => {
+          const mix = await fetchYouTubeMixQueue(pid, vid, originBase, env);
+          return jsonResponse(mix, request, 200, 180);
+        });
+      }
+
       // 0.98. SINGLE-REQUEST ULTRA-FAST TURBO HOME FEED (/api/home-feed?subs=UC1,UC2&queries=q1|q2&region=US)
       if (path === "/api/home-feed" && request.method === "GET") {
         const subsParam = (url.searchParams.get("subs") || "").trim();
@@ -2378,7 +2723,18 @@ export default {
             .slice(0, 3);
 
           const PARAMS_VIDEOS = "EgZ2aWRlb3PyBgQKAjoA";
+          let realHomeMixes = [];
+          const realHomePromise = env?.YT_COOKIE
+            ? ytInnerTubeSmart("browse", { browseId: "FEwhat_to_watch", context: WEB_CONTEXT }, env, 3400)
+                .then((d) => {
+                  realHomeMixes = extractMixesFromBrowse(d, originBase, 14);
+                  return extractVideosFromBrowse(d, originBase, null, 24);
+                })
+                .catch(() => [])
+            : Promise.resolve([]);
+
           const tasks = [
+            realHomePromise,
             ...subIds.map(async (cid) => {
               const d = await ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_VIDEOS, context: WEB_CONTEXT }, env, 3200);
               const chInfo = extractChannelHeaderInfo(d, cid, originBase);
@@ -2418,7 +2774,7 @@ export default {
             if (items.length >= 36) break;
           }
 
-          return jsonResponse({ items, source: "turbo-home" }, request, 200, 120);
+          return jsonResponse({ items, mixes: realHomeMixes, source: "turbo-home" }, request, 200, 120);
         });
       }
 
@@ -2530,7 +2886,7 @@ export default {
           }
 
           const data = await ytInnerTubeSmart("search", body, env, 4800);
-          const nodes = collectRenderers(data, ["videoRenderer", "channelRenderer", "playlistRenderer", "lockupViewModel"]);
+          const nodes = collectRenderers(data, ["videoRenderer", "channelRenderer", "playlistRenderer", "radioRenderer", "lockupViewModel"]);
           const seenVid = new Set();
           const seenCh = new Set();
           const seenPl = new Set();
@@ -2548,10 +2904,13 @@ export default {
             } else if (n.type === "playlistRenderer") {
               const m = mapInnerTubePlaylist(originBase, n.data);
               if (m && !seenPl.has(m.playlistId)) { seenPl.add(m.playlistId); playlists.push(m); }
+            } else if (n.type === "radioRenderer") {
+              const m = mapMixOrPlaylist(originBase, "radioRenderer", n.data);
+              if (m && !seenPl.has(m.playlistId)) { seenPl.add(m.playlistId); playlists.push(m); }
             } else if (n.type === "lockupViewModel") {
               const ct = String(n.data?.contentType || "");
-              if (ct === "LOCKUP_CONTENT_TYPE_PLAYLIST" || ct === "LOCKUP_CONTENT_TYPE_PODCAST") {
-                const m = mapLockupPlaylist(originBase, n.data);
+              if (ct === "LOCKUP_CONTENT_TYPE_PLAYLIST" || ct === "LOCKUP_CONTENT_TYPE_PODCAST" || ct === "LOCKUP_CONTENT_TYPE_RADIO" || isMixPlaylistId(n.data?.contentId)) {
+                const m = mapMixOrPlaylist(originBase, "lockupViewModel", n.data);
                 if (m && !seenPl.has(m.playlistId)) { seenPl.add(m.playlistId); playlists.push(m); }
               } else {
                 const m = mapLockupVideo(originBase, n.data);
@@ -2959,16 +3318,21 @@ export default {
         });
       }
 
-      // 10. Full Playlist Expansion + Pagination (/api/playlists/:playlistId?continuation=...)
+      // 10. Full Playlist & Mix Expansion + Pagination (/api/playlists/:playlistId?v=...&continuation=...)
       const plMatch = path.match(/^\/api\/playlists\/([a-zA-Z0-9_-]+)$/);
       if (plMatch) {
         const plId = plMatch[1];
+        const startVid = (url.searchParams.get("v") || "").trim();
         const continuation = (url.searchParams.get("continuation") || "").trim();
         return cachedGet(request, ctx, 240, async () => {
+          if (!continuation && isMixPlaylistId(plId)) {
+            const mix = await fetchYouTubeMixQueue(plId, startVid, originBase, env);
+            return jsonResponse(mix, request, 200, 180);
+          }
           const body = continuation
             ? { continuation, context: WEB_CONTEXT }
             : { browseId: plId.startsWith("VL") ? plId : `VL${plId}`, context: WEB_CONTEXT };
-          const data = await ytInnerTube("browse", body, {}, 4800, true);
+          const data = await ytInnerTubeSmart("browse", body, env, 4800);
           const title =
             data?.metadata?.playlistMetadataRenderer?.title ||
             textOf(collectRenderers(data, ["playlistHeaderRenderer"])[0]?.data?.title) ||

@@ -43,6 +43,8 @@ export interface YouTubePlaylistCard {
   channel?: string;
   videosCount?: number;
   thumbnail?: string;
+  isMix?: boolean;
+  startVideoId?: string;
 }
 
 export interface YouTubeComment {
@@ -99,6 +101,7 @@ export interface YouTubeWatchMetadata {
   uploadDate?: string;
   chapters?: YouTubeChapter[];
   related: YouTubeVideoCard[];
+  relatedMixes?: YouTubePlaylistCard[];
   relatedContinuation?: string;
   commentsToken?: string;
 }
@@ -855,6 +858,7 @@ export async function fetchWatchDetails(
           ...d,
           videoId,
           related: Array.isArray(d.related) ? d.related : [],
+          relatedMixes: Array.isArray(d.relatedMixes) ? d.relatedMixes : [],
           relatedContinuation: d.relatedContinuation || "",
           commentsToken: d.commentsToken || "",
         };
@@ -932,29 +936,154 @@ export async function fetchTurboHomeFeed(
   queries: string[],
   region: string,
   userProxyUrl?: string
-): Promise<YouTubeVideoCard[]> {
+): Promise<{ items: YouTubeVideoCard[]; mixes: YouTubePlaylistCard[] }> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  if (!proxy) return [];
+  if (!proxy) return { items: [], mixes: [] };
   const subs = subChannelIds.slice(0, 4).join(",");
   const qsStr = queries.slice(0, 3).join("|");
-  const ck = `turbohome:${region}:${subs}:${qsStr.toLowerCase()}:${proxy}`;
-  const cached = cacheGet<YouTubeVideoCard[]>(ck);
-  if (cached && cached.length > 0) return cached;
+  const ck = `turbohome2:${region}:${subs}:${qsStr.toLowerCase()}:${proxy}`;
+  const cached = cacheGet<{ items: YouTubeVideoCard[]; mixes: YouTubePlaylistCard[] }>(ck);
+  if (cached && cached.items.length > 0) return cached;
 
   try {
     const params = new URLSearchParams({ region });
     if (subs) params.set("subs", subs);
     if (qsStr) params.set("queries", qsStr);
-    const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[] }>(
+    const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[]; mixes?: YouTubePlaylistCard[] }>(
       `${proxy}/api/home-feed?${params.toString()}`,
       5500
     );
     if (Array.isArray(d?.items) && d.items.length > 0) {
-      cacheSet(ck, d.items, 3 * 60 * 1000);
-      return d.items;
+      const out = { items: d.items, mixes: Array.isArray(d.mixes) ? d.mixes : [] };
+      cacheSet(ck, out, 3 * 60 * 1000);
+      return out;
     }
   } catch {}
-  return [];
+  return { items: [], mixes: [] };
+}
+
+export async function fetchYouTubeMix(
+  playlistId: string,
+  videoId?: string,
+  userProxyUrl?: string
+): Promise<{ playlistId: string; title: string; channel?: string; isMix: boolean; items: MediaItem[] } | null> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  if (!proxy) return null;
+  const pid = (playlistId || "auto").trim();
+  const vid = (videoId || "").trim();
+  const ck = `mix:${pid}:${vid}:${proxy}`;
+  const cached = cacheGet<{ playlistId: string; title: string; channel?: string; isMix: boolean; items: MediaItem[] }>(ck);
+  if (cached && cached.items.length > 0) return cached;
+
+  try {
+    const qs = vid ? `?v=${encodeURIComponent(vid)}` : "";
+    const d = await fetchJsonTimeout<{
+      playlistId?: string;
+      title?: string;
+      channel?: string;
+      isMix?: boolean;
+      items?: YouTubeVideoCard[];
+    }>(`${proxy}/api/mix/${encodeURIComponent(pid)}${qs}`, 6500);
+
+    if (Array.isArray(d?.items) && d.items.length > 0) {
+      const finalPid = d.playlistId || pid;
+      const out = {
+        playlistId: finalPid,
+        title: d.title || "میکس یوتیوب",
+        channel: d.channel || "YouTube Mix",
+        isMix: d.isMix !== false,
+        items: d.items.map((v) => videoCardToMediaItem(v, proxy, finalPid)),
+      };
+      cacheSet(ck, out, 4 * 60 * 1000);
+      return out;
+    }
+  } catch {}
+  return null;
+}
+
+export interface FullYouTubeAccountSyncResult {
+  ok: boolean;
+  hasCookie: boolean;
+  syncedAt?: number;
+  subscriptions: YouTubeChannelCard[];
+  playlists: YouTubePlaylistCard[];
+  watchLater: YouTubeVideoCard[];
+  likedVideos: YouTubeVideoCard[];
+  history: YouTubeVideoCard[];
+  mixes: YouTubePlaylistCard[];
+  homeVideos: YouTubeVideoCard[];
+  counts?: Record<string, number>;
+  error?: string;
+}
+
+export async function fetchFullYouTubeAccountSync(
+  userProxyUrl?: string
+): Promise<FullYouTubeAccountSyncResult> {
+  const empty: FullYouTubeAccountSyncResult = {
+    ok: false,
+    hasCookie: false,
+    subscriptions: [],
+    playlists: [],
+    watchLater: [],
+    likedVideos: [],
+    history: [],
+    mixes: [],
+    homeVideos: [],
+  };
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  if (!proxy) return empty;
+  try {
+    const d = await fetchJsonTimeout<Partial<FullYouTubeAccountSyncResult>>(`${proxy}/api/yt-account-sync`, 9500);
+    return {
+      ok: Boolean(d?.ok),
+      hasCookie: Boolean(d?.hasCookie),
+      syncedAt: d?.syncedAt,
+      counts: d?.counts,
+      subscriptions: Array.isArray(d?.subscriptions) ? d.subscriptions : [],
+      playlists: Array.isArray(d?.playlists) ? d.playlists : [],
+      watchLater: Array.isArray(d?.watchLater) ? d.watchLater : [],
+      likedVideos: Array.isArray(d?.likedVideos) ? d.likedVideos : [],
+      history: Array.isArray(d?.history) ? d.history : [],
+      mixes: Array.isArray(d?.mixes) ? d.mixes : [],
+      homeVideos: Array.isArray(d?.homeVideos) ? d.homeVideos : [],
+      error: d?.error,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export type YouTubeWriteActionPayload =
+  | { action: "like" | "unlike" | "watch_later_add" | "watch_later_remove"; videoId: string }
+  | { action: "subscribe" | "unsubscribe"; channelId: string }
+  | { action: "playlist_add" | "playlist_remove"; playlistId: string; videoId: string }
+  | { action: "playlist_create"; title: string; privacy?: "PRIVATE" | "UNLISTED" | "PUBLIC"; videoIds?: string[] };
+
+export async function sendYouTubeAccountAction(
+  payload: YouTubeWriteActionPayload,
+  userProxyUrl?: string
+): Promise<{ ok: boolean; playlistId?: string; reason?: string }> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  if (!proxy) return { ok: false, reason: "no_proxy" };
+  try {
+    const ctrl = new AbortController();
+    const tid = window.setTimeout(() => ctrl.abort(), 6500);
+    try {
+      const res = await fetch(`${proxy}/api/yt-action`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+        keepalive: true,
+      });
+      const d = (await res.json().catch(() => ({}))) as { ok?: boolean; playlistId?: string; reason?: string };
+      return { ok: Boolean(d?.ok), playlistId: d?.playlistId, reason: d?.reason };
+    } finally {
+      window.clearTimeout(tid);
+    }
+  } catch (e) {
+    return { ok: false, reason: String(e) };
+  }
 }
 
 
@@ -1200,18 +1329,21 @@ export async function fetchYouTubeChannel(
 
 export async function fetchYouTubePlaylistItems(
   playlistId: string,
-  userProxyUrl?: string
-): Promise<{ title: string; channel?: string; items: MediaItem[] } | null> {
+  userProxyUrl?: string,
+  startVideoId?: string
+): Promise<{ title: string; channel?: string; isMix?: boolean; items: MediaItem[] } | null> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const ck = `playlist:${playlistId}:${proxy}`;
-  const cached = cacheGet<{ title: string; channel?: string; items: MediaItem[] }>(ck);
+  const sv = (startVideoId || "").trim();
+  const ck = `playlist:${playlistId}:${sv}:${proxy}`;
+  const cached = cacheGet<{ title: string; channel?: string; isMix?: boolean; items: MediaItem[] }>(ck);
   if (cached) return cached;
 
   const now = Date.now();
   if (proxy) {
     try {
-      const d = await fetchJsonTimeout<{ title?: string; channel?: string; items?: YouTubeVideoCard[] }>(
-        `${proxy}/api/playlists/${encodeURIComponent(playlistId)}`,
+      const qs = sv ? `?v=${encodeURIComponent(sv)}` : "";
+      const d = await fetchJsonTimeout<{ title?: string; channel?: string; isMix?: boolean; items?: YouTubeVideoCard[] }>(
+        `${proxy}/api/playlists/${encodeURIComponent(playlistId)}${qs}`,
         6500
       );
       if (Array.isArray(d?.items) && d.items.length > 0) {
