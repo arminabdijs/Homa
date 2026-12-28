@@ -393,10 +393,11 @@ async function ytOAuthFetch<T>(
     ? [`${proxy}/api/yt-oauth/${subPath}`, `https://www.googleapis.com/youtube/v3/${subPath}`]
     : [`https://www.googleapis.com/youtube/v3/${subPath}`];
 
-  let lastErr: unknown = null;
+  let lastNetworkError: unknown = null;
   for (const targetUrl of urls) {
     const ctrl = new AbortController();
     const tid = window.setTimeout(() => ctrl.abort(), 8000);
+    let receivedResponse = false;
     try {
       const res = await fetch(targetUrl, {
         ...init,
@@ -407,20 +408,32 @@ async function ytOAuthFetch<T>(
         },
         signal: ctrl.signal,
       });
+      receivedResponse = true;
+
       if (res.status === 204) return {} as T;
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const msg = body?.error?.message || `HTTP ${res.status}`;
-        throw new Error(msg);
+        const message =
+          body?.error?.message ||
+          body?.message ||
+          (typeof body?.error === "string" ? body.error : "") ||
+          `HTTP ${res.status}`;
+        // An HTTP response is authoritative. Never replay a POST/DELETE against Google
+        // after the proxy has already returned an API error or quota response.
+        throw new Error(`YouTube API ${res.status}: ${message}`);
       }
       return body as T;
-    } catch (e) {
-      lastErr = e;
+    } catch (error) {
+      if (receivedResponse) throw error;
+      lastNetworkError = error;
     } finally {
       window.clearTimeout(tid);
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error("YouTube OAuth request failed");
+
+  throw lastNetworkError instanceof Error
+    ? lastNetworkError
+    : new Error("YouTube OAuth request failed");
 }
 
 /**
@@ -662,11 +675,20 @@ export async function fetchYouTubeOAuthPlaylistItems(
   }
   return out;
 }
+type YouTubeOAuthActionResult = {
+  ok: boolean;
+  playlistId?: string;
+  reason?: string;
+  addedVideoCount?: number;
+  failedVideoIds?: string[];
+  removedCount?: number;
+};
+
 async function sendYouTubeOAuthAction(
   accessToken: string,
   payload: YouTubeWriteActionPayload,
   userProxyUrl?: string
-): Promise<{ ok: boolean; playlistId?: string; reason?: string }> {
+): Promise<YouTubeOAuthActionResult> {
   try {
     if (payload.action === "like" || payload.action === "unlike") {
       const rating = payload.action === "like" ? "like" : "none";
@@ -678,8 +700,8 @@ async function sendYouTubeOAuthAction(
       );
       return { ok: true };
     }
+
     if (payload.action === "subscribe") {
-      // Make subscribe idempotent when the local cache is stale but YouTube already has this subscription.
       const existing = await ytOAuthFetch<{ items?: Array<{ id?: string }> }>(
         `subscriptions?part=id&mine=true&forChannelId=${encodeURIComponent(payload.channelId)}`,
         accessToken,
@@ -696,6 +718,7 @@ async function sendYouTubeOAuthAction(
       });
       return { ok: true };
     }
+
     if (payload.action === "unsubscribe") {
       const list = await ytOAuthFetch<{ items?: Array<{ id?: string }> }>(
         `subscriptions?part=id&mine=true&forChannelId=${encodeURIComponent(payload.channelId)}`,
@@ -707,21 +730,31 @@ async function sendYouTubeOAuthAction(
         await ytOAuthFetch(`subscriptions?id=${encodeURIComponent(subId)}`, accessToken, userProxyUrl, {
           method: "DELETE",
         });
-        return { ok: true };
       }
-      // Already unsubscribed on YouTube; treat the desired state as successful.
       return { ok: true };
     }
+
     if (payload.action === "playlist_add") {
-      const existing = await ytOAuthFetch<{
-        items?: Array<{ snippet?: { resourceId?: { videoId?: string } } }>;
-      }>(
-        `playlistItems?part=snippet&playlistId=${encodeURIComponent(payload.playlistId)}&videoId=${encodeURIComponent(payload.videoId)}&maxResults=50`,
-        accessToken,
-        userProxyUrl
-      );
-      if (existing.items?.some((item) => item.snippet?.resourceId?.videoId === payload.videoId)) {
-        return { ok: true };
+      let pageToken = "";
+      const seenPageTokens = new Set<string>();
+      for (let page = 0; page < 100; page++) {
+        const qs = new URLSearchParams({
+          part: "snippet",
+          playlistId: payload.playlistId,
+          videoId: payload.videoId,
+          maxResults: "50",
+          ...(pageToken ? { pageToken } : {}),
+        });
+        const existing = await ytOAuthFetch<{
+          nextPageToken?: string;
+          items?: Array<{ snippet?: { resourceId?: { videoId?: string } } }>;
+        }>(`playlistItems?${qs.toString()}`, accessToken, userProxyUrl);
+        if (existing.items?.some((item) => item.snippet?.resourceId?.videoId === payload.videoId)) {
+          return { ok: true };
+        }
+        if (!existing.nextPageToken || seenPageTokens.has(existing.nextPageToken)) break;
+        seenPageTokens.add(existing.nextPageToken);
+        pageToken = existing.nextPageToken;
       }
 
       await ytOAuthFetch("playlistItems?part=snippet", accessToken, userProxyUrl, {
@@ -736,21 +769,41 @@ async function sendYouTubeOAuthAction(
       });
       return { ok: true };
     }
+
     if (payload.action === "playlist_remove") {
-      const list = await ytOAuthFetch<{
-        items?: Array<{ id?: string; snippet?: { resourceId?: { videoId?: string } } }>;
-      }>(
-        `playlistItems?part=id,snippet&playlistId=${encodeURIComponent(payload.playlistId)}&videoId=${encodeURIComponent(payload.videoId)}&maxResults=50`,
-        accessToken,
-        userProxyUrl
-      );
-      const itemId = list.items?.find((item) => item.snippet?.resourceId?.videoId === payload.videoId)?.id;
-      if (!itemId) return { ok: true };
-      await ytOAuthFetch(`playlistItems?id=${encodeURIComponent(itemId)}`, accessToken, userProxyUrl, {
-        method: "DELETE",
-      });
-      return { ok: true };
+      const itemIds: string[] = [];
+      let pageToken = "";
+      const seenPageTokens = new Set<string>();
+      for (let page = 0; page < 100; page++) {
+        const qs = new URLSearchParams({
+          part: "id,snippet",
+          playlistId: payload.playlistId,
+          videoId: payload.videoId,
+          maxResults: "50",
+          ...(pageToken ? { pageToken } : {}),
+        });
+        const list = await ytOAuthFetch<{
+          nextPageToken?: string;
+          items?: Array<{ id?: string; snippet?: { resourceId?: { videoId?: string } } }>;
+        }>(`playlistItems?${qs.toString()}`, accessToken, userProxyUrl);
+        for (const item of list.items || []) {
+          if (item.id && item.snippet?.resourceId?.videoId === payload.videoId) {
+            itemIds.push(item.id);
+          }
+        }
+        if (!list.nextPageToken || seenPageTokens.has(list.nextPageToken)) break;
+        seenPageTokens.add(list.nextPageToken);
+        pageToken = list.nextPageToken;
+      }
+
+      for (const itemId of itemIds) {
+        await ytOAuthFetch(`playlistItems?id=${encodeURIComponent(itemId)}`, accessToken, userProxyUrl, {
+          method: "DELETE",
+        });
+      }
+      return { ok: true, removedCount: itemIds.length };
     }
+
     if (payload.action === "playlist_create") {
       const created = await ytOAuthFetch<{ id?: string }>("playlists?part=snippet,status", accessToken, userProxyUrl, {
         method: "POST",
@@ -761,27 +814,45 @@ async function sendYouTubeOAuthAction(
         }),
       });
       const newPid = created.id || "";
-      if (newPid && payload.videoIds?.length) {
-        for (const vid of payload.videoIds.slice(0, 20)) {
+      if (!newPid) return { ok: false, reason: "YouTube پلی‌لیست را ساخت، اما شناسه‌ای برنگرداند." };
+
+      const videoIds = Array.from(new Set((payload.videoIds || []).filter((id) => /^[a-zA-Z0-9_-]{11}$/.test(id)))).slice(0, 20);
+      let addedVideoCount = 0;
+      const failedVideoIds: string[] = [];
+      for (const videoId of videoIds) {
+        try {
           await ytOAuthFetch("playlistItems?part=snippet", accessToken, userProxyUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              snippet: { playlistId: newPid, resourceId: { kind: "youtube#video", videoId: vid } },
+              snippet: { playlistId: newPid, resourceId: { kind: "youtube#video", videoId } },
             }),
-          }).catch(() => {});
+          });
+          addedVideoCount++;
+        } catch {
+          failedVideoIds.push(videoId);
         }
       }
-      return { ok: Boolean(newPid), playlistId: newPid };
+
+      return {
+        ok: true,
+        playlistId: newPid,
+        addedVideoCount,
+        failedVideoIds,
+        reason: failedVideoIds.length
+          ? `${failedVideoIds.length} ویدیو از ${videoIds.length} ویدیو به پلی‌لیست اضافه نشد.`
+          : undefined,
+      };
     }
-  } catch (e) {
+  } catch (error) {
     return {
       ok: false,
-      reason: e instanceof Error ? e.message : "درخواست به YouTube API ناموفق بود.",
+      reason: error instanceof Error ? error.message : "درخواست به YouTube API ناموفق بود.",
     };
   }
   return { ok: false, reason: "این عملیات در نسخه فعلی پشتیبانی نمی‌شود." };
 }
+
 async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T> {
   const ctrl = new AbortController();
   const id = window.setTimeout(() => ctrl.abort(), timeoutMs);
@@ -1540,7 +1611,7 @@ export type YouTubeWriteActionPayload =
 export async function sendYouTubeAccountAction(
   payload: YouTubeWriteActionPayload,
   userProxyUrl?: string
-): Promise<{ ok: boolean; playlistId?: string; reason?: string }> {
+): Promise<YouTubeOAuthActionResult> {
   // The official Data API does not expose the system-managed Watch Later playlist.
   if (payload.action === "watch_later_add" || payload.action === "watch_later_remove") {
     return { ok: false, reason: "watch_later_unsupported" };
