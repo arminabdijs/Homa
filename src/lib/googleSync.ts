@@ -294,14 +294,22 @@ function requestToken(promptMode = "", scopeStr = GOOGLE_BASIC_SCOPES): Promise<
 
       return await new Promise<string>((resolve, reject) => {
         let settled = false;
+        let authTimeoutId: number | null = null;
         const finish = (error?: Error, token?: string) => {
           if (settled) return;
           settled = true;
+          if (authTimeoutId !== null) window.clearTimeout(authTimeoutId);
           if (error) reject(error);
           else resolve(token || "");
         };
 
+        authTimeoutId = window.setTimeout(
+          () => finish(new Error("درخواست مجوز گوگل بیش از حد طول کشید. پنجره ورود را ببندید و دوباره تلاش کنید.")),
+          120_000
+        );
+
         client.callback = (resp) => {
+          if (settled) return;
           if (resp.error || !resp.access_token) {
             finish(new Error(resp.error_description || resp.error || "ورود با گوگل تکمیل نشد."));
             return;
@@ -327,6 +335,7 @@ function requestToken(promptMode = "", scopeStr = GOOGLE_BASIC_SCOPES): Promise<
         };
 
         client.error_callback = (err) => {
+          if (settled) return;
           finish(new Error(err?.message || "پنجره ورود گوگل بسته شد."));
         };
 
