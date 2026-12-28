@@ -950,7 +950,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (cancelled) return;
           const hasPlayable = Boolean(resolved.videoUrl || resolved.audioUrl || resolved.hlsUrl);
           setRelayBypassing(false);
-          if (!hasPlayable && forceRelayForVid === vid) {
+          if (!hasPlayable && wantRelayStream) {
             setRelayErrorMsg(
               resolved.relayError ||
               "سرور رله نتوانست استریم قابل پخش برگرداند."
@@ -973,9 +973,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         })
         .catch((error: unknown) => {
           if (!cancelled) {
-            const wasAutoBypass = forceRelayForVid === vid;
+            const relayWasRequested = wantRelayStream;
             setRelayBypassing(false);
-            if (wasAutoBypass) {
+            if (relayWasRequested) {
               setRelayErrorMsg(
                 error instanceof Error
                   ? error.message.slice(0, 220)
