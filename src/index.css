@@ -491,6 +491,31 @@ input[type="range"].sb-range::-webkit-slider-thumb {
   }
 }
 
+/* When the browser cannot lock screen orientation, rotate the complete player
+   surface into landscape dimensions (the video itself remains contain / uncropped). */
+.sb-player-shell.sb-player-pseudo-fullscreen.sb-player-landscape-pseudo-fullscreen {
+  position: fixed !important;
+  inset: auto !important;
+  left: 50% !important;
+  top: 50% !important;
+  right: auto !important;
+  bottom: auto !important;
+  width: 100vh !important;
+  height: 100vw !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  margin: 0 !important;
+  transform: translate(-50%, -50%) rotate(90deg) !important;
+  transform-origin: center center !important;
+}
+
+@supports (height: 100dvh) {
+  .sb-player-shell.sb-player-pseudo-fullscreen.sb-player-landscape-pseudo-fullscreen {
+    width: 100dvh !important;
+    height: 100dvw !important;
+  }
+}
+
 /* Sleek visible horizontal X-axis scrollbar for category tags, tracks & mixes rails */
 .sb-x-scroll {
   scrollbar-width: thin;
