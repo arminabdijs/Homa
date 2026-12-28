@@ -156,7 +156,13 @@ function formatYtQualityLabel(code: string): string {
 function loadSavedYtQuality(): string {
   try {
     const v = localStorage.getItem(YT_PREF_QUALITY_KEY);
-    if (v && (v === "auto" || YT_QUALITY_LABELS[v])) return v;
+    // "auto" was the old implicit default. Migrate that legacy value to 720p;
+    // users can still explicitly select Auto again from the quality menu.
+    if (v === "auto") {
+      localStorage.setItem(YT_PREF_QUALITY_KEY, "hd720");
+      return "hd720";
+    }
+    if (v && YT_QUALITY_LABELS[v]) return v;
   } catch {}
   return "hd720";
 }
@@ -1904,7 +1910,25 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
 
-    // Always request landscape orientation, regardless of the source video's aspect ratio.
+    const startsPortrait = window.innerHeight > window.innerWidth;
+    let orientationLocked = false;
+    const orientation = getScreenOrientationLock();
+
+    // On portrait phones use our own rotated landscape canvas. This avoids
+    // relying on Screen Orientation API support, which mobile browsers often reject.
+    if (startsPortrait) {
+      setIsPseudoFullscreen(true);
+      setNeedsLandscapeHint(false);
+      try {
+        await orientation?.lock?.("landscape");
+        portraitLockRequestedRef.current = true;
+        orientationLocked = true;
+      } catch {
+        portraitLockRequestedRef.current = false;
+      }
+      return;
+    }
+
     try {
       if (el.requestFullscreen) await el.requestFullscreen();
       else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
@@ -1912,30 +1936,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     } catch {
       setIsPseudoFullscreen(true);
     }
-
     const enteredNativeFullscreen = Boolean(
       document.fullscreenElement ||
       (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement
     );
     if (!enteredNativeFullscreen) setIsPseudoFullscreen(true);
-
-    let orientationLocked = false;
-    const orientation = getScreenOrientationLock();
-    if (orientation?.lock) {
-      try {
-        await orientation.lock("landscape");
-        portraitLockRequestedRef.current = true;
-        orientationLocked = true;
-      } catch {
-        portraitLockRequestedRef.current = false;
-      }
+    try {
+      await orientation?.lock?.("landscape");
+      portraitLockRequestedRef.current = true;
+      orientationLocked = true;
+    } catch {
+      portraitLockRequestedRef.current = false;
     }
-
-    // A web page cannot physically rotate a device when the browser rejects orientation locking.
-    // Keep the fullscreen canvas upright, show the full video frame, and request manual rotation.
-    setNeedsLandscapeHint(window.innerHeight > window.innerWidth && !orientationLocked);
-    if (window.innerWidth > window.innerHeight) setNeedsLandscapeHint(false);
-    if (!enteredNativeFullscreen) setIsPseudoFullscreen(true);
+    setNeedsLandscapeHint(false);
   };
 
   const getCurrentSec = (): number => {
@@ -3063,8 +3076,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       position: "absolute",
                       left: "50%",
                       top: "50%",
-                      width: playerStageSize.width > 0 ? `${Math.floor(iframeFitWidth)}px` : "100%",
-                      height: playerStageSize.height > 0 ? `${Math.floor(iframeFitHeight)}px` : "100%",
+                      width: playerStageSize.width > 0 ? `${Math.ceil(Math.max(playerStageSize.width, playerStageSize.height * (16 / 9)))}px` : "100%",
+                      height: playerStageSize.height > 0 ? `${Math.ceil(Math.max(playerStageSize.height, playerStageSize.width * (9 / 16)))}px` : "100%",
                       transform: "translate(-50%, -50%)",
                       pointerEvents: "none",
                     }
