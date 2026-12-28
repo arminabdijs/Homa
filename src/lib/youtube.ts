@@ -12,6 +12,7 @@ export interface ParsedYouTubeInput {
 }
 
 export interface YouTubeVideoCard {
+  type?: "video";
   videoId: string;
   title: string;
   channel: string;
@@ -23,6 +24,8 @@ export interface YouTubeVideoCard {
   thumbnail: string;
   views?: number;
   uploadedText?: string;
+  watchedPercent?: number;
+  watchedSec?: number;
   shortDescription?: string;
 }
 
