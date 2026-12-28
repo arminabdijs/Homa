@@ -45,7 +45,7 @@ import {
   uid,
 } from "../lib/storage";
 import { connectYouTubeAccount, getStoredProfile, getYouTubeAccessToken, hasYouTubeAccess, initGoogleSync, scheduleGooglePush, signInGoogle, signOutGoogle, subscribeYouTubeAuth } from "../lib/googleSync";
-import { getUniversalUser, initUniversalAuth, loginUniversalAccount, logoutUniversalAccount, registerUniversalAccount, scheduleUniversalPush } from "../lib/universalAuth";
+import { flushUniversalCloudNow, getUniversalUser, initUniversalAuth, loginUniversalAccount, logoutUniversalAccount, registerUniversalAccount, scheduleUniversalPush } from "../lib/universalAuth";
 import { playAlarmLoop, stopAlarm } from "../lib/audio";
 import { deleteLocalMediaFile } from "../lib/mediaVault";
 import { fetchYouTubeOAuthSync, sendYouTubeAccountAction, videoCardToMediaItem, type FullYouTubeAccountSyncResult } from "../lib/youtube";
@@ -61,7 +61,7 @@ let lastPlaybackProgressSyncAt = 0;
 let playbackProgressSyncDirty = false;
 let playbackProgressSyncLifecycleInstalled = false;
 
-function flushPlaybackProgressSync() {
+function flushPlaybackProgressSync(keepalive = false) {
   if (playbackProgressSyncTimer !== null) {
     window.clearTimeout(playbackProgressSyncTimer);
     playbackProgressSyncTimer = null;
@@ -69,6 +69,14 @@ function flushPlaybackProgressSync() {
   if (!playbackProgressSyncDirty) return;
   playbackProgressSyncDirty = false;
   lastPlaybackProgressSyncAt = Date.now();
+
+  if (keepalive) {
+    // Start the cross-device write while the page is still visible to the browser lifecycle.
+    void flushUniversalCloudNow(true);
+    scheduleGooglePush();
+    return;
+  }
+
   scheduleUniversalPush();
   scheduleGooglePush();
 }
@@ -93,11 +101,11 @@ function installPlaybackProgressSyncLifecycle() {
   if (playbackProgressSyncLifecycleInstalled) return;
   playbackProgressSyncLifecycleInstalled = true;
   const flushWhenLeaving = () => {
-    if (document.visibilityState === "hidden") flushPlaybackProgressSync();
+    if (document.visibilityState === "hidden") flushPlaybackProgressSync(true);
   };
   document.addEventListener("visibilitychange", flushWhenLeaving);
-  window.addEventListener("pagehide", flushPlaybackProgressSync);
-  window.addEventListener("beforeunload", flushPlaybackProgressSync);
+  window.addEventListener("pagehide", () => flushPlaybackProgressSync(true));
+  window.addEventListener("beforeunload", () => flushPlaybackProgressSync(true));
 }
 
 function saveTimerSnapshot(t: TimerState) {
