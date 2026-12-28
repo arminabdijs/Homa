@@ -6276,6 +6276,22 @@ export const YouTubeView: React.FC = () => {
               <p className="text-xs text-ink-2 leading-6 mt-1">
                 درصد پیشرفت و آخرین موقعیت پخش ویدیوهایی که داخل پلیر مدار اجرا می‌کنید، در خود مدار ذخیره می‌شود. برای همگام‌سازی این داده‌ها بین لپ‌تاپ و گوشی باید با «حساب ابری مدار» وارد شوید؛ حساب محلی فقط روی همین دستگاه ذخیره می‌شود. مجوز OAuth یوتیوب به هر دستگاه منتقل نمی‌شود؛ هر دستگاه برای خواندن اطلاعات یا انجام عملیات مستقیم روی حساب YouTube باید جداگانه به گوگل متصل و مجوزهای لازم را دریافت کند. API رسمی یوتیوب امکان خواندن تاریخچهٔ خصوصی حساب یا ثبت درصد و موقعیت دلخواه تماشا در آن تاریخچه را نمی‌دهد. برای واردکردن سابقهٔ قدیمی، فایل <code className="px-1.5 py-0.5 rounded bg-surface-2 font-en" dir="ltr">watch-history.json</code> را از <span className="font-en" dir="ltr">takeout.google.com</span> دریافت و اینجا بارگذاری کنید؛ این فایل سابقهٔ ثبت‌شده را می‌آورد، نه درصد تماشا.
               </p>
+
+              <div className="mt-2 rounded-xl border border-line bg-app/70 px-3 py-2 text-[11px] leading-5 text-ink-2">
+                {universalUser?.mode === "cloud" ? (
+                  <>
+                    <span className="font-bold text-ok">حساب ابری فعال:</span>{" "}
+                    <span dir="ltr" className="font-en">{universalUser.identifier}</span>
+                    {" — "}
+                    پیشرفت پخش در این حساب ذخیره و روی دستگاه‌های دیگری که با همین حساب ابری وارد شوند بازیابی می‌شود.
+                  </>
+                ) : (
+                  <>
+                    <span className="font-bold text-warn">همگام‌سازی بین دستگاه‌ها فعال نیست.</span>{" "}
+                    حساب فعلی محلی است یا هنوز به حساب ابری متصل نشده‌اید. برای دیدن پیشرفت لپ‌تاپ در گوشی، در هر دو دستگاه با یک حساب ابری مدار وارد شوید.
+                  </>
+                )}
+              </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
