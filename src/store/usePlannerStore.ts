@@ -54,6 +54,48 @@ import { decryptPayload, isEncryptedEnvelope, safeJsonParse } from "../lib/secur
 const TIMER_STORAGE_KEY = "sb_os_v2_timer";
 const pendingYouTubeAccountActions = new Set<string>();
 
+// Playback progress is written locally at the player cadence, but cloud sync is throttled.
+// This prevents every 10–12 second player tick from triggering a full-state upload to two providers.
+let playbackProgressSyncTimer: number | null = null;
+let lastPlaybackProgressSyncAt = 0;
+let playbackProgressSyncLifecycleInstalled = false;
+
+function flushPlaybackProgressSync() {
+  if (playbackProgressSyncTimer !== null) {
+    window.clearTimeout(playbackProgressSyncTimer);
+    playbackProgressSyncTimer = null;
+  }
+  lastPlaybackProgressSyncAt = Date.now();
+  scheduleUniversalPush();
+  scheduleGooglePush();
+}
+
+function schedulePlaybackProgressSync(force = false) {
+  const minimumIntervalMs = 30_000;
+  const remainingMs = minimumIntervalMs - (Date.now() - lastPlaybackProgressSyncAt);
+  if (force || remainingMs <= 0) {
+    flushPlaybackProgressSync();
+    return;
+  }
+  if (playbackProgressSyncTimer === null) {
+    playbackProgressSyncTimer = window.setTimeout(
+      flushPlaybackProgressSync,
+      remainingMs
+    );
+  }
+}
+
+function installPlaybackProgressSyncLifecycle() {
+  if (playbackProgressSyncLifecycleInstalled) return;
+  playbackProgressSyncLifecycleInstalled = true;
+  const flushWhenLeaving = () => {
+    if (document.visibilityState === "hidden") flushPlaybackProgressSync();
+  };
+  document.addEventListener("visibilitychange", flushWhenLeaving);
+  window.addEventListener("pagehide", flushPlaybackProgressSync);
+  window.addEventListener("beforeunload", flushPlaybackProgressSync);
+}
+
 function saveTimerSnapshot(t: TimerState) {
   try {
     localStorage.setItem(
@@ -518,6 +560,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     },
 
     async boot() {
+      installPlaybackProgressSyncLifecycle();
       const loaded = await loadInitialState();
       setPreferredTimezone(loaded.settings.timezone || "auto");
 
@@ -1984,10 +2027,20 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       const cur = get().data.youtubeWatchProgress?.[videoId];
       const cleanProg = Math.max(0, Math.floor(progressSec));
       const cleanDur = Math.max(0, Math.floor(durationSec || cur?.durationSec || 0));
-      const pct = cleanDur > 0 ? Math.min(100, Math.max(cleanProg > 0 ? 1 : 0, Math.round((cleanProg / cleanDur) * 100))) : cur?.percentWatched || 0;
+      const pct = cleanDur > 0
+        ? Math.min(100, Math.max(cleanProg > 0 ? 1 : 0, Math.round((cleanProg / cleanDur) * 100)))
+        : cur?.percentWatched || 0;
       const completed = cleanDur > 20 && pct >= 90;
-      // Skip redundant writes (< 10s delta unless completion flipped) to keep 60fps playback silky smooth!
-      if (cur && Math.abs(cur.progressSec - cleanProg) < 10 && (cur.durationSec || 0) === cleanDur && Boolean(cur.completed) === completed) return;
+
+      // Avoid redundant player-tick state writes; completion/replay transitions are never suppressed.
+      if (
+        cur &&
+        Math.abs(cur.progressSec - cleanProg) < 10 &&
+        (cur.durationSec || 0) === cleanDur &&
+        Boolean(cur.completed) === completed
+      ) {
+        return;
+      }
 
       commit((d) => {
         if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
@@ -1998,11 +2051,15 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           durationSec: cleanDur,
           percentWatched: completed ? 100 : pct,
           watchedAt: Date.now(),
-          completed: completed || Boolean(prev?.completed),
+          // The newest playback position is authoritative. Rewinding a completed video must reset completion.
+          completed,
           fromYouTubeImport: prev?.fromYouTubeImport,
         };
         d.youtubeWatchProgress[videoId] = entry;
-      });
+      }, { sync: false });
+
+      // Sync completion immediately; otherwise coalesce player progress into at most one upload per 30s.
+      schedulePlaybackProgressSync(completed && !Boolean(cur?.completed));
     },
 
     importTakeoutHistory(entries) {
