@@ -133,6 +133,7 @@ export interface ResolvedYouTubeStream {
   subtitles?: Array<{ label: string; code: string; url: string }>;
   related?: YouTubeVideoCard[];
   embedUrl: string;
+  relayError?: string;
 }
 
 // =========================================================================
@@ -731,7 +732,19 @@ async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T> {
   try {
     // Pure header-free GET -> CORS Simple Request (ZERO OPTIONS preflight -> 2x faster TTFB!)
     const res = await fetch(url, { signal: ctrl.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      const body = await res.clone().json().catch(() => ({}));
+      const detail =
+        body?.message ||
+        body?.reason ||
+        body?.error?.message ||
+        (typeof body?.error === "string" ? body.error : "");
+      throw new Error(
+        detail
+          ? `HTTP ${res.status}: ${String(detail).slice(0, 220)}`
+          : `HTTP ${res.status}`
+      );
+    }
     return (await res.json()) as T;
   } finally {
     window.clearTimeout(id);
@@ -1904,7 +1917,8 @@ export async function resolveYouTubePlayable(
     if (cached) return cached;
   }
 
-  // Primary: Cloudflare Worker v3.0 (already races 3 InnerTube clients + Piped/Invidious!)
+  // Primary: Cloudflare Worker resolves and verifies multiple stream providers server-side.
+  // Keep its failure diagnostic; silently falling back to the same blocked iframe hid the real cause.
   if (proxy) {
     try {
       const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
@@ -1941,9 +1955,19 @@ export async function resolveYouTubePlayable(
         cacheSet(ck, out, 4 * 60 * 1000);
         return out;
       }
-    } catch {}
-    // Do NOT waste another 6s stalling on blocked browser Piped calls if Worker already tried them!
-    return baseFallback;
+
+      return {
+        ...baseFallback,
+        relayError: "سرور رله پاسخ داد، اما برای این ویدئو هیچ آدرس صوتی، تصویری یا HLS قابل پخشی پیدا نکرد.",
+      };
+    } catch (error) {
+      return {
+        ...baseFallback,
+        relayError: error instanceof Error
+          ? error.message.slice(0, 220)
+          : "اتصال به سرور رله ناموفق بود.",
+      };
+    }
   }
 
   // Only if NO Cloudflare Worker is configured at all: try public Piped instances
