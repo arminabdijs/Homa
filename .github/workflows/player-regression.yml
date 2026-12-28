@@ -1,0 +1,45 @@
+name: Player Regression Guard
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/components/media/SmartMediaPlayer.tsx"
+      - "src/index.css"
+      - "cloudflare-worker/**"
+      - "package.json"
+      - ".github/workflows/player-regression.yml"
+  push:
+    branches: ["fix/adaptive-playback-portrait-fullscreen"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: player-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Check Cloudflare Worker syntax
+        run: node --check cloudflare-worker/yt-proxy.js
+
+      - name: Frontend TypeScript diagnostics (advisory)
+        run: npm run typecheck
+        continue-on-error: true
