@@ -532,6 +532,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const mpShuffle = usePlannerStore((s) => s.mediaPlayer.shuffle);
   const mpRepeat = usePlannerStore((s) => s.mediaPlayer.repeat);
   const mpAudioOnly = usePlannerStore((s) => s.mediaPlayer.audioOnly);
+  const savedWatchProgress = usePlannerStore((s) =>
+    item.videoId ? s.data.youtubeWatchProgress?.[item.videoId] : undefined
+  );
 
   const recordVideoWatchProgress = usePlannerStore((s) => s.recordVideoWatchProgress);
   const addToast = usePlannerStore((s) => s.addToast);
@@ -706,6 +709,33 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         ? Math.floor(saved.progressSec)
         : 0;
   }
+
+  // A first cloud pull may complete after this player has already mounted on a new device.
+  // Apply that newly-arrived resume point only before playback has actually started.
+  useEffect(() => {
+    if (!item.videoId || !savedWatchProgress || savedWatchProgress.completed) return;
+    if (hasRealVideoStarted || curTimeRef.current > 2.5) return;
+    const duration = savedWatchProgress.durationSec || durRef.current || item.durationSec || 0;
+    const progress = Math.floor(savedWatchProgress.progressSec || 0);
+    if (
+      progress <= 5 ||
+      (duration > 0 && progress >= duration - 12) ||
+      progress <= resumeStartRef.current + 2
+    ) return;
+
+    resumeStartRef.current = progress;
+    curTimeRef.current = progress;
+    lastMainTimeRef.current = progress;
+    setReloadTick((tick) => tick + 1);
+  }, [
+    item.videoId,
+    item.durationSec,
+    savedWatchProgress?.watchedAt,
+    savedWatchProgress?.progressSec,
+    savedWatchProgress?.durationSec,
+    savedWatchProgress?.completed,
+    hasRealVideoStarted,
+  ]);
 
   const sendYtCommand = (func: string, args: unknown[] = []) => {
     const win = ytIframeRef.current?.contentWindow;
@@ -2352,6 +2382,28 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               <Loader2 className="w-4 h-4 animate-spin text-accent" />
               <span>{relayBypassing ? "در حال دور زدن محدودیت Embed از طریق سرور رله..." : "در حال اتصال به پخش..."}</span>
             </div>
+          </div>
+        )}
+
+        {needsUserPlay && !useOfficialEmbed && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/45">
+            <button
+              type="button"
+              onClick={async () => {
+                const media = activeMediaEl();
+                if (!media) return;
+                try {
+                  await media.play();
+                  setNeedsUserPlay(false);
+                } catch {
+                  setNeedsUserPlay(true);
+                }
+              }}
+              className="h-11 px-5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-sm font-bold inline-flex items-center gap-2 shadow-xl"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              شروع پخش
+            </button>
           </div>
         )}
 
