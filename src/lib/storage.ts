@@ -224,7 +224,7 @@ export function createDefaultState(): PlannerState {
       showGregorian: true,
       timezone: "auto",
       ytProxyUrl: "",
-      ytMode: "direct",
+      ytMode: "proxy",
       arenaUid: "",
       dailyStudyGoalMin: 240,
       examTitle: "",
@@ -584,6 +584,8 @@ export function normalizeState(raw: any): PlannerState {
     settings: {
       ...def.settings,
       ...(raw.settings || {}),
+      // Native relay playback is the default engine; the iframe is a last-resort fallback.
+      ytMode: "proxy",
       theme:
         raw.settings?.theme === "light" || raw.settings?.theme === "nordic" || raw.settings?.theme === "sand"
           ? "light"

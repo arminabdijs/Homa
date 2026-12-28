@@ -689,8 +689,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   loopARef.current = loopA;
   loopBRef.current = loopB;
 
-  const ytMode: YouTubeEngineMode = ytModeSetting || "direct";
-  const wantRelayStream = ytMode === "proxy" || (Boolean(item.videoId) && forceRelayForVid === item.videoId);
+  const ytMode: YouTubeEngineMode = ytModeSetting || "proxy";
+  const wantRelayStream = item.kind === "youtube" || ytMode === "proxy" || (Boolean(item.videoId) && forceRelayForVid === item.videoId);
   const posterThumb = item.videoId
     ? getFastThumbnailUrl(item.videoId, wantRelayStream ? "proxy" : "direct", ytProxyUrl, true)
     : item.thumbnail || "";
@@ -917,17 +917,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const vid = item.videoId;
 
       if (!wantRelayStream) {
-        setYtStream({
-          source: "direct-embed",
-          videoId: vid,
-          title: item.title,
-          channel: item.channel || "",
-          durationSec: item.durationSec || 0,
-          thumbnail: posterThumb,
-          qualities: [],
-          related: [],
-          embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current),
-        });
+        setRelayErrorMsg("پخش ویدیوهای YouTube فقط از مسیر Native سرور انجام می‌شود.");
+        setEmbedErrorCode(150);
         setLoading(false);
         return;
       }
@@ -938,7 +929,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setSubtitleTracks(preResolvedStream.subtitles);
           setCaptionsFetched(true);
         }
-        if (preResolvedStream.hlsUrl && !preResolvedStream.videoUrl) setPreferHls(true);
+        if (preResolvedStream.hlsUrl) setPreferHls(true);
         else if (preResolvedStream.videoUrl) setSelectedQualityUrl(preResolvedStream.videoUrl);
         setLoading(false);
         return;
@@ -964,40 +955,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setSubtitleTracks(resolved.subtitles);
             setCaptionsFetched(true);
           }
-          if (resolved.hlsUrl && (!resolved.videoUrl || resolved.engine === "auth-web-safari" || resolved.engine === "anon-ios-hls")) {
-            setPreferHls(true);
-          } else if (resolved.videoUrl) {
-            setSelectedQualityUrl(resolved.videoUrl);
-          }
+          // Prefer the adaptive manifest whenever available so quality selection maps to
+          // an actual HLS rendition rather than a cosmetic YouTube iframe preference.
+          if (resolved.hlsUrl) setPreferHls(true);
+          else if (resolved.videoUrl) setSelectedQualityUrl(resolved.videoUrl);
           onResolvedStream?.(resolved);
         })
         .catch((error: unknown) => {
-          if (!cancelled) {
-            const relayWasRequested = wantRelayStream;
-            setRelayBypassing(false);
-            if (relayWasRequested) {
-              setRelayErrorMsg(
-                error instanceof Error
-                  ? error.message.slice(0, 220)
-                  : "درخواست سرور رله ناموفق بود."
-              );
-              setForceRelayForVid(null);
-              setEmbedErrorCode(150);
-              return;
-            }
-            // Silent graceful fallback to instant Official Embed
-            setYtStream({
-              source: "direct-embed",
-              videoId: vid,
-              title: item.title,
-              channel: item.channel || "",
-              durationSec: item.durationSec || 0,
-              thumbnail: posterThumb,
-              qualities: [],
-              related: [],
-              embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current),
-            });
-          }
+          if (cancelled) return;
+          setRelayBypassing(false);
+          setRelayErrorMsg(
+            error instanceof Error
+              ? error.message.slice(0, 220)
+              : "درخواست سرور رله ناموفق بود."
+          );
+          setEmbedErrorCode(150);
         })
         .finally(() => {
           if (!cancelled) setLoading(false);
@@ -1120,9 +1092,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const useNativeYtVideo = Boolean(
     isYouTube && wantRelayStream && ((!mpAudioOnly && (ytHasDirectVideo || ytHasHls)) || useHlsPlayback)
   );
-  const useOfficialEmbed = Boolean(
-    isYouTube && !loading && !useNativeYtAudio && !useNativeYtVideo && Boolean(item.videoId)
-  );
+  // Quality selection is bound to the active HLS rendition and never to iframe preferences.
+  // Cross-origin YouTube iframe controls cannot be reliably hidden or replaced.
+  // YouTube items must use our native HTML5/HLS renderer exclusively.
+  const useOfficialEmbed = false;
 
   const isNativeElement = isLocalOrDirectAudio || isLocalOrDirectVideo || useNativeYtAudio || useNativeYtVideo;
   const hasControllablePlayer = isNativeElement || useOfficialEmbed;
@@ -1507,7 +1480,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const { default: Hls } = await import("hls.js");
       if (cancelled) return;
       if (Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: false, lowLatencyMode: false, backBufferLength: 60, maxBufferLength: 30 });
+        const hls = new Hls({ enableWorker: true, lowLatencyMode: false, capLevelToPlayerSize: false, backBufferLength: 30, maxBufferLength: 30, maxMaxBufferLength: 60, maxBufferHole: 0.5, startLevel: -1 });
         hlsRef.current = hls;
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
@@ -1523,10 +1496,42 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           });
           lvls.sort((a, b) => parseInt(b.label, 10) - parseInt(a.label, 10));
           setHlsLevels(lvls);
+
+          // Apply saved quality to a real manifest rendition.
+          const targetHeightByCode: Record<string, number> = {
+            hd2160: 2160, hd1440: 1440, hd1080: 1080, hd720: 720,
+            large: 480, medium: 360, small: 240, tiny: 144,
+          };
+          const targetHeight = targetHeightByCode[ytPrefQualityRef.current];
+          if (targetHeight) {
+            const candidates = (data.levels || [])
+              .map((level, index) => ({ index, height: Number(level.height) || 0 }))
+              .filter((level) => level.height > 0);
+            const chosen =
+              candidates.find((level) => level.height === targetHeight) ||
+              candidates.filter((level) => level.height <= targetHeight).sort((x, y) => y.height - x.height)[0] ||
+              candidates.sort((x, y) => x.height - y.height)[0];
+            if (chosen) {
+              hls.currentLevel = chosen.index;
+              hls.nextLevel = chosen.index;
+              setSelectedHlsLevel(chosen.index);
+            } else {
+              setSelectedHlsLevel(-1);
+            }
+          } else {
+            setSelectedHlsLevel(-1);
+          }
+
           if (resumeStartRef.current > 2) {
             try { videoEl.currentTime = resumeStartRef.current; } catch {}
           }
           videoEl.play().catch(() => {});
+        });
+
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_evt, data) => {
+          if (!cancelled && Number.isInteger(data.level)) {
+            setSelectedHlsLevel(data.level);
+          }
         });
 
         hls.on(Hls.Events.ERROR, (_evt, data) => {
@@ -1542,9 +1547,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setSelectedQualityUrl(ytStream.videoUrl);
             return;
           }
-          setYtStream((prev) =>
-            prev ? { ...prev, source: "direct-embed", videoUrl: undefined, audioUrl: undefined, hlsUrl: undefined } : prev
-          );
+          setRelayErrorMsg("استریم HLS پس از بازیابی خطا قابل پخش نشد.");
+          setEmbedErrorCode(150);
         });
 
         hls.loadSource(hlsUrl);
@@ -2516,8 +2520,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Embed Error Recovery (100% Opaque — ZERO YouTube broken text bleed-through!) */}
-        {embedErrorCode !== null && useOfficialEmbed && (
+        {/* Native stream error state: never fall back to YouTube's iframe UI. */}
+        {embedErrorCode !== null && isYouTube && (
           <div className="absolute inset-0 z-40 bg-surface p-6 text-center flex flex-col items-center justify-center gap-3.5">
             {posterThumb && (
               <img src={posterThumb} alt="" className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-12" />
@@ -2527,14 +2531,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             </div>
             <div className="relative z-10 flex flex-col gap-1 max-w-md">
               <div className="text-sm font-bold text-ink-1">
-                {embedErrorCode === 101 || embedErrorCode === 150 || embedErrorCode === 153
-                  ? "صاحب این ویدیو پخش داخل سایت‌های دیگر (Embed) را بسته است"
-                  : "در بارگذاری پخش این ویدیو خطا رخ داد"}
+                "سرور پخش نتوانست استریم قابل پخش تحویل دهد"
               </div>
               <p className="text-xs text-ink-2 leading-6">
                 {relayErrorMsg
                   ? `جزئیات خطای مسیر جایگزین: ${relayErrorMsg}`
-                  : "این ویدئو در پلیر رسمی داخل برنامه اجرا نشد. مسیر جایگزین را امتحان کنید یا آن را مستقیماً در یوتیوب باز کنید."}
+                  : "ارتباط با سرور پخش یا دریافت کیفیت‌های ویدیو ناموفق بود. دوباره تلاش کنید."}
               </p>
             </div>
             <div className="relative z-10 flex items-center flex-wrap justify-center gap-2 pt-1">
@@ -2669,9 +2671,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   return;
                 }
                 if (isYouTube) {
-                  setYtStream((prev) =>
-                    prev ? { ...prev, source: "direct-embed", videoUrl: undefined, audioUrl: undefined, hlsUrl: undefined } : prev
-                  );
+                  setRelayErrorMsg("پخش Native ناموفق بود و هیچ منبع جایگزین قابل پخشی باقی نماند.");
+                  setEmbedErrorCode(150);
                 } else {
                   setErrorMsg("پخش ویدیو با خطا مواجه شد.");
                 }
@@ -2744,19 +2745,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         ) : useOfficialEmbed && officialEmbedSrc && embedErrorCode === null ? (
           <div
             className="relative z-10 overflow-hidden bg-black"
-            style={
-              isFullscreen
-                ? { width: "min(100vw, 177.7778vh)", height: "min(100vh, 56.25vw)" }
-                : theaterMode
-                ? { aspectRatio: "16 / 9", height: "100%", maxWidth: "100%" }
-                : { width: "100%", height: "100%" }
-            }
+            style={{ width: "100%", height: "100%", minWidth: 0, minHeight: 0 }}
           >
-            {/* Zero-Crop Vertical Overflow Clip (mounted from t=0 -> ZERO startup resize & ZERO black flash!):
-                In a strictly 16:9 wrapper, extending iframe height by +440px (top: -220px) keeps the 16:9 video
-                100% pixel-exact & uncropped in the center while clipping YouTube's top title, channel avatar,
-                (i) AI disclosure badge, bottom Share/Watch Later icons, YouTube logo, and More Videos shelf
-                completely out of view! Only snaps back to 100% during a detected ad (`adPassThrough`) so Skip Ad works. */}
+            {/* The iframe is a fallback only; keep its native surface aligned to the full stage without CSS cropping. */}
             <iframe
               ref={ytIframeRef}
               key={`${item.videoId}-${reloadTick}`}
@@ -2773,18 +2764,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   } catch {}
                 }
               }}
-              style={
-                adPassThrough
-                  ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
-                  : {
-                      position: "absolute",
-                      left: 0,
-                      width: "100%",
-                      top: "-220px",
-                      height: "calc(100% + 440px)",
-                      pointerEvents: "none",
-                    }
-              }
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                pointerEvents: adPassThrough ? "auto" : "none",
+              }}
               className="border-0 block"
             />
 
@@ -3044,42 +3030,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
-              {isYouTube && item.videoId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSettingsOpen(false);
-                    if (useOfficialEmbed) {
-                      triggerRelayBypass("در حال اتصال به پخش مستقیم بدون تبلیغ (سرور رله)...");
-                    } else {
-                      const safeSec = Math.max(0, Math.floor(curTimeRef.current || 0));
-                      resumeStartRef.current = safeSec;
-                      setForceRelayForVid(null);
-                      setYtStream({
-                        source: "direct-embed",
-                        videoId: item.videoId,
-                        title: item.title,
-                        channel: item.channel || "",
-                        durationSec: item.durationSec || 0,
-                        thumbnail: posterThumb,
-                        qualities: [],
-                        related: [],
-                        embedUrl: buildDirectEmbedUrl(item.videoId, item.playlistId, true, safeSec),
-                      });
-                    }
-                  }}
-                  className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 border-t border-white/10 mt-1 pt-2.5 transition"
-                >
-                  <span className="inline-flex items-center gap-2 font-bold">
-                    <ShieldCheck className={clsx("w-4 h-4", !useOfficialEmbed ? "text-ok" : "text-white/75")} />
-                    <span>موتور پخش</span>
-                  </span>
-                  <span className="text-[11px] text-white/75">
-                    {useOfficialEmbed ? "Embed ← رله بدون تبلیغ" : "سرور رله (فعال)"}
-                  </span>
-                </button>
-              )}
-
               <button
                 type="button"
                 onClick={() => {
@@ -3156,8 +3106,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setYtPreferredQuality("auto");
+                      ytPrefQualityRef.current = "auto";
+                      try { localStorage.setItem(YT_PREF_QUALITY_KEY, "auto"); } catch {}
                       setSelectedHlsLevel(-1);
-                      if (hlsRef.current) hlsRef.current.currentLevel = -1;
+                      if (hlsRef.current) {
+                        hlsRef.current.currentLevel = -1;
+                        hlsRef.current.nextLevel = -1;
+                      }
                       setSettingsPanel("root");
                     }}
                     className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between"
@@ -3165,19 +3121,51 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     <span>خودکار (Auto)</span>
                     {selectedHlsLevel === -1 && <Check className="w-4 h-4 text-accent" />}
                   </button>
-                  {hlsLevels.map((lv) => (
+                  {hlsLevels.length > 0 ? hlsLevels.map((lv) => (
                     <button
                       key={lv.index}
                       type="button"
                       onClick={() => {
+                        const height = Number.parseInt(lv.label, 10);
+                        const qualityCode =
+                          height >= 2160 ? "hd2160" :
+                          height >= 1440 ? "hd1440" :
+                          height >= 1080 ? "hd1080" :
+                          height >= 720 ? "hd720" :
+                          height >= 480 ? "large" :
+                          height >= 360 ? "medium" :
+                          height >= 240 ? "small" : "tiny";
+                        setYtPreferredQuality(qualityCode);
+                        ytPrefQualityRef.current = qualityCode;
+                        try { localStorage.setItem(YT_PREF_QUALITY_KEY, qualityCode); } catch {}
                         setSelectedHlsLevel(lv.index);
-                        if (hlsRef.current) hlsRef.current.currentLevel = lv.index;
+                        if (hlsRef.current) {
+                          hlsRef.current.currentLevel = lv.index;
+                          hlsRef.current.nextLevel = lv.index;
+                        }
                         setSettingsPanel("root");
+                        addToast(`کیفیت ${lv.label} انتخاب شد؛ در حال تغییر واقعی سطح استریم...`);
                       }}
                       className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between font-en"
                     >
                       <span>{lv.label}</span>
                       {selectedHlsLevel === lv.index && <Check className="w-4 h-4 text-accent" />}
+                    </button>
+                  )) : (ytStream?.qualities || []).map((q) => (
+                    <button
+                      key={q.url}
+                      type="button"
+                      onClick={() => {
+                        resumeStartRef.current = Math.max(0, Math.floor(getCurrentSec()));
+                        setPreferHls(false);
+                        setSelectedQualityUrl(q.url);
+                        setSettingsPanel("root");
+                        addToast(`کیفیت ${q.label} انتخاب شد؛ در حال تغییر منبع ویدیو...`);
+                      }}
+                      className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between font-en"
+                    >
+                      <span>{q.label}</span>
+                      {selectedQualityUrl === q.url && <Check className="w-4 h-4 text-accent" />}
                     </button>
                   ))}
                 </>
@@ -3187,8 +3175,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     key={q.url}
                     type="button"
                     onClick={() => {
+                      resumeStartRef.current = Math.max(0, Math.floor(getCurrentSec()));
                       setSelectedQualityUrl(q.url);
                       setSettingsPanel("root");
+                      addToast(`کیفیت ${q.label} انتخاب شد؛ در حال تغییر استریم...`);
                     }}
                     className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between font-en"
                   >
