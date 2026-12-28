@@ -741,9 +741,7 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
           videoId: vid,
           durationSec: Number(newer.durationSec) || Number(older.durationSec) || 0,
           progressSec: Math.max(0, Number(newer.progressSec) || 0),
-          percentWatched: newer.completed
-            ? 100
-            : Math.max(0, Number(newer.percentWatched) || 0),
+          percentWatched: Math.min(100, Math.max(0, Number(newer.percentWatched) || 0)),
           completed: Boolean(newer.completed),
           fromYouTubeImport: Boolean(lVal.fromYouTubeImport || rVal.fromYouTubeImport),
           watchedAt: Number(newer.watchedAt) || 0,
