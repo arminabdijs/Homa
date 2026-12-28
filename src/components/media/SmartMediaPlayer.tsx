@@ -571,6 +571,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const stateRef = useRef<number>(-1);
   const mpPlayingRef = useRef<boolean>(mpPlaying);
   mpPlayingRef.current = mpPlaying;
+  // Distinguish an explicit user pause from the iframe's own paused/buffering state.
+  const userPausedRef = useRef<boolean>(false);
   const settingsOpenRef = useRef<boolean>(false);
   const quickNoteOpenRef = useRef<boolean>(false);
   const isScrubbingRef = useRef<boolean>(false);
@@ -880,6 +882,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     reportedStartRef.current = false;
     lastUiTickSecRef.current = -1;
     curTimeRef.current = resumeStartRef.current;
+    userPausedRef.current = false;
     lastEmbedProgressSecRef.current = resumeStartRef.current;
     lastEmbedProgressAtRef.current = Date.now();
     durRef.current = item.durationSec || 0;
@@ -1635,7 +1638,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       adActiveRef.current ||
       embedErrorCode !== null ||
       pipActive ||
-      !mpPlaying
+      userPausedRef.current
     ) {
       setStalledBlackScreen(false);
       if (stallTimerRef.current !== null) {
@@ -1662,7 +1665,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
     const checkProgress = () => {
       if (cancelled) return;
-      if (isAdPlaying || adActiveRef.current || !mpPlayingRef.current) return;
+      if (isAdPlaying || adActiveRef.current || userPausedRef.current) return;
 
       const idleMs = Date.now() - lastEmbedProgressAtRef.current;
       const stalledThresholdMs = hasRealVideoStarted ? 9000 : 6500;
@@ -1704,7 +1707,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     pipActive,
     item.videoId,
     reloadTick,
-    mpPlaying,
   ]);
 
   // Keep instant PiP window synced when switching videos while PiP is open
@@ -1867,10 +1869,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const el = activeMediaEl();
     if (el) {
       if (el.paused) {
+        userPausedRef.current = false;
         el.play().catch(() => {});
         setMediaPlaying(true);
         flashGesture("play");
       } else {
+        userPausedRef.current = true;
         el.pause();
         setMediaPlaying(false);
         flashGesture("pause");
@@ -1887,9 +1891,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         return;
       }
       if (stateRef.current === 1) {
+        userPausedRef.current = true;
         sendYtCommand("pauseVideo");
         setMediaPlaying(false);
       } else {
+        userPausedRef.current = false;
         const beforeSec = curTimeRef.current;
         sendYtCommand("playVideo");
         setMediaPlaying(true);
