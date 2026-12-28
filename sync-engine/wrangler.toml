@@ -5,7 +5,7 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 # Set ALLOWED_ORIGINS to a comma-separated list of exact frontend origins after provisioning.
-ALLOWED_ORIGINS = "*"
+ALLOWED_ORIGINS = "https://REPLACE_WITH_FRONTEND_ORIGIN"
 
 [[d1_databases]]
 binding = "DB"
