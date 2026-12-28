@@ -2059,7 +2059,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           videoId,
           progressSec: cleanProg,
           durationSec: cleanDur,
-          percentWatched: completed ? 100 : pct,
+          percentWatched: pct,
           watchedAt: now,
           // The newest playback position is authoritative. Rewinding a completed video resets completion.
           completed,
