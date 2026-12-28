@@ -224,7 +224,7 @@ export function createDefaultState(): PlannerState {
       showGregorian: true,
       timezone: "auto",
       ytProxyUrl: "",
-      ytMode: "direct",
+      ytMode: "proxy",
       arenaUid: "",
       dailyStudyGoalMin: 240,
       examTitle: "",
@@ -584,6 +584,10 @@ export function normalizeState(raw: any): PlannerState {
     settings: {
       ...def.settings,
       ...(raw.settings || {}),
+      // Legacy installs stored "direct" by default, which kept playback in the
+      // official iframe and only reached the stream Worker after a stall.
+      // Use the Worker path by default on existing and new profiles.
+      ytMode: "proxy",
       theme:
         raw.settings?.theme === "light" || raw.settings?.theme === "nordic" || raw.settings?.theme === "sand"
           ? "light"
