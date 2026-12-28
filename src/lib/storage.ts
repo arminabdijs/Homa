@@ -224,7 +224,7 @@ export function createDefaultState(): PlannerState {
       showGregorian: true,
       timezone: "auto",
       ytProxyUrl: "",
-      ytMode: "direct",
+      ytMode: "proxy",
       arenaUid: "",
       dailyStudyGoalMin: 240,
       examTitle: "",

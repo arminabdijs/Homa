@@ -450,10 +450,27 @@ input[type="range"].sb-range::-webkit-slider-thumb {
 .sb-player-shell:-webkit-full-screen {
   width: 100vw !important;
   height: 100vh !important;
+  height: 100dvh !important;
   max-height: 100vh !important;
+  max-height: 100dvh !important;
+  min-height: 100vh !important;
+  min-height: 100dvh !important;
   border-radius: 0 !important;
   border: 0 !important;
   background: #000 !important;
+}
+
+/* Keep media surfaces locked to the actual stage box on mobile browser chrome changes. */
+.sb-player-shell video,
+.sb-player-shell iframe {
+  display: block;
+  max-width: 100%;
+}
+
+.sb-player-shell video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 /* Sleek visible horizontal X-axis scrollbar for category tags, tracks & mixes rails */

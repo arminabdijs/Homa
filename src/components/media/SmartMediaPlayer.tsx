@@ -689,7 +689,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   loopARef.current = loopA;
   loopBRef.current = loopB;
 
-  const ytMode: YouTubeEngineMode = ytModeSetting || "direct";
+  const ytMode: YouTubeEngineMode = ytModeSetting || "proxy";
   const wantRelayStream = ytMode === "proxy" || (Boolean(item.videoId) && forceRelayForVid === item.videoId);
   const posterThumb = item.videoId
     ? getFastThumbnailUrl(item.videoId, wantRelayStream ? "proxy" : "direct", ytProxyUrl, true)
@@ -1507,7 +1507,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const { default: Hls } = await import("hls.js");
       if (cancelled) return;
       if (Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: false, lowLatencyMode: false, backBufferLength: 60, maxBufferLength: 30 });
+        const hls = new Hls({ enableWorker: true, lowLatencyMode: false, capLevelToPlayerSize: true, backBufferLength: 30, maxBufferLength: 30, maxMaxBufferLength: 60, maxBufferHole: 0.5, startLevel: -1 });
         hlsRef.current = hls;
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
@@ -2744,13 +2744,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         ) : useOfficialEmbed && officialEmbedSrc && embedErrorCode === null ? (
           <div
             className="relative z-10 overflow-hidden bg-black"
-            style={
-              isFullscreen
-                ? { width: "min(100vw, 177.7778vh)", height: "min(100vh, 56.25vw)" }
-                : theaterMode
-                ? { aspectRatio: "16 / 9", height: "100%", maxWidth: "100%" }
-                : { width: "100%", height: "100%" }
-            }
+            style={{ width: "100%", height: "100%", minWidth: 0, minHeight: 0 }}
           >
             {/* Zero-Crop Vertical Overflow Clip (mounted from t=0 -> ZERO startup resize & ZERO black flash!):
                 In a strictly 16:9 wrapper, extending iframe height by +440px (top: -220px) keeps the 16:9 video
@@ -2773,18 +2767,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   } catch {}
                 }
               }}
-              style={
-                adPassThrough
-                  ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
-                  : {
-                      position: "absolute",
-                      left: 0,
-                      width: "100%",
-                      top: "-220px",
-                      height: "calc(100% + 440px)",
-                      pointerEvents: "none",
-                    }
-              }
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                pointerEvents: adPassThrough ? "auto" : "none",
+              }}
               className="border-0 block"
             />
 
