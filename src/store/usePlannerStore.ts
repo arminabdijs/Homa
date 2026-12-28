@@ -58,6 +58,7 @@ const pendingYouTubeAccountActions = new Set<string>();
 // This prevents every 10–12 second player tick from triggering a full-state upload to two providers.
 let playbackProgressSyncTimer: number | null = null;
 let lastPlaybackProgressSyncAt = 0;
+let playbackProgressSyncDirty = false;
 let playbackProgressSyncLifecycleInstalled = false;
 
 function flushPlaybackProgressSync() {
@@ -65,12 +66,15 @@ function flushPlaybackProgressSync() {
     window.clearTimeout(playbackProgressSyncTimer);
     playbackProgressSyncTimer = null;
   }
+  if (!playbackProgressSyncDirty) return;
+  playbackProgressSyncDirty = false;
   lastPlaybackProgressSyncAt = Date.now();
   scheduleUniversalPush();
   scheduleGooglePush();
 }
 
 function schedulePlaybackProgressSync(force = false) {
+  playbackProgressSyncDirty = true;
   const minimumIntervalMs = 30_000;
   const remainingMs = minimumIntervalMs - (Date.now() - lastPlaybackProgressSyncAt);
   if (force || remainingMs <= 0) {
