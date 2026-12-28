@@ -154,16 +154,19 @@ export async function fetchRemotePlaybackHistory(): Promise<RemotePlaybackHistor
   if (!current?.token || !baseUrl()) return [];
   const out: RemotePlaybackHistoryItem[] = [];
   let before = Date.now() + 1;
+  let beforeVideoId = "~";
   for (let page = 0; page < 5; page++) {
     try {
       const data = await request<{ items: RemotePlaybackHistoryItem[] }>(
-        `/api/v1/history?limit=100&before=${before}`, current.token
+        `/api/v1/history?limit=100&before=${before}&beforeVideoId=${encodeURIComponent(beforeVideoId)}`, current.token
       );
       const items = Array.isArray(data.items) ? data.items : [];
       out.push(...items);
       if (items.length < 100) break;
-      before = Math.min(...items.map((item) => item.updatedAt));
-      if (!Number.isFinite(before) || before <= 0) break;
+      const last = items[items.length - 1];
+      before = last.updatedAt;
+      beforeVideoId = last.videoId;
+      if (!Number.isFinite(before) || before <= 0 || !beforeVideoId) break;
     } catch {
       break;
     }
