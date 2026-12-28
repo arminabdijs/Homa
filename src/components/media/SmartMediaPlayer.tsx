@@ -68,6 +68,15 @@ declare global {
   }
 }
 
+type ScreenOrientationLock = {
+  lock?: (orientation: "portrait") => Promise<void>;
+  unlock?: () => void;
+};
+
+function getScreenOrientationLock(): ScreenOrientationLock | null {
+  return (window.screen as unknown as { orientation?: ScreenOrientationLock }).orientation || null;
+}
+
 export function preloadYouTubeIframeApi(): Promise<boolean> {
   return Promise.resolve(true);
 }
@@ -546,6 +555,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const setMediaProgress = usePlannerStore((s) => s.setMediaProgress);
 
   const playerContainerRef = useRef<HTMLDivElement>(null);
+  const portraitLockRequestedRef = useRef(false);
   const hudTimerRef = useRef<number | null>(null);
   const clickTimerRef = useRef<number | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -938,8 +948,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setSubtitleTracks(preResolvedStream.subtitles);
           setCaptionsFetched(true);
         }
-        if (preResolvedStream.hlsUrl && !preResolvedStream.videoUrl) setPreferHls(true);
-        else if (preResolvedStream.videoUrl) setSelectedQualityUrl(preResolvedStream.videoUrl);
+        if (preResolvedStream.hlsUrl) setPreferHls(true);
+        if (preResolvedStream.videoUrl) setSelectedQualityUrl(preResolvedStream.videoUrl);
         setLoading(false);
         return;
       }
@@ -964,11 +974,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setSubtitleTracks(resolved.subtitles);
             setCaptionsFetched(true);
           }
-          if (resolved.hlsUrl && (!resolved.videoUrl || resolved.engine === "auth-web-safari" || resolved.engine === "anon-ios-hls")) {
-            setPreferHls(true);
-          } else if (resolved.videoUrl) {
-            setSelectedQualityUrl(resolved.videoUrl);
-          }
+          if (resolved.hlsUrl) setPreferHls(true);
+          if (resolved.videoUrl) setSelectedQualityUrl(resolved.videoUrl);
           onResolvedStream?.(resolved);
         })
         .catch((error: unknown) => {
@@ -1507,7 +1514,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const { default: Hls } = await import("hls.js");
       if (cancelled) return;
       if (Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: false, lowLatencyMode: false, backBufferLength: 60, maxBufferLength: 30 });
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          startLevel: -1,
+          capLevelToPlayerSize: true,
+          capLevelOnFPSDrop: true,
+          backBufferLength: 30,
+          maxBufferLength: 45,
+          maxMaxBufferLength: 90,
+        });
         hlsRef.current = hls;
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
@@ -1726,7 +1742,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const fsEl =
         document.fullscreenElement ||
         (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
-      setIsFullscreen(Boolean(fsEl && playerContainerRef.current && fsEl === playerContainerRef.current));
+      const playerIsFullscreen = Boolean(fsEl && playerContainerRef.current && fsEl === playerContainerRef.current);
+      setIsFullscreen(playerIsFullscreen);
+      if (!playerIsFullscreen && portraitLockRequestedRef.current) {
+        try { getScreenOrientationLock()?.unlock?.(); } catch {}
+        portraitLockRequestedRef.current = false;
+      }
       bumpHud();
     };
     document.addEventListener("fullscreenchange", onFsChange);
@@ -1742,6 +1763,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
       if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
       if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
+      if (portraitLockRequestedRef.current) {
+        try { getScreenOrientationLock()?.unlock?.(); } catch {}
+        portraitLockRequestedRef.current = false;
+      }
     };
   }, []);
 
@@ -1758,6 +1783,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       } else {
         if (el.requestFullscreen) await el.requestFullscreen();
         else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+
+        // Best-effort portrait lock on mobile browsers that support the Screen Orientation API.
+        // Fullscreen remains usable when the browser or operating system rejects orientation locking.
+        const orientation = getScreenOrientationLock();
+        if (orientation?.lock) {
+          try {
+            await orientation.lock("portrait");
+            portraitLockRequestedRef.current = true;
+          } catch {
+            portraitLockRequestedRef.current = false;
+          }
+        }
       }
     } catch {}
   };
@@ -2631,6 +2668,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               poster={posterThumb}
               crossOrigin="anonymous"
               autoPlay={mpPlaying}
+              preload="auto"
               playsInline
               controls={false}
               onClick={handleStageClick}
@@ -2743,10 +2781,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         ) : useOfficialEmbed && officialEmbedSrc && embedErrorCode === null ? (
           <div
-            className="relative z-10 overflow-hidden bg-black"
+            className="relative z-10 w-full h-full overflow-hidden bg-black"
             style={
               isFullscreen
-                ? { width: "min(100vw, 177.7778vh)", height: "min(100vh, 56.25vw)" }
+                ? { width: "100%", height: "100%", maxWidth: "none", aspectRatio: "auto" }
                 : theaterMode
                 ? { aspectRatio: "16 / 9", height: "100%", maxWidth: "100%" }
                 : { width: "100%", height: "100%" }
@@ -2776,6 +2814,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               style={
                 adPassThrough
                   ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
+                  : isFullscreen
+                  ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }
                   : {
                       position: "absolute",
                       left: 0,
