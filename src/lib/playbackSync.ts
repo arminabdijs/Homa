@@ -66,7 +66,7 @@ async function request<T>(path: string, token: string, init: RequestInit = {}): 
     ...init,
     headers: {
       Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
+      ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(init.headers || {}),
     },
   });
