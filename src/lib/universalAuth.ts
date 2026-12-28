@@ -116,8 +116,8 @@ export async function checkUniversalCloudReady(): Promise<boolean> {
 }
 
 /**
- * Registers a universal account accessible from ANY country & ANY IP without VPN.
- * Uses Cloudflare Worker KV Cloud Sync if `SB_KV` is bound, or seamlessly falls back to instant local account!
+ * Registers a cloud account when the Cloudflare Worker and its SB_KV binding are configured.
+ * If cloud registration is unavailable, the fallback account is explicitly local-only and does not sync across devices.
  */
 export async function registerUniversalAccount(input: {
   identifier: string;
@@ -173,9 +173,16 @@ export async function registerUniversalAccount(input: {
 
   const user: UniversalUser = { uid, identifier, displayName, mode: "local" };
   saveSession({ user, token: "" });
-  emit("synced", "حساب فعال (ذخیره روی دستگاه)");
-  cbs?.onToast(`خوش آمدید ${displayName}! تمام امکانات برای شما فعال شد.`);
-  return { ok: true, user, message: "حساب شما ساخته شد." };
+  emit("disconnected", "حساب محلی — فقط روی همین دستگاه؛ همگام‌سازی ابری فعال نیست");
+  cbs?.onToast(
+    `حساب محلی «${displayName}» روی این دستگاه ساخته شد. این حساب بین دستگاه‌ها همگام نمی‌شود؛ برای همگام‌سازی سراسری باید سرویس ابری فعال باشد.`,
+    "warn"
+  );
+  return {
+    ok: true,
+    user,
+    message: "حساب محلی فقط روی همین دستگاه ساخته شد؛ همگام‌سازی بین دستگاه‌ها فعال نیست.",
+  };
 }
 
 export async function loginUniversalAccount(input: {
@@ -224,9 +231,16 @@ export async function loginUniversalAccount(input: {
 
   const user: UniversalUser = { uid: rec.uid, identifier: rec.identifier, displayName: rec.displayName, mode: "local" };
   saveSession({ user, token: "" });
-  emit("synced", "حساب فعال (ذخیره روی دستگاه)");
-  cbs?.onToast(`خوش آمدید ${user.displayName}!`);
-  return { ok: true, user, message: "ورود انجام شد." };
+  emit("disconnected", "حساب محلی — فقط روی همین دستگاه؛ همگام‌سازی ابری فعال نیست");
+  cbs?.onToast(
+    `وارد حساب محلی «${user.displayName}» شدید. داده‌ها فقط روی همین دستگاه ذخیره می‌شوند.`,
+    "warn"
+  );
+  return {
+    ok: true,
+    user,
+    message: "ورود به حساب محلی انجام شد؛ همگام‌سازی بین دستگاه‌ها فعال نیست.",
+  };
 }
 
 export async function bridgeGoogleIdTokenToCloud(
@@ -467,12 +481,16 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
   const user = getUniversalUser();
   if (user) {
     emit(
-      navigator.onLine ? "synced" : "offline",
+      user.mode === "cloud"
+        ? navigator.onLine
+          ? "synced"
+          : "offline"
+        : "disconnected",
       user.mode === "cloud"
         ? navigator.onLine
           ? "همگام‌سازی ابری سراسری فعال"
           : "آفلاین — ذخیره محلی"
-        : "حساب فعال (ذخیره روی دستگاه)"
+        : "حساب محلی — فقط روی همین دستگاه؛ همگام‌سازی ابری فعال نیست"
     );
     if (user.mode === "cloud" && navigator.onLine) {
       pullUniversalCloud(false, false);
