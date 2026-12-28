@@ -1579,8 +1579,8 @@ export interface ImportedYouTubeHistoryEntry {
 }
 
 /**
- * Lightning-fast local parser for Google Takeout `watch-history.json` (and plain YouTube URL lists).
- * Runs 100% in browser memory so user's entire past YouTube watch history is recognized immediately.
+ * Parses Google Takeout `watch-history.json` (and plain YouTube URL lists) locally.
+ * Imports up to 2,500 unique entries per file; Takeout history contains no per-video watch percentage.
  */
 export function parseGoogleTakeoutWatchHistory(rawText: string): ImportedYouTubeHistoryEntry[] {
   const seen = new Set<string>();
