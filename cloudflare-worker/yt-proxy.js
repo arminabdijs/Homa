@@ -1933,23 +1933,43 @@ async function resolveViaServerPiped(vid, originBase) {
 async function resolveBestStream(vid, originBase, env) {
   const { probes } = await buildStreamProbes(vid, originBase, env);
 
-  // Race InnerTube probes in parallel and verify actual stream playability (HTTP 200/206)!
-  const verifiedRuns = probes.map(async (p) => {
+  // Prefer YouTube's native formats first so adaptive HLS and the best available
+  // direct format are not beaten by Cobalt's intentionally phone-friendly 720p fallback.
+  const cobaltProbe = probes.find((p) => p.name === "cobalt-bridge");
+  const nativeProbes = probes.filter((p) => p.name !== "cobalt-bridge");
+  const verifiedRuns = nativeProbes.map(async (p) => {
     const raw = await p.run();
     return await verifyAndRefineStream(raw);
   });
 
+  let nativeError = null;
   try {
     return await Promise.any(verifiedRuns);
-  } catch (aggErr) {
-    // Secondary safety net: server-side Piped federation for embed-blocked / datacenter-throttled videos!
-    try {
-      return await resolveViaServerPiped(vid, originBase);
-    } catch {}
-    const errs = Array.isArray(aggErr?.errors) ? aggErr.errors : [aggErr];
-    const msg = errs.map((e) => String(e?.message || e)).join(" | ");
-    throw new Error(msg || "All stream probes failed");
+  } catch (error) {
+    nativeError = error;
   }
+
+  // Cobalt remains available when YouTube's native InnerTube formats cannot be resolved.
+  let cobaltError = null;
+  if (cobaltProbe) {
+    try {
+      return await verifyAndRefineStream(await cobaltProbe.run());
+    } catch (error) {
+      cobaltError = error;
+    }
+  }
+
+  // Last-resort federation for embed-blocked / datacenter-throttled videos.
+  try {
+    return await resolveViaServerPiped(vid, originBase);
+  } catch {}
+
+  const failures = [nativeError, cobaltError].filter(Boolean);
+  const errs = failures.flatMap((error) =>
+    Array.isArray(error?.errors) ? error.errors : [error]
+  );
+  const msg = errs.map((error) => String(error?.message || error)).join(" | ");
+  throw new Error(msg || "All stream probes failed");
 }
 
 // =========================================================================
