@@ -17,7 +17,7 @@ export interface RemotePlaybackHistoryItem extends RemotePlaybackState {}
 
 const REVISION_KEY = "sb_playback_sync_revisions_v1";
 const timers = new Map<string, number>();
-let deviceRegistration: Promise<boolean> | null = null;
+let deviceRegistration: { key: string; promise: Promise<boolean> } | null = null;
 let realtimeSocket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 
@@ -36,8 +36,12 @@ function session(): StoredSession | null {
   }
 }
 
+function revisionStorageKey(): string {
+  return `${REVISION_KEY}_${session()?.user?.uid || "anonymous"}`;
+}
+
 function readRevisions(): Record<string, number> {
-  try { return JSON.parse(localStorage.getItem(REVISION_KEY) || "{}") as Record<string, number>; }
+  try { return JSON.parse(localStorage.getItem(revisionStorageKey()) || "{}") as Record<string, number>; }
   catch { return {}; }
 }
 
@@ -45,7 +49,7 @@ function writeRevision(videoId: string, revision: number) {
   try {
     const map = readRevisions();
     map[videoId] = revision;
-    localStorage.setItem(REVISION_KEY, JSON.stringify(map));
+    localStorage.setItem(revisionStorageKey(), JSON.stringify(map));
   } catch {}
 }
 
@@ -80,13 +84,17 @@ async function request<T>(path: string, token: string, init: RequestInit = {}): 
 }
 
 async function ensureDevice(token: string): Promise<boolean> {
-  if (deviceRegistration) return deviceRegistration;
+  const uid = session()?.user?.uid || "unknown";
+  if (deviceRegistration?.key === uid) return deviceRegistration.promise;
   const deviceId = getDeviceId();
-  deviceRegistration = request("/api/v1/devices", token, {
+  const promise = request("/api/v1/devices", token, {
     method: "POST",
     body: JSON.stringify({ deviceId, deviceName: navigator.userAgent.slice(0, 72), deviceType: deviceType() }),
-  }).then(() => true).catch(() => false).finally(() => { deviceRegistration = null; });
-  return deviceRegistration;
+  }).then(() => true).catch(() => false).finally(() => {
+    if (deviceRegistration?.key === uid) deviceRegistration = null;
+  });
+  deviceRegistration = { key: uid, promise };
+  return promise;
 }
 
 export async function getRemotePlaybackState(videoId: string): Promise<RemotePlaybackState | null> {
