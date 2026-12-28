@@ -27,7 +27,6 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
-  Sliders,
   Subtitles,
   Video,
   Volume2,
@@ -80,7 +79,7 @@ function buildSameOriginPipUrl(videoId: string, playlistId?: string, startSec = 
   return base.toString();
 }
 
-type SettingsPanel = "root" | "quality" | "speed" | "subtitles" | "subtitle-translate";
+type SettingsPanel = "root" | "speed" | "subtitles" | "subtitle-translate";
 type SubtitleSize = "sm" | "md" | "lg";
 type SubtitleBgStyle = "youtube" | "solid" | "outline";
 type SubtitleColor = "white" | "yellow" | "cyan" | "lime" | "amber" | "pink";
@@ -150,92 +149,73 @@ function loadSavedSubBg(): SubtitleBgStyle {
   return "youtube";
 }
 
-const YT_PREF_QUALITY_KEY = "sb_yt_pref_quality_v1";
+// Strict Step-Down Quality Lock: 1080p -> (only if missing) 720p -> (only if missing) 480p -> 360p -> 240p -> 144p
+const QUALITY_CASCADE_CODES = ["hd1080", "hd720", "large", "medium", "small", "tiny"] as const;
+const QUALITY_LADDER_TIERS = [1080, 720, 480, 360, 240, 144] as const;
+const TARGET_MAX_HEIGHT = 1080;
 
-const YT_QUALITY_LABELS: Record<string, string> = {
-  highres: "4K+ (2160p+)",
-  hd2160: "2160p 4K",
-  hd1440: "1440p HD",
-  hd1080: "1080p HD",
-  hd720: "720p HD",
-  large: "480p",
-  medium: "360p",
-  small: "240p",
-  tiny: "144p",
-  auto: "خودکار (Auto)",
-};
-
-
-function formatYtQualityLabel(code: string): string {
-  if (!code || code === "default" || code === "unknown" || code === "auto") return "خودکار";
-  return YT_QUALITY_LABELS[code] || code;
+function classifyResolutionTier(width?: number, height?: number): number {
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+  const shortSide = w > 0 && h > 0 ? Math.min(w, h) : h;
+  const longSide = w > 0 && h > 0 ? Math.max(w, h) : w;
+  if (shortSide > 1150 || longSide > 2100) return shortSide; // 1440p / 2160p (strictly excluded while <=1080 exists)
+  if (shortSide >= 960 || longSide >= 1800) return 1080;
+  if (shortSide >= 640 || longSide >= 1200) return 720;
+  if (shortSide >= 420 || longSide >= 800) return 480;
+  if (shortSide >= 300 || longSide >= 600) return 360;
+  if (shortSide >= 200 || longSide >= 400) return 240;
+  return shortSide > 0 ? 144 : 0;
 }
 
-const YT_QUALITY_HEIGHT_MAP: Record<string, number> = {
-  highres: 2160,
-  hd2160: 2160,
-  hd1440: 1440,
-  hd1080: 1080,
-  hd720: 720,
-  large: 480,
-  medium: 360,
-  small: 240,
-  tiny: 144,
-  auto: 0,
-};
-
-function qualityCodeToHeight(code: string): number {
-  if (!code || code === "auto" || code === "default") return 0;
-  if (YT_QUALITY_HEIGHT_MAP[code] !== undefined) return YT_QUALITY_HEIGHT_MAP[code];
-  const m = String(code).match(/(\d{3,4})/);
-  return m ? parseInt(m[1], 10) : 720;
+function qualityCascadeRank(code: string): number {
+  const idx = QUALITY_CASCADE_CODES.indexOf(code as (typeof QUALITY_CASCADE_CODES)[number]);
+  return idx >= 0 ? idx : 99;
 }
 
-function heightToQualityCode(h: number): string {
-  if (!h || h <= 0) return "auto";
-  if (h >= 2000) return "hd2160";
-  if (h >= 1350) return "hd1440";
-  if (h >= 960) return "hd1080";
-  if (h >= 640) return "hd720";
-  if (h >= 420) return "large";
-  if (h >= 300) return "medium";
-  if (h >= 200) return "small";
-  return "tiny";
+function pickCascadeEmbedQuality(available: string[]): string {
+  if (!Array.isArray(available) || !available.length) return "hd1080";
+  for (const code of QUALITY_CASCADE_CODES) {
+    if (available.includes(code)) return code;
+  }
+  return "hd1080";
 }
 
-function pickBestHlsLevelForTarget(
-  levels: Array<{ index: number; label: string; height?: number }>,
-  targetH: number
-): number {
-  if (!levels.length || targetH <= 0) return -1;
+function pickBestHlsLevel1080(levels: Array<{ width?: number; height?: number; bitrate?: number }>): number {
+  if (!levels.length) return -1;
   const parsed = levels
-    .map((lv) => ({ index: lv.index, h: lv.height || parseInt(lv.label, 10) || 0 }))
-    .filter((x) => x.h > 0);
+    .map((lv, index) => ({
+      index,
+      tier: classifyResolutionTier(lv?.width, lv?.height),
+      bw: Number(lv?.bitrate) || 0,
+    }))
+    .filter((x) => x.tier > 0);
   if (!parsed.length) return -1;
-  const exact = parsed.find((x) => x.h === targetH);
-  if (exact) return exact.index;
-  const lowerOrEq = parsed.filter((x) => x.h <= targetH).sort((a, b) => b.h - a.h);
+  // Walk strictly down: 1080 -> 720 -> 480 -> 360 -> 240 -> 144 (ONLY stepping down if higher tier does not exist!)
+  for (const step of QUALITY_LADDER_TIERS) {
+    const matches = parsed.filter((x) => x.tier === step).sort((a, b) => b.bw - a.bw);
+    if (matches.length) return matches[0].index;
+  }
+  const lowerOrEq = parsed.filter((x) => x.tier <= TARGET_MAX_HEIGHT).sort((a, b) => (b.tier - a.tier) || (b.bw - a.bw));
   if (lowerOrEq.length) return lowerOrEq[0].index;
-  return parsed.sort((a, b) => Math.abs(a.h - targetH) - Math.abs(b.h - targetH))[0].index;
+  return parsed.sort((a, b) => a.tier - b.tier)[0].index;
 }
 
-function pickBestQualityForTarget(
-  qualities: Array<{ label: string; height?: number; url: string; hasAudio: boolean }>,
-  targetH: number
+function pickBestQuality1080(
+  qualities: Array<{ label: string; height?: number; url: string; hasAudio: boolean }>
 ): { label: string; height?: number; url: string; hasAudio: boolean } | null {
   if (!qualities.length) return null;
   const parsed = qualities.map((q) => ({
     q,
-    h: q.height || parseInt(q.label, 10) || 360,
+    tier: classifyResolutionTier(0, q.height || parseInt(q.label, 10) || 360),
   }));
-  if (targetH <= 0) {
-    return parsed.find((x) => x.h === 720)?.q || parsed.find((x) => x.h <= 720)?.q || parsed[0].q;
+  for (const step of QUALITY_LADDER_TIERS) {
+    const hit = parsed.find((x) => x.tier === step);
+    if (hit) return hit.q;
   }
-  const exact = parsed.find((x) => x.h === targetH);
-  if (exact) return exact.q;
-  const lowerOrEq = parsed.filter((x) => x.h <= targetH).sort((a, b) => b.h - a.h);
+  const lowerOrEq = parsed.filter((x) => x.tier > 0 && x.tier <= TARGET_MAX_HEIGHT).sort((a, b) => b.tier - a.tier);
   if (lowerOrEq.length) return lowerOrEq[0].q;
-  return parsed.sort((a, b) => Math.abs(a.h - targetH) - Math.abs(b.h - targetH))[0].q;
+  return parsed.sort((a, b) => a.tier - b.tier)[0].q;
 }
 
 function appendHlsTargetHeight(rawUrl: string, targetH: number): string {
@@ -260,14 +240,6 @@ function formatShortSubtitleLabel(raw?: string): string {
     .replace(/\bGerman\b/gi, "آلمانی")
     .replace(/\bFrench\b/gi, "فرانسوی")
     .trim();
-}
-
-function loadSavedYtQuality(): string {
-  try {
-    const v = localStorage.getItem(YT_PREF_QUALITY_KEY);
-    if (v && (v === "auto" || YT_QUALITY_LABELS[v])) return v;
-  } catch {}
-  return "hd720";
 }
 
 /* =========================================================================
@@ -711,12 +683,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const [loading, setLoading] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
-  const [qualitySwitchingLabel, setQualitySwitchingLabel] = useState("");
   const [autoplayMutedFallback, setAutoplayMutedFallback] = useState(false);
   const bufferingDelayRef = useRef<number | null>(null);
   const bufferingSafetyRef = useRef<number | null>(null);
   const autoplayTimerRef = useRef<number | null>(null);
-  const preFetchedQualityStreamRef = useRef<ResolvedYouTubeStream | null>(null);
 
   const startBuffering = (maxMs = 8000, delayMs = 240) => {
     if (bufferingDelayRef.current) {
@@ -761,8 +731,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [ytStream, setYtStream] = useState<ResolvedYouTubeStream | null>(null);
   const [selectedQualityUrl, setSelectedQualityUrl] = useState<string>("");
   const [preferHls, setPreferHls] = useState<boolean>(false);
-  const [hlsLevels, setHlsLevels] = useState<Array<{ index: number; label: string }>>([]);
-  const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1);
   const [fallbackIdx, setFallbackIdx] = useState<number>(0);
   const [muted, setMuted] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
@@ -774,11 +742,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [isAdPlaying, setIsAdPlaying] = useState(false);
   const [isAdPaused, setIsAdPaused] = useState(false);
   const [manualAdMode, setManualAdMode] = useState(false);
-  const [ytAvailableQualities, setYtAvailableQualities] = useState<string[]>([]);
-  const [ytCurrentQuality, setYtCurrentQuality] = useState<string>("");
-  const [ytPreferredQuality, setYtPreferredQuality] = useState<string>(() => loadSavedYtQuality());
-  const ytPrefQualityRef = useRef<string>(ytPreferredQuality);
-  ytPrefQualityRef.current = ytPreferredQuality;
   const [bufferedSec, setBufferedSec] = useState(0);
 
   // Unified Cinema HUD, Settings, Subtitles, PiP, Fullscreen, Quick Note
@@ -794,8 +757,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [fsFillMode, setFsFillMode] = useState<"ambient" | "fill">(() => {
     try { return localStorage.getItem("sb_yt_fs_fill_v2") === "ambient" ? "ambient" : "fill"; } catch { return "fill"; }
   });
-  const [actualVideoHeight, setActualVideoHeight] = useState<number>(0);
-  const qualityRelayFallbackRef = useRef<boolean>(false);
   const lastPointerTypeRef = useRef<string>("mouse");
   const lastTouchAtRef = useRef<number>(0);
   const hudVisibleRef = useRef<boolean>(true);
@@ -1039,8 +1000,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
     setSelectedQualityUrl("");
     setPreferHls(false);
-    setHlsLevels([]);
-    setSelectedHlsLevel(-1);
     setFallbackIdx(0);
     setLoopA(null);
     setLoopB(null);
@@ -1053,9 +1012,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setIsAdPlaying(false);
     setIsAdPaused(false);
     setManualAdMode(false);
-    setYtAvailableQualities([]);
-    setYtCurrentQuality("");
-    setActualVideoHeight(0);
     if (manualAdTimerRef.current) { window.clearTimeout(manualAdTimerRef.current); manualAdTimerRef.current = null; }
     if (resumeWatchdogRef.current) { window.clearTimeout(resumeWatchdogRef.current); resumeWatchdogRef.current = null; }
     setBufferedSec(0);
@@ -1092,8 +1048,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         .finally(() => {
           if (!cancelled) {
             setLoading(false);
-            setQualitySwitchingLabel("");
-          }
+                  }
         });
       return () => { cancelled = true; };
     }
@@ -1119,37 +1074,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           thumbnail: posterThumb,
           qualities: [],
           related: [],
-          embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, ytPrefQualityRef.current),
+          embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, "hd1080"),
         });
         setLoading(false);
         if (mpPlayingRef.current) startBuffering(6500, 280);
         return;
       }
 
-      const readyStream =
-        (preFetchedQualityStreamRef.current && preFetchedQualityStreamRef.current.videoId === vid
-          ? preFetchedQualityStreamRef.current
-          : null) ||
-        (preResolvedStream && preResolvedStream.videoId === vid && reloadTick === 0 ? preResolvedStream : null);
-      if (readyStream) {
-        setYtStream(readyStream);
-        if (readyStream.subtitles?.length) {
-          setSubtitleTracks(readyStream.subtitles);
-          setCaptionsFetched(true);
-        }
-        if (readyStream.hlsUrl) {
-          setPreferHls(true);
-        } else if (readyStream.qualities?.length) {
-          const picked = pickBestQualityForTarget(readyStream.qualities, qualityCodeToHeight(ytPrefQualityRef.current));
-          setSelectedQualityUrl(picked?.url || readyStream.videoUrl || "");
-        } else if (readyStream.videoUrl) {
-          setSelectedQualityUrl(readyStream.videoUrl);
-        }
-        setLoading(false);
-        return;
-      }
-
-      if (false && preResolvedStream && preResolvedStream.videoId === vid && reloadTick === 0) {
+      if (preResolvedStream && preResolvedStream.videoId === vid && reloadTick === 0) {
         setYtStream(preResolvedStream);
         if (preResolvedStream.subtitles?.length) {
           setSubtitleTracks(preResolvedStream.subtitles);
@@ -1158,7 +1090,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (preResolvedStream.hlsUrl) {
           setPreferHls(true);
         } else if (preResolvedStream.qualities?.length) {
-          const picked = pickBestQualityForTarget(preResolvedStream.qualities, qualityCodeToHeight(ytPrefQualityRef.current));
+          const picked = pickBestQuality1080(preResolvedStream.qualities);
           setSelectedQualityUrl(picked?.url || preResolvedStream.videoUrl || "");
         } else if (preResolvedStream.videoUrl) {
           setSelectedQualityUrl(preResolvedStream.videoUrl);
@@ -1174,15 +1106,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           const hasPlayable = Boolean(resolved.videoUrl || resolved.audioUrl || resolved.hlsUrl);
           setRelayBypassing(false);
           if (!hasPlayable && forceRelayForVid === vid) {
-            const wasQualitySwitch = qualityRelayFallbackRef.current;
-            qualityRelayFallbackRef.current = false;
             setForceRelayForVid(null);
-            if (wasQualitySwitch) {
-              addToast("تغییر کیفیت دستی برای این ویدیو محدود شده است؛ پخش در حالت خودکار ادامه می‌یابد.", { type: "warn" });
-              setReloadTick((t) => t + 1);
-            } else {
-              setEmbedErrorCode(150);
-            }
+            setEmbedErrorCode(150);
             return;
           }
           setYtStream(resolved);
@@ -1193,7 +1118,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (resolved.hlsUrl) {
             setPreferHls(true);
           } else if (resolved.qualities?.length) {
-            const picked = pickBestQualityForTarget(resolved.qualities, qualityCodeToHeight(ytPrefQualityRef.current));
+            const picked = pickBestQuality1080(resolved.qualities);
             setSelectedQualityUrl(picked?.url || resolved.videoUrl || "");
           } else if (resolved.videoUrl) {
             setSelectedQualityUrl(resolved.videoUrl);
@@ -1205,14 +1130,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             const wasAutoBypass = forceRelayForVid === vid;
             setRelayBypassing(false);
             if (wasAutoBypass) {
-              const wasQualitySwitch = qualityRelayFallbackRef.current;
-              qualityRelayFallbackRef.current = false;
               setForceRelayForVid(null);
-              if (wasQualitySwitch) {
-                setReloadTick((t) => t + 1);
-              } else {
-                setEmbedErrorCode(150);
-              }
+              setEmbedErrorCode(150);
               return;
             }
             // Silent graceful fallback to instant Official Embed
@@ -1238,11 +1157,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   useEffect(() => {
     autoRelayAttemptedRef.current = false;
-    preFetchedQualityStreamRef.current = null;
     setForceRelayForVid(null);
     setRelayBypassing(false);
     setAutoplayMutedFallback(false);
-    setQualitySwitchingLabel("");
     if (autoplayTimerRef.current) { window.clearTimeout(autoplayTimerRef.current); autoplayTimerRef.current = null; }
   }, [item.videoId]);
 
@@ -1388,7 +1305,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       item.playlistId,
       true,
       resumeStartRef.current,
-      ytPrefQualityRef.current
+      "hd1080"
     );
     return `${base}&widgetid=${widgetIdRef.current}`;
   }, [useOfficialEmbed, item.videoId, item.playlistId, reloadTick, pipActive]);
@@ -1404,6 +1321,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     let hasRealStartedLocal = false;
     let confirmedMainVidLocal = false;
     let lastReportedDurLocal = 0;
+    let appliedCascadeCodeLocal = "hd1080";
+    let lastQualityRelockAt = 0;
+    let qualityRelockCount = 0;
 
     const sendHandshake = () => {
       const win = ytIframeRef.current?.contentWindow;
@@ -1450,11 +1370,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           sendYtCommand("setVolume", [Math.round(mpVolume * 100)]);
         }
         sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
-        const prefQ = ytPrefQualityRef.current;
-        if (prefQ && prefQ !== "auto") {
-          sendYtCommand("setPlaybackQualityRange", [prefQ, prefQ]);
-          sendYtCommand("setPlaybackQuality", [prefQ]);
-        }
+        sendYtCommand("setPlaybackQualityRange", [appliedCascadeCodeLocal, appliedCascadeCodeLocal]);
+        sendYtCommand("setPlaybackQuality", [appliedCascadeCodeLocal]);
         // AUTOMATIC INSTANT AUTOPLAY: trigger playVideo immediately on ready!
         if (mpPlayingRef.current) {
           sendYtCommand("playVideo");
@@ -1478,8 +1395,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         return;
       }
 
+
+
       if (msg.event === "onPlaybackQualityChange" && typeof msg.info === "string" && msg.info) {
-        setYtCurrentQuality(msg.info);
+        if (
+          appliedCascadeCodeLocal &&
+          qualityCascadeRank(msg.info) > qualityCascadeRank(appliedCascadeCodeLocal) &&
+          qualityRelockCount < 5 &&
+          Date.now() - lastQualityRelockAt > 1800
+        ) {
+          lastQualityRelockAt = Date.now();
+          qualityRelockCount++;
+          sendYtCommand("setPlaybackQualityRange", [appliedCascadeCodeLocal, appliedCascadeCodeLocal]);
+          sendYtCommand("setPlaybackQuality", [appliedCascadeCodeLocal]);
+        }
         return;
       }
 
@@ -1594,16 +1523,29 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           videoData?: { video_id?: string; isAd?: boolean; isPlayable?: boolean };
         };
 
-        if (typeof info.playbackQuality === "string" && info.playbackQuality) {
-          setYtCurrentQuality(info.playbackQuality);
-        }
         if (Array.isArray(info.availableQualityLevels) && info.availableQualityLevels.length > 0) {
-          const filtered = info.availableQualityLevels.filter((q) => typeof q === "string" && q !== "auto" && q !== "default");
-          if (filtered.length > 0) {
-            setYtAvailableQualities((prev) =>
-              prev.length === filtered.length && prev.every((x, i) => x === filtered[i]) ? prev : filtered
-            );
+          const bestCode = pickCascadeEmbedQuality(info.availableQualityLevels);
+          if (bestCode && bestCode !== appliedCascadeCodeLocal) {
+            appliedCascadeCodeLocal = bestCode;
+            sendYtCommand("setPlaybackQualityRange", [bestCode, bestCode]);
+            sendYtCommand("setPlaybackQuality", [bestCode]);
           }
+        }
+        // Anti-downgrade lock: if YouTube drops quality below our locked tier (1080 -> 720 -> 480), re-lock it!
+        if (
+          typeof info.playbackQuality === "string" &&
+          info.playbackQuality &&
+          info.playbackQuality !== "unknown" &&
+          info.playbackQuality !== "default" &&
+          appliedCascadeCodeLocal &&
+          qualityCascadeRank(info.playbackQuality) > qualityCascadeRank(appliedCascadeCodeLocal) &&
+          qualityRelockCount < 5 &&
+          Date.now() - lastQualityRelockAt > 1800
+        ) {
+          lastQualityRelockAt = Date.now();
+          qualityRelockCount++;
+          sendYtCommand("setPlaybackQualityRange", [appliedCascadeCodeLocal, appliedCascadeCodeLocal]);
+          sendYtCommand("setPlaybackQuality", [appliedCascadeCodeLocal]);
         }
 
         // INSTANT ZERO-FALSE-POSITIVE AD DETECTOR:
@@ -1786,56 +1728,38 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       hlsRef.current.destroy();
       hlsRef.current = null;
     }
-    setHlsLevels([]);
-    setSelectedHlsLevel(-1);
-
     const hlsUrl = ytStream?.hlsUrl;
     const videoEl = videoRef.current;
     if (!useHlsPlayback || !hlsUrl || !videoEl) return;
 
     let cancelled = false;
     const initHls = async () => {
-      const targetH = qualityCodeToHeight(ytPrefQualityRef.current);
       const { default: Hls } = await import("hls.js");
       if (cancelled) return;
 
+      const lockedHlsUrl = appendHlsTargetHeight(hlsUrl, TARGET_MAX_HEIGHT);
       if (Hls.isSupported()) {
         const hls = new Hls({
           enableWorker: false,
           lowLatencyMode: false,
+          capLevelToPlayerSize: false,
           startLevel: -1,
-          abrEwmaDefaultEstimate: 2200000,
+          abrEwmaDefaultEstimate: 8000000,
           backBufferLength: 35,
-          maxBufferLength: 18,
+          maxBufferLength: 20,
           maxMaxBufferLength: 45,
         });
         hlsRef.current = hls;
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
           if (cancelled) return;
-          const seen = new Set<string>();
-          const lvls: Array<{ index: number; label: string }> = [];
-          (data.levels || []).forEach((lv, idx) => {
-            const lbl = lv.height ? `${lv.height}p` : `سطح ${idx + 1}`;
-            if (!seen.has(lbl)) {
-              seen.add(lbl);
-              lvls.push({ index: idx, label: lbl });
-            }
-          });
-          lvls.sort((a, b) => parseInt(b.label, 10) - parseInt(a.label, 10));
-          setHlsLevels(lvls);
-
-          const desiredH = qualityCodeToHeight(ytPrefQualityRef.current);
-          if (desiredH > 0) {
-            const bestIdx = pickBestHlsLevelForTarget(lvls, desiredH);
-            if (bestIdx >= 0) {
-              hls.currentLevel = bestIdx;
-              hls.nextLevel = bestIdx;
-              hls.loadLevel = bestIdx;
-              setSelectedHlsLevel(bestIdx);
-            }
-          } else {
-            setSelectedHlsLevel(-1);
+          // Strict lock: 1080 -> (only if missing) 720 -> (only if missing) 480 -> 360 -> 240 -> 144!
+          const bestIdx = pickBestHlsLevel1080(data.levels || []);
+          if (bestIdx >= 0) {
+            hls.autoLevelCapping = bestIdx;
+            hls.currentLevel = bestIdx;
+            hls.nextLevel = bestIdx;
+            hls.loadLevel = bestIdx;
           }
 
           if (resumeStartRef.current > 2) {
@@ -1846,12 +1770,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setAutoplayMutedFallback(true);
             videoEl.play().catch(() => {});
           });
-        });
-
-        hls.on(Hls.Events.LEVEL_SWITCHED, (_evt, data) => {
-          if (cancelled) return;
-          const lv = hls.levels?.[data.level];
-          if (lv?.height) setActualVideoHeight(lv.height);
         });
 
         hls.on(Hls.Events.ERROR, (_evt, data) => {
@@ -1872,11 +1790,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           );
         });
 
-        hls.loadSource(hlsUrl);
+        hls.loadSource(lockedHlsUrl);
         hls.attachMedia(videoEl);
       } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
-        const nativeHlsUrl = appendHlsTargetHeight(hlsUrl, targetH);
-        videoEl.src = nativeHlsUrl;
+        videoEl.src = lockedHlsUrl;
         if (resumeStartRef.current > 2) {
           const onMeta = () => {
             try { videoEl.currentTime = resumeStartRef.current; } catch {}
@@ -1900,24 +1817,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     };
   }, [useHlsPlayback, ytStream?.hlsUrl, ytStream?.videoUrl]);
-
-  useEffect(() => {
-    if (!useHlsPlayback || !ytStream?.hlsUrl || hlsRef.current) return;
-    const videoEl = videoRef.current;
-    if (!videoEl || !videoEl.canPlayType("application/vnd.apple.mpegurl")) return;
-    const desiredH = qualityCodeToHeight(ytPreferredQuality);
-    const nextUrl = appendHlsTargetHeight(ytStream.hlsUrl, desiredH);
-    if (videoEl.src === nextUrl) return;
-    const savedSec = videoEl.currentTime || curTimeRef.current || 0;
-    const wasPlaying = !videoEl.paused;
-    videoEl.src = nextUrl;
-    const onMeta = () => {
-      if (savedSec > 1) { try { videoEl.currentTime = savedSec; } catch {} }
-      if (wasPlaying) videoEl.play().catch(() => {});
-      videoEl.removeEventListener("loadedmetadata", onMeta);
-    };
-    videoEl.addEventListener("loadedmetadata", onMeta);
-  }, [ytPreferredQuality, useHlsPlayback, ytStream?.hlsUrl]);
 
   const activeMediaEl = (): HTMLMediaElement | null => videoRef.current || audioRef.current;
 
@@ -2204,71 +2103,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         setReloadTick((t) => t + 1);
       }
     }, 750);
-  };
-
-  const switchEmbedToManualQuality = async (qCode: string) => {
-    setYtPreferredQuality(qCode);
-    ytPrefQualityRef.current = qCode;
-    try { localStorage.setItem(YT_PREF_QUALITY_KEY, qCode); } catch {}
-    setSettingsPanel("root");
-    setSettingsOpen(false);
-
-    if (qCode === "auto") {
-      setQualitySwitchingLabel("");
-      if (!useOfficialEmbed && item.videoId) {
-        const safeSec = Math.max(0, Math.floor(getCurrentSec()));
-        resumeStartRef.current = safeSec;
-        qualityRelayFallbackRef.current = false;
-        preFetchedQualityStreamRef.current = null;
-        setForceRelayForVid(null);
-        setYtStream({
-          source: "direct-embed",
-          videoId: item.videoId,
-          title: item.title,
-          channel: item.channel || "",
-          durationSec: item.durationSec || 0,
-          thumbnail: posterThumb,
-          qualities: [],
-          related: [],
-          embedUrl: buildDirectEmbedUrl(item.videoId, item.playlistId, true, safeSec, "auto"),
-        });
-        startBuffering(6000, 200);
-      }
-      addToast("کیفیت روی حالت خودکار (یوتیوب مستقیم) تنظیم شد.");
-      return;
-    }
-
-    const vid = item.videoId;
-    if (!vid) return;
-
-    // PRO NON-DESTRUCTIVE PROBE: Keep the current video playing seamlessly while fetching the real multi-res HLS stream!
-    setQualitySwitchingLabel(`در حال آماده‌سازی ${formatYtQualityLabel(qCode)}...`);
-    try {
-      const resolved = await resolveYouTubePlayable(vid, item.playlistId, "proxy", ytProxyUrl, false);
-      if (item.videoId !== vid) return;
-      const targetH = qualityCodeToHeight(qCode);
-      const hasMultiRes = Boolean(
-        resolved.hlsUrl ||
-          (resolved.qualities && resolved.qualities.some((q) => (q.height || parseInt(q.label, 10) || 0) >= Math.min(targetH, 720))) ||
-          (resolved.qualities && resolved.qualities.length > 1)
-      );
-      if (resolved.source === "worker" && hasMultiRes) {
-        const safeSec = Math.max(0, Math.floor(getCurrentSec()));
-        resumeStartRef.current = safeSec;
-        preFetchedQualityStreamRef.current = resolved;
-        qualityRelayFallbackRef.current = true;
-        setPreferHls(Boolean(resolved.hlsUrl));
-        setForceRelayForVid(vid);
-        setQualitySwitchingLabel("");
-        addToast(`کیفیت ${formatYtQualityLabel(qCode)} با استریم مستقیم فعال شد.`);
-      } else {
-        setQualitySwitchingLabel("");
-        addToast("یوتیوب استریم مستقیم چندکیفیتی این ویدیو را روی سرور عمومی محدود کرده است (برای قفل ۱۰۸۰p تضمینی روی همه ویدیوها، آدرس COBALT_API_URL لازم است).", { type: "warn" });
-      }
-    } catch {
-      setQualitySwitchingLabel("");
-      addToast("دریافت استریم دستی برای این ویدیو ممکن نشد؛ پخش بدون قطع روی حالت خودکار ادامه دارد.", { type: "warn" });
-    }
   };
 
   const togglePlay = () => {
@@ -2786,28 +2620,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const speedList = useOfficialEmbed ? YT_SPEEDS : PRO_SPEEDS;
 
-  const activeNativeQualityLabel = useMemo(() => {
-    if (useOfficialEmbed) {
-      if (ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default") {
-        return formatYtQualityLabel(ytCurrentQuality);
-      }
-      return "خودکار (یوتیوب)";
-    }
-    if (useHlsPlayback) {
-      if (selectedHlsLevel === -1) {
-        return actualVideoHeight > 0 ? `خودکار (${actualVideoHeight}p)` : "خودکار";
-      }
-      const found = hlsLevels.find((l) => l.index === selectedHlsLevel)?.label;
-      if (found) return found;
-      if (actualVideoHeight > 0) return `${actualVideoHeight}p`;
-      return formatYtQualityLabel(ytPreferredQuality);
-    }
-    if (useNativeYtVideo && ytStream?.qualities.length) {
-      return ytStream.qualities.find((q) => q.url === selectedQualityUrl)?.label || ytStream.qualities[0].label;
-    }
-    return actualVideoHeight > 0 ? `${actualVideoHeight}p` : "720p HD";
-  }, [useOfficialEmbed, ytPreferredQuality, ytCurrentQuality, useHlsPlayback, selectedHlsLevel, hlsLevels, actualVideoHeight, useNativeYtVideo, ytStream, selectedQualityUrl]);
-
   // Unclip & hand full click access to YouTube whenever an Ad is playing, manual Skip-Ad mode is on,
   // or before the real main video has confirmed playback (protects pre-roll Skip Ad 100%!)
 
@@ -2875,17 +2687,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         )}
 
         {/* Sleek Top-Edge Indeterminate Shimmer Bar (Non-blocking feedback during connect or quality prep!) */}
-        {(loading || isBuffering || Boolean(qualitySwitchingLabel)) && !embedErrorCode && !pipActive && !errorMsg && (
+        {(loading || isBuffering) && !embedErrorCode && !pipActive && !errorMsg && (
           <div className="pointer-events-none absolute top-0 inset-x-0 z-40 h-[3px] overflow-hidden bg-white/10">
             <div className="sb-top-shimmer h-full w-1/2 bg-gradient-to-r from-transparent via-[#ff0033] to-transparent" />
-          </div>
-        )}
-
-        {/* Non-blocking Corner Pill when preparing manual quality in background */}
-        {qualitySwitchingLabel && !loading && (
-          <div className="pointer-events-none absolute top-3 right-3 z-40 px-3 py-1.5 rounded-full bg-black/78 backdrop-blur-md border border-white/15 text-[11px] text-white font-bold inline-flex items-center gap-2 shadow-lg animate-fade">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
-            <span>{qualitySwitchingLabel}</span>
           </div>
         )}
 
@@ -3170,13 +2974,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               onPointerUp={handleStagePointerUp}
               onPointerCancel={handleStagePointerUp}
               onLoadedMetadata={(e) => {
-                if (e.currentTarget.videoHeight > 0) setActualVideoHeight(e.currentTarget.videoHeight);
                 if (resumeStartRef.current > 2 && e.currentTarget.currentTime < 2) {
                   try { e.currentTarget.currentTime = resumeStartRef.current; } catch {}
                 }
-              }}
-              onResize={(e) => {
-                if (e.currentTarget.videoHeight > 0) setActualVideoHeight(e.currentTarget.videoHeight);
               }}
               muted={muted}
               onLoadStart={() => { if (mpPlayingRef.current) startBuffering(12000); }}
@@ -3577,29 +3377,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           )}
           {settingsPanel === "root" && (
             <div className="flex flex-col text-xs">
-              {(useOfficialEmbed || useHlsPlayback || (useNativeYtVideo && ytStream && ytStream.qualities.length > 1)) && (
-                <button
-                  type="button"
-                  onClick={() => setSettingsPanel("quality")}
-                  className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition"
-                >
-                  <span className="inline-flex items-center gap-2 font-bold">
-                    <Sliders className="w-4 h-4 text-white/75" />
-                    <span>کیفیت ویدیو</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-[11px] text-white/70 font-en">
-                    <span>
-                      {useOfficialEmbed
-                        ? ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default"
-                          ? `Auto · ${formatYtQualityLabel(ytCurrentQuality)}`
-                          : "Auto"
-                        : activeNativeQualityLabel}
-                    </span>
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </span>
-                </button>
-              )}
-
               <button
                 type="button"
                 onClick={() => setSettingsPanel("speed")}
@@ -3745,152 +3522,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </span>
                 <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-en text-white/75">?</kbd>
               </button>
-            </div>
-          )}
-
-          {settingsPanel === "quality" && (
-            <div className="flex flex-col text-xs">
-              <button
-                type="button"
-                onClick={() => setSettingsPanel("root")}
-                className="px-3.5 py-2 border-b border-white/10 flex items-center gap-1.5 font-bold"
-              >
-                <ChevronRight className="w-4 h-4" />
-                <span>کیفیت ویدیو</span>
-              </button>
-              {useOfficialEmbed ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => switchEmbedToManualQuality("auto")}
-                    className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2"
-                  >
-                    <span className="text-right">
-                      خودکار (یوتیوب مستقیم)
-                      {ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default"
-                        ? ` · ${formatYtQualityLabel(ytCurrentQuality)}`
-                        : ""}
-                    </span>
-                    <Check className="w-4 h-4 text-accent shrink-0" />
-                  </button>
-                  <div className="px-3.5 py-1.5 text-[10px] font-bold text-white/45 border-t border-white/10">
-                    قفل کیفیت دستی (استریم HLS مدار)
-                  </div>
-                  {(["hd1080", "hd720", "large", "medium", "small"] as const).map((qCode) => (
-                    <button
-                      key={qCode}
-                      type="button"
-                      onClick={() => switchEmbedToManualQuality(qCode)}
-                      className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 font-en transition"
-                    >
-                      <span>{formatYtQualityLabel(qCode)}</span>
-                      <ChevronLeft className="w-3.5 h-3.5 text-white/40" />
-                    </button>
-                  ))}
-                </>
-              ) : useHlsPlayback ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedHlsLevel(-1);
-                      setYtPreferredQuality("auto");
-                      ytPrefQualityRef.current = "auto";
-                      try { localStorage.setItem(YT_PREF_QUALITY_KEY, "auto"); } catch {}
-                      if (hlsRef.current) {
-                        hlsRef.current.currentLevel = -1;
-                        hlsRef.current.nextLevel = -1;
-                        hlsRef.current.loadLevel = -1;
-                      }
-                      setSettingsPanel("root");
-                      setSettingsOpen(false);
-                      addToast("کیفیت روی حالت خودکار (Auto) تنظیم شد.");
-                    }}
-                    className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between"
-                  >
-                    <span>خودکار (Auto){actualVideoHeight > 0 && selectedHlsLevel === -1 ? ` · ${actualVideoHeight}p` : ""}</span>
-                    {(hlsLevels.length > 0 ? selectedHlsLevel === -1 : ytPreferredQuality === "auto") && <Check className="w-4 h-4 text-accent" />}
-                  </button>
-                  {hlsLevels.length > 0
-                    ? hlsLevels.map((lv) => (
-                        <button
-                          key={lv.index}
-                          type="button"
-                          onClick={() => {
-                            const hVal = parseInt(lv.label, 10) || 720;
-                            const qCode = heightToQualityCode(hVal);
-                            setSelectedHlsLevel(lv.index);
-                            setYtPreferredQuality(qCode);
-                            ytPrefQualityRef.current = qCode;
-                            try { localStorage.setItem(YT_PREF_QUALITY_KEY, qCode); } catch {}
-                            if (hlsRef.current) {
-                              hlsRef.current.currentLevel = lv.index;
-                              hlsRef.current.nextLevel = lv.index;
-                              hlsRef.current.loadLevel = lv.index;
-                            }
-                            setSettingsPanel("root");
-                            setSettingsOpen(false);
-                            addToast(`کیفیت ویدیو فوراً به ${lv.label} تغییر کرد.`);
-                          }}
-                          className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between font-en"
-                        >
-                          <span>{lv.label}</span>
-                          {selectedHlsLevel === lv.index && <Check className="w-4 h-4 text-accent" />}
-                        </button>
-                      ))
-                    : ["hd1080", "hd720", "large", "medium", "small"].map((qCode) => (
-                        <button
-                          key={qCode}
-                          type="button"
-                          onClick={() => {
-                            setYtPreferredQuality(qCode);
-                            ytPrefQualityRef.current = qCode;
-                            try { localStorage.setItem(YT_PREF_QUALITY_KEY, qCode); } catch {}
-                            setSettingsPanel("root");
-                            setSettingsOpen(false);
-                            addToast(`کیفیت ویدیو به ${formatYtQualityLabel(qCode)} تغییر کرد.`);
-                          }}
-                          className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between font-en"
-                        >
-                          <span>{formatYtQualityLabel(qCode)}</span>
-                          {ytPreferredQuality === qCode && <Check className="w-4 h-4 text-accent" />}
-                        </button>
-                      ))}
-                  <div className="mt-1 pt-1 border-t border-white/10 px-2 pb-1">
-                    <button
-                      type="button"
-                      onClick={() => switchEmbedToManualQuality("auto")}
-                      className="w-full px-2.5 py-2 rounded-xl bg-white/8 hover:bg-white/15 text-[11px] font-bold text-white/80 text-center transition"
-                    >
-                      بازگشت به حالت خودکار (یوتیوب مستقیم)
-                    </button>
-                  </div>
-                </>
-              ) : (
-                (ytStream?.qualities || []).map((q) => (
-                  <button
-                    key={q.url}
-                    type="button"
-                    onClick={() => {
-                      const curSec = getCurrentSec();
-                      if (curSec > 1) resumeStartRef.current = curSec;
-                      const hVal = parseInt(q.label, 10) || 720;
-                      const qCode = heightToQualityCode(hVal);
-                      setYtPreferredQuality(qCode);
-                      ytPrefQualityRef.current = qCode;
-                      try { localStorage.setItem(YT_PREF_QUALITY_KEY, qCode); } catch {}
-                      setSelectedQualityUrl(q.url);
-                      setSettingsPanel("root");
-                      setSettingsOpen(false);
-                      addToast(`کیفیت ویدیو به ${q.label} تغییر کرد.`);
-                    }}
-                    className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between font-en"
-                  >
-                    <span>{q.label}</span>
-                    {selectedQualityUrl === q.url && <Check className="w-4 h-4 text-accent" />}
-                  </button>
-                ))
-              )}
             </div>
           )}
 

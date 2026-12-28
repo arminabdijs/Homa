@@ -49,6 +49,7 @@
           rel: "0",
           iv_load_policy: "3",
           playsinline: "1",
+          vq: "hd1080",
           origin: window.location.origin,
           widgetid: String(widgetId),
         });
@@ -88,12 +89,27 @@
           gotMsg = true;
 
           if (msg.event === "onReady") {
+            sendCmd("setPlaybackQualityRange", ["hd1080", "hd1080"]);
+            sendCmd("setPlaybackQuality", ["hd1080"]);
             sendCmd("playVideo");
             return;
           }
 
           if (msg.event === "infoDelivery" && msg.info && typeof msg.info === "object") {
             var info = msg.info;
+            if (Array.isArray(info.availableQualityLevels) && info.availableQualityLevels.length) {
+              var ladder = ["hd1080", "hd720", "large", "medium", "small", "tiny"];
+              for (var qi = 0; qi < ladder.length; qi++) {
+                if (info.availableQualityLevels.indexOf(ladder[qi]) !== -1) {
+                  if (window.__sbPipLockedQ !== ladder[qi]) {
+                    window.__sbPipLockedQ = ladder[qi];
+                    sendCmd("setPlaybackQualityRange", [ladder[qi], ladder[qi]]);
+                    sendCmd("setPlaybackQuality", [ladder[qi]]);
+                  }
+                  break;
+                }
+              }
+            }
             try {
               window.parent.postMessage({
                 type: "sb-pip-progress",

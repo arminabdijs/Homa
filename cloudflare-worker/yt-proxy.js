@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v6.4.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v6.5.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -1688,7 +1688,7 @@ async function buildStreamProbes(vid, originBase, env, ctx = null) {
             headers,
             body: JSON.stringify({
               url: `https://www.youtube.com/watch?v=${vid}`,
-              videoQuality: "720",
+              videoQuality: "1080",
               youtubeVideoCodec: "h264",
             }),
           },
@@ -1698,9 +1698,9 @@ async function buildStreamProbes(vid, originBase, env, ctx = null) {
         if (!res.ok) throw new Error(d?.error?.message || d?.error?.code || `Bridge HTTP ${res.status}`);
         if (!d?.url && !d?.audioUrl) throw new Error(d?.error?.code || "Bridge returned no stream url");
         const qualities = Array.isArray(d.qualities) && d.qualities.length
-          ? d.qualities.filter((q) => q?.url).map((q) => ({ label: q.label || "720p", url: wrapMedia(q.url), hasAudio: true }))
+          ? d.qualities.filter((q) => q?.url).map((q) => ({ label: q.label || "1080p", url: wrapMedia(q.url), hasAudio: true }))
           : d.url
-          ? [{ label: "720p", url: wrapMedia(d.url), hasAudio: true }]
+          ? [{ label: "1080p", url: wrapMedia(d.url), hasAudio: true }]
           : [];
         return {
           source: "worker",
@@ -2445,8 +2445,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "6.4.0",
-            engine: "madar-multires-v6.4.0",
+            version: "6.5.0",
+            engine: "madar-lock1080-v6.5.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -4214,9 +4214,21 @@ export default {
         const targetH = parseInt(url.searchParams.get("targetH") || "0", 10) || 0;
         let rawLines = text.split(/\r?\n/);
 
-        // If caller requested a specific target height (e.g. targetH=720 on native iOS Safari HLS),
-        // filter Master Manifest #EXT-X-STREAM-INF variants to keep ONLY the exact/closest resolution!
+        // Strict step-down quality lock (1080 -> 720 -> 480 -> 360 -> 240 -> 144):
+        // Keeps ONLY the highest existing tier <= targetH (never picks >targetH like 4K/1440p, never drops on slow bandwidth!)
         if (targetH > 0 && text.includes("#EXT-X-STREAM-INF")) {
+          const classifyTier = (w, h) => {
+            const shortSide = w > 0 && h > 0 ? Math.min(w, h) : h;
+            const longSide = w > 0 && h > 0 ? Math.max(w, h) : w;
+            if (shortSide > 1150 || longSide > 2100) return shortSide; // 1440p / 2160p (above 1080p)
+            if (shortSide >= 960 || longSide >= 1800) return 1080;
+            if (shortSide >= 640 || longSide >= 1200) return 720;
+            if (shortSide >= 420 || longSide >= 800) return 480;
+            if (shortSide >= 300 || longSide >= 600) return 360;
+            if (shortSide >= 200 || longSide >= 400) return 240;
+            return shortSide > 0 ? 144 : 0;
+          };
+
           const headerLines = [];
           const variants = [];
           for (let i = 0; i < rawLines.length; i++) {
@@ -4224,28 +4236,35 @@ export default {
             if (ln.trim().startsWith("#EXT-X-STREAM-INF")) {
               const nextLn = rawLines[i + 1] || "";
               const resMatch = ln.match(/RESOLUTION=(\d+)x(\d+)/i);
-              const h = resMatch ? parseInt(resMatch[2], 10) : 0;
+              const vw = resMatch ? parseInt(resMatch[1], 10) : 0;
+              const vh = resMatch ? parseInt(resMatch[2], 10) : 0;
               const bwMatch = ln.match(/BANDWIDTH=(\d+)/i);
               const bw = bwMatch ? parseInt(bwMatch[1], 10) : 0;
-              variants.push({ inf: ln, uri: nextLn, h, bw });
+              variants.push({ inf: ln, uri: nextLn, tier: classifyTier(vw, vh), bw });
               i++;
             } else {
               headerLines.push(ln);
             }
           }
           if (variants.length > 0) {
-            // Prefer exact height match, otherwise closest height <= targetH, otherwise closest overall
-            variants.sort((a, b) => {
-              const aExact = a.h === targetH ? 0 : 1;
-              const bExact = b.h === targetH ? 0 : 1;
-              if (aExact !== bExact) return aExact - bExact;
-              const aDiff = Math.abs(a.h - targetH) + (a.h > targetH ? 150 : 0);
-              const bDiff = Math.abs(b.h - targetH) + (b.h > targetH ? 150 : 0);
-              if (aDiff !== bDiff) return aDiff - bDiff;
-              return b.bw - a.bw;
-            });
-            const best = variants[0];
-            rawLines = [...headerLines, best.inf, best.uri];
+            const ladder = [1080, 720, 480, 360, 240, 144].filter((t) => t <= targetH);
+            let best = null;
+            for (const step of ladder) {
+              const matches = variants.filter((v) => v.tier === step);
+              if (matches.length > 0) {
+                matches.sort((a, b) => b.bw - a.bw);
+                best = matches[0];
+                break;
+              }
+            }
+            if (!best) {
+              // Fallback: highest available <= targetH, else lowest available above targetH
+              const under = variants.filter((v) => v.tier > 0 && v.tier <= targetH).sort((a, b) => (b.tier - a.tier) || (b.bw - a.bw));
+              best = under[0] || variants.sort((a, b) => (a.tier - b.tier) || (b.bw - a.bw))[0];
+            }
+            if (best) {
+              rawLines = [...headerLines, best.inf, best.uri];
+            }
           }
         }
 
