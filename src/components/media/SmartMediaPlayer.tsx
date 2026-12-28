@@ -750,7 +750,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   loopARef.current = loopA;
   loopBRef.current = loopB;
 
-  const ytMode: YouTubeEngineMode = ytModeSetting || "direct";
+  const ytMode: YouTubeEngineMode = ytModeSetting || "proxy";
   const wantRelayStream = ytMode === "proxy" || (Boolean(item.videoId) && forceRelayForVid === item.videoId);
   const posterThumb = item.videoId
     ? getFastThumbnailUrl(item.videoId, wantRelayStream ? "proxy" : "direct", ytProxyUrl, true)
@@ -1018,12 +1018,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           const hasPlayable = Boolean(resolved.videoUrl || resolved.audioUrl || resolved.hlsUrl);
           setRelayBypassing(false);
           if (!hasPlayable && wantRelayStream) {
-            setRelayErrorMsg(
-              resolved.relayError ||
-              "سرور رله نتوانست استریم قابل پخش برگرداند."
-            );
+            // The stream Worker is the primary route, but do not leave the user
+            // on a black error screen if the Worker/CDN is temporarily unavailable.
+            setRelayErrorMsg(resolved.relayError || "");
             setForceRelayForVid(null);
-            setEmbedErrorCode(150);
+            setEmbedErrorCode(null);
+            setYtStream({
+              source: "direct-embed",
+              videoId: vid,
+              title: item.title,
+              channel: item.channel || "",
+              durationSec: item.durationSec || 0,
+              thumbnail: posterThumb,
+              qualities: [],
+              related: [],
+              embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current),
+            });
+            addToast("مسیر استریم در دسترس نبود؛ پخش رسمی فعال شد.", { type: "warn" });
             return;
           }
           setYtStream(resolved);
@@ -1040,13 +1051,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             const relayWasRequested = wantRelayStream;
             setRelayBypassing(false);
             if (relayWasRequested) {
-              setRelayErrorMsg(
-                error instanceof Error
-                  ? error.message.slice(0, 220)
-                  : "درخواست سرور رله ناموفق بود."
-              );
+              setRelayErrorMsg(error instanceof Error ? error.message.slice(0, 220) : "درخواست سرور رله ناموفق بود.");
               setForceRelayForVid(null);
-              setEmbedErrorCode(150);
+              setEmbedErrorCode(null);
+              setYtStream({
+                source: "direct-embed",
+                videoId: vid,
+                title: item.title,
+                channel: item.channel || "",
+                durationSec: item.durationSec || 0,
+                thumbnail: posterThumb,
+                qualities: [],
+                related: [],
+                embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current),
+              });
+              addToast("سرور استریم پاسخ نداد؛ پخش رسمی به‌عنوان مسیر جایگزین فعال شد.", { type: "warn" });
               return;
             }
             // Silent graceful fallback to instant Official Embed
