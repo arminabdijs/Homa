@@ -1314,6 +1314,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     let confirmedMainVidLocal = false;
     let lockedQualityApplied = false;
     let bestCascadeCodeLocal = "hd1080";
+    let lastHandledStateLocal = -99;
 
     const sendHandshake = () => {
       const win = ytIframeRef.current?.contentWindow;
@@ -1356,12 +1357,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (msg.event === "onReady") {
         setYtBridgeReady(true);
         setYtIframeLoaded(true);
+        // Only apply non-default mute/rate on ready — NEVER send programmatic `unMute` before playback starts (triggers mobile Chrome/Safari autoplay freeze!)
         if (muted) sendYtCommand("mute");
-        else {
-          sendYtCommand("unMute");
-          sendYtCommand("setVolume", [Math.round(mpVolume * 100)]);
+        if (mpPlaybackRate && mpPlaybackRate !== 1) {
+          sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
         }
-        sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
         if (mpPlayingRef.current) {
           sendYtCommand("playVideo");
         }
@@ -1391,10 +1391,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           hasRealStartedLocal = true;
           setHasRealVideoStarted(true);
           stopBuffering();
-          // Apply 1080 -> 720 -> 480 quality cascade ONCE after main video confirms start (never disrupts ads or startup!)
+          // Apply non-blocking 1080 -> 720 -> 480 quality hint ONCE after main video confirms start (never flushes buffer or stalls VPN!)
           if (!lockedQualityApplied && bestCascadeCodeLocal) {
             lockedQualityApplied = true;
-            sendYtCommand("setPlaybackQualityRange", [bestCascadeCodeLocal, bestCascadeCodeLocal]);
             sendYtCommand("setPlaybackQuality", [bestCascadeCodeLocal]);
           }
         }
@@ -1407,6 +1406,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       };
 
       const handleState = (st: number) => {
+        lastHandledStateLocal = st;
         stateRef.current = st;
         setYtPlayerState(st);
         if (st === 3) {
@@ -1490,7 +1490,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             bestCascadeCodeLocal = bestCode;
             if (hasRealStartedLocal && (!lockedQualityApplied || changed)) {
               lockedQualityApplied = true;
-              sendYtCommand("setPlaybackQualityRange", [bestCode, bestCode]);
               sendYtCommand("setPlaybackQuality", [bestCode]);
             }
           }
@@ -1623,7 +1622,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             recordVideoWatchProgress(item.videoId, info.currentTime, d);
           }
         }
-        if (typeof info.playerState === "number") {
+        if (typeof info.playerState === "number" && info.playerState !== lastHandledStateLocal) {
           handleState(info.playerState);
         }
       }
@@ -1749,7 +1748,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       el.volume = muted ? 0 : mpVolume;
       el.playbackRate = mpPlaybackRate;
     }
-    if (useOfficialEmbed && ytBridgeReady) {
+    if (useOfficialEmbed && ytBridgeReady && hasRealVideoStarted) {
       if (muted) sendYtCommand("mute");
       else {
         sendYtCommand("unMute");
@@ -1757,7 +1756,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
       sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
     }
-  }, [mpVolume, mpPlaybackRate, muted, localUrl, ytStream, mpAudioOnly, selectedQualityUrl, useHlsPlayback, useOfficialEmbed, ytBridgeReady]);
+  }, [mpVolume, mpPlaybackRate, muted, localUrl, ytStream, mpAudioOnly, selectedQualityUrl, useHlsPlayback, useOfficialEmbed, ytBridgeReady, hasRealVideoStarted]);
 
   useEffect(() => {
     if (!seekRequest) return;
@@ -2134,10 +2133,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       // - If video hasn't started yet, tapping starts playback immediately
       // - Once playing: single tap toggles HUD (stays 4.5s) without pausing!
       if (isTouchInput) {
-        if (useOfficialEmbed && !hasRealVideoStartedRef.current && stateRef.current !== 1) {
-          togglePlay();
-          return;
-        }
         if (hudVisibleRef.current && mpPlayingRef.current) {
           if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
           setHudVisible(false);
@@ -2534,12 +2529,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // Unclip & hand full click access to YouTube whenever an Ad is playing, manual Skip-Ad mode is on,
   // or before the real main video has confirmed playback (protects pre-roll Skip Ad 100%!)
 
-  // Pass direct touch/click through to YouTube ONLY during a real Ad (so Skip Ad works natively!)
-  const allowDirectIframeAccess = Boolean(useOfficialEmbed && adPassThrough);
+  // Direct native touch/click access to YouTube iframe BEFORE real playback starts OR during Ads:
+  // -> Unlocks mobile Chrome/Safari autoplay Policy on Tap #1 AND lets Skip Ad work natively (ZERO iframe resize!).
+  const allowDirectIframeAccess = Boolean(
+    useOfficialEmbed && (adPassThrough || !hasRealVideoStarted)
+  );
 
-  // Gesture layer covers stage cleanly whenever not in an ad
+  // Gesture layer activates strictly AFTER real main video is playing (never swallows initial mobile Play tap or Skip Ad!)
   const enableEmbedGestureLayer = Boolean(
-    useOfficialEmbed && !adPassThrough && !embedErrorCode && !pipActive
+    useOfficialEmbed && hasRealVideoStarted && !adPassThrough && !embedErrorCode && !pipActive
   );
 
   // Sleek Cinema Pause Shield masks YouTube's pause overlay cleanly
@@ -2547,14 +2545,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     useOfficialEmbed && hasRealVideoStarted && !mpPlaying && !adPassThrough && !pipActive && !embedErrorCode && autoNextCountdown === null
   );
 
-  // Cinema HUD stays consistently available (hidden only during ads/PiP/error)
+  // Cinema HUD renders cleanly once main video is active (or immediately for native/relay)
   const showCinemaHud = Boolean(
-    hasControllablePlayer && !adPassThrough && !pipActive && !embedErrorCode && !errorMsg
+    hasControllablePlayer &&
+      (!useOfficialEmbed || hasRealVideoStarted) &&
+      !adPassThrough &&
+      !pipActive &&
+      !embedErrorCode &&
+      !errorMsg
   );
 
   // Truthful, zero-glitch loader:
-  // - Visible ONLY while iframe is initially loading, Relay/Local is fetching, or YouTube reports real buffering (`ytPlayerState === 3`)
-  // - NEVER blocks or spins on top of YouTube errors, ads, or paused/cued state!
+  // - Visible ONLY while iframe is initially fetching (`!ytIframeLoaded`), Relay/Local is loading, or real buffering (`ytPlayerState === 3`)
+  // - Once iframe renders & waits for mobile tap (`state === -1` or `5`), loader hides so YouTube's Play button is 100% clear!
   const showVisualLoader = Boolean(
     !embedErrorCode &&
       !pipActive &&
