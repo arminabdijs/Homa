@@ -135,7 +135,7 @@ export class SyncRoom {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === "/connect" && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+    if ((url.pathname === "/connect" || url.pathname === "/api/v1/sync") && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       const pair = new WebSocketPair();
       const client = pair[0];
       const server = pair[1];
@@ -187,7 +187,7 @@ export default {
         const session = await verifyJwt(ticket, secret);
         if (!session || session.scope !== "playback-sync") return json({ error: "INVALID_SYNC_TICKET" }, 401, headers);
         const id = env.SYNC_ROOMS.idFromName(session.uid);
-        return env.SYNC_ROOMS.get(id).fetch(new Request("https://sync-room/connect", { headers: { Upgrade: "websocket" } }));
+        return env.SYNC_ROOMS.get(id).fetch(request);
       }
 
       const session = await authenticate(request, env);
