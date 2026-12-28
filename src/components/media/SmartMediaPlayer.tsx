@@ -2746,11 +2746,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             className="relative z-10 overflow-hidden bg-black"
             style={{ width: "100%", height: "100%", minWidth: 0, minHeight: 0 }}
           >
-            {/* Zero-Crop Vertical Overflow Clip (mounted from t=0 -> ZERO startup resize & ZERO black flash!):
-                In a strictly 16:9 wrapper, extending iframe height by +440px (top: -220px) keeps the 16:9 video
-                100% pixel-exact & uncropped in the center while clipping YouTube's top title, channel avatar,
-                (i) AI disclosure badge, bottom Share/Watch Later icons, YouTube logo, and More Videos shelf
-                completely out of view! Only snaps back to 100% during a detected ad (`adPassThrough`) so Skip Ad works. */}
+            {/* The iframe is a fallback only; keep its native surface aligned to the full stage without CSS cropping. */}
             <iframe
               ref={ytIframeRef}
               key={`${item.videoId}-${reloadTick}`}
