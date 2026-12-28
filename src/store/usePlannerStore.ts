@@ -2025,6 +2025,9 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     recordVideoWatchProgress(videoId, progressSec, durationSec) {
       if (!videoId || !Number.isFinite(progressSec)) return;
       const cur = get().data.youtubeWatchProgress?.[videoId];
+      const activeItem = get().mediaPlayer.activeItem;
+      const isActiveYouTubeVideo =
+        activeItem?.kind === "youtube" && activeItem.videoId === videoId;
       const cleanProg = Math.max(0, Math.floor(progressSec));
       const cleanDur = Math.max(0, Math.floor(durationSec || cur?.durationSec || 0));
       const pct = cleanDur > 0
@@ -2037,11 +2040,14 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         cur &&
         Math.abs(cur.progressSec - cleanProg) < 10 &&
         (cur.durationSec || 0) === cleanDur &&
-        Boolean(cur.completed) === completed
+        Boolean(cur.completed) === completed &&
+        !(isActiveYouTubeVideo && progressSec >= 4.5 && !get().data.youtubeHistory.some((entry) => entry.videoId === videoId))
       ) {
         return;
       }
 
+      const now = Date.now();
+      const shouldRecordHistory = Boolean(isActiveYouTubeVideo && progressSec >= 4.5);
       commit((d) => {
         if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
         const prev = d.youtubeWatchProgress[videoId];
@@ -2050,12 +2056,42 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           progressSec: cleanProg,
           durationSec: cleanDur,
           percentWatched: completed ? 100 : pct,
-          watchedAt: Date.now(),
-          // The newest playback position is authoritative. Rewinding a completed video must reset completion.
+          watchedAt: now,
+          // The newest playback position is authoritative. Rewinding a completed video resets completion.
           completed,
           fromYouTubeImport: prev?.fromYouTubeImport,
         };
         d.youtubeWatchProgress[videoId] = entry;
+
+        // Only add to the app's watch history after real playback progress, not when a card is merely opened.
+        if (shouldRecordHistory && activeItem) {
+          const existing = d.youtubeHistory.find((item) => item.videoId === videoId);
+          const historyItem: MediaItem = {
+            ...activeItem,
+            notes: activeItem.notes ?? existing?.notes ?? "",
+            addedAt: existing?.addedAt || activeItem.addedAt || now,
+            updatedAt: now,
+          };
+          d.youtubeHistory = [
+            historyItem,
+            ...d.youtubeHistory.filter((item) => item.videoId !== videoId),
+          ].slice(0, 2500);
+
+          const channelName = (activeItem.channel || "").trim().toLowerCase();
+          d.youtubeSubscriptions = (d.youtubeSubscriptions || []).map((sub) => {
+            const matchesVideo = sub.latestVideoId === videoId;
+            const matchesChannel = Boolean(channelName && sub.name.trim().toLowerCase() === channelName && sub.hasNewContent);
+            return matchesVideo || matchesChannel
+              ? {
+                  ...sub,
+                  lastSeenVideoId: sub.latestVideoId || videoId,
+                  hasNewContent: false,
+                  newCount: 0,
+                  updatedAt: now,
+                }
+              : sub;
+          });
+        }
       }, { sync: false });
 
       // Sync completion immediately; otherwise coalesce player progress into at most one upload per 30s.
@@ -2655,40 +2691,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           duration: item.durationSec || 0,
         },
       }));
-      if (item.kind === "youtube") {
-        get().recordYouTubeHistory(item);
-        if (item.videoId) {
-          const vid = item.videoId;
-          const now = Date.now();
-          commit((d) => {
-            if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
-            const prev = d.youtubeWatchProgress[vid];
-            d.youtubeWatchProgress[vid] = {
-              videoId: vid,
-              progressSec: prev?.progressSec || 1,
-              durationSec: item.durationSec || prev?.durationSec || 0,
-              watchedAt: now,
-              completed: Boolean(prev?.completed),
-              fromYouTubeImport: prev?.fromYouTubeImport,
-            };
-            // Auto-clear "new upload" badge on any subscribed channel whose new video is now being watched!
-            const chLower = (item.channel || "").trim().toLowerCase();
-            d.youtubeSubscriptions = (d.youtubeSubscriptions || []).map((sub) => {
-              const matchesVid = sub.latestVideoId === vid;
-              const matchesCh = chLower && sub.name.trim().toLowerCase() === chLower && sub.hasNewContent;
-              if (matchesVid || matchesCh) {
-                return {
-                  ...sub,
-                  lastSeenVideoId: sub.latestVideoId || vid,
-                  hasNewContent: false,
-                  newCount: 0,
-                };
-              }
-              return sub;
-            });
-          });
-        }
-      }
+      // Watch history and playback progress are recorded only after the video actually starts playing.
     },
 
     playNextMedia() {
