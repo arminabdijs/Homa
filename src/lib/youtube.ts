@@ -129,7 +129,7 @@ export interface ResolvedYouTubeStream {
   audioUrl?: string;
   hlsUrl?: string;
   fallbackVideoUrls?: string[];
-  qualities: Array<{ label: string; url: string; hasAudio: boolean }>;
+  qualities: Array<{ label: string; height?: number; url: string; hasAudio: boolean }>;
   subtitles?: Array<{ label: string; code: string; url: string }>;
   related?: YouTubeVideoCard[];
   embedUrl: string;
@@ -1495,6 +1495,15 @@ export async function sendYouTubeAccountAction(
 
 
 const prefetchedSet = new Set<string>();
+const prefetchedStreamSet = new Set<string>();
+export function prefetchYouTubeStream(videoId: string, userProxyUrl?: string): void {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  if (!videoId || !proxy || prefetchedStreamSet.has(videoId)) return;
+  prefetchedStreamSet.add(videoId);
+  if (prefetchedStreamSet.size > 60) prefetchedStreamSet.clear();
+  resolveYouTubePlayable(videoId, undefined, "proxy", userProxyUrl, false).catch(() => {});
+}
+
 export function prefetchWatchDetails(videoId: string, userProxyUrl?: string) {
   if (!videoId || prefetchedSet.has(videoId)) return;
   prefetchedSet.add(videoId);
@@ -1909,7 +1918,7 @@ export async function resolveYouTubePlayable(
     try {
       const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
         `${proxy}/api/streams/${encodeURIComponent(videoId)}${bypassCache ? "?fresh=1" : ""}`,
-        10500
+        6800
       );
       if (d?.videoUrl || d?.audioUrl || d?.hlsUrl) {
         const out: ResolvedYouTubeStream = {
