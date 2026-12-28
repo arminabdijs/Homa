@@ -276,9 +276,10 @@ async function ensureTokenClient(scopeStr = GOOGLE_BASIC_SCOPES): Promise<TokenC
 }
 
 function requestToken(promptMode = "", scopeStr = GOOGLE_BASIC_SCOPES): Promise<string> {
+  const requestKey = `${scopeStr}\u0000${promptMode}`;
   if (activeAuthPromise) {
-    if (activeAuthScope === scopeStr) return activeAuthPromise;
-    // Serialize GIS popup requests: a Drive-only token must never satisfy a YouTube-scoped request.
+    if (activeAuthScope === requestKey) return activeAuthPromise;
+    // Serialize GIS popup requests: a weaker scope or non-consent request must not satisfy a stronger one.
     return activeAuthPromise.catch(() => "").then(() => requestToken(promptMode, scopeStr));
   }
 
@@ -361,7 +362,7 @@ function requestToken(promptMode = "", scopeStr = GOOGLE_BASIC_SCOPES): Promise<
   })();
 
   requestPromise = pendingRequest;
-  activeAuthScope = scopeStr;
+  activeAuthScope = requestKey;
   activeAuthPromise = pendingRequest;
   return pendingRequest;
 }
