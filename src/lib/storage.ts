@@ -605,7 +605,7 @@ export function normalizeState(raw: any): PlannerState {
     youtubeWatchLater: Array.isArray(raw.youtubeWatchLater) ? raw.youtubeWatchLater : [],
     youtubeSubscriptions: Array.isArray(raw.youtubeSubscriptions) ? raw.youtubeSubscriptions : [],
     youtubeLikedVideos: Array.isArray(raw.youtubeLikedVideos) ? raw.youtubeLikedVideos : [],
-    youtubeInterests: Array.isArray(raw.youtubeInterests) ? raw.youtubeInterests.filter((x): x is string => typeof x === "string") : [],
+    youtubeInterests: Array.isArray(raw.youtubeInterests) ? raw.youtubeInterests.filter((x: unknown): x is string => typeof x === "string") : [],
     youtubeSavedPlaylists: Array.isArray(raw.youtubeSavedPlaylists) ? raw.youtubeSavedPlaylists : [],
     youtubeWatchProgress: raw.youtubeWatchProgress && typeof raw.youtubeWatchProgress === "object" ? raw.youtubeWatchProgress : {},
     youtubeVideoNotes: raw.youtubeVideoNotes && typeof raw.youtubeVideoNotes === "object" ? raw.youtubeVideoNotes : {},
