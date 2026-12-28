@@ -2948,7 +2948,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 }
               }}
               className={clsx(
-                "w-full h-full object-contain bg-black cursor-pointer",
+                "relative z-10 w-full h-full object-contain bg-transparent cursor-pointer",
                 useHlsPlayback && mpAudioOnly && "opacity-0 pointer-events-none"
               )}
             >
