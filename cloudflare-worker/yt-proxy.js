@@ -1608,6 +1608,12 @@ function parsePlayerResponse(data, vid, engineName, originBase) {
     });
 
   const muxed = directFormats.sort((a, b) => (Number(b.height) || 0) - (Number(a.height) || 0));
+  // Prefer a practical 720p rendition by default rather than forcing the largest
+  // available stream on every device/network. Keep all resolutions selectable.
+  const preferredMuxed = muxed.find((format) => Number(format.height) === 720)
+    || muxed.filter((format) => Number(format.height) > 0 && Number(format.height) < 720)
+      .sort((a, b) => Number(b.height) - Number(a.height))[0]
+    || muxed.slice().sort((a, b) => Number(a.height || 0) - Number(b.height || 0))[0];
 
   if (!muxed.length && !audioFormats.length && !hlsUrl) {
     throw new Error(
@@ -1628,11 +1634,11 @@ function parsePlayerResponse(data, vid, engineName, originBase) {
     durationSec: vd.isLiveContent ? -1 : Number(vd.lengthSeconds) || 0,
     isLive: Boolean(vd.isLiveContent),
     thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
-    videoUrl: muxed[0]?.url ? wrapMedia(muxed[0].url) : undefined,
+    videoUrl: preferredMuxed?.url ? wrapMedia(preferredMuxed.url) : undefined,
     audioUrl: audioFormats[0]?.url
       ? wrapMedia(audioFormats[0].url)
-      : muxed[0]?.url
-      ? wrapMedia(muxed[0].url)
+      : preferredMuxed?.url
+      ? wrapMedia(preferredMuxed.url)
       : undefined,
     hlsUrl: hlsUrl ? wrapHls(hlsUrl) : undefined,
     qualities: muxed.map((v) => ({
@@ -1640,7 +1646,7 @@ function parsePlayerResponse(data, vid, engineName, originBase) {
       url: wrapMedia(v.url),
       hasAudio: true,
     })),
-    fallbackVideoUrls: muxed.slice(1).map((v) => wrapMedia(v.url)),
+    fallbackVideoUrls: muxed.filter((v) => v !== preferredMuxed).map((v) => wrapMedia(v.url)),
     subtitles: extractCaptionTracks(data, originBase, vid),
     _diag: { directCount: directFormats.length + directAdaptive.length, cipherCount, hasHls: Boolean(hlsUrl) },
   };
