@@ -282,9 +282,10 @@ export default {
         ).bind(now, session.uid, value.deviceId);
         const touchSession = env.DB.prepare(
           `INSERT INTO playback_sessions (uid, device_id, video_id, status, updated_at)
-           VALUES (?, ?, ?, ?, ?)
+           SELECT ?, ?, ?, ?, ? FROM playback_progress
+           WHERE uid = ? AND video_id = ? AND revision = ? AND last_event_id = ?
            ON CONFLICT(uid, device_id) DO UPDATE SET video_id = excluded.video_id, status = excluded.status, updated_at = excluded.updated_at`
-        ).bind(session.uid, value.deviceId, value.videoId, value.status, now);
+        ).bind(session.uid, value.deviceId, value.videoId, value.status, now, session.uid, value.videoId, nextRevision, value.eventId);
         const results = await env.DB.batch([upsert, saveEvent, touchDevice, touchSession]);
         const changed = Number(results[0]?.meta?.changes || 0);
         if (!changed) {
