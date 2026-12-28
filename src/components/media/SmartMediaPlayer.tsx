@@ -535,7 +535,7 @@ const BilingualSubtitleOverlay: React.FC<{
     <div
       className={clsx(
         "pointer-events-none absolute inset-x-3 sm:inset-x-6 z-25 flex flex-col items-center transition-all duration-200 select-none",
-        controlsVisible ? "bottom-[54px] sm:bottom-[72px]" : "bottom-2.5 sm:bottom-5"
+        controlsVisible ? "bottom-[46px] sm:bottom-[68px]" : "bottom-2.5 sm:bottom-5"
       )}
     >
       <div dir={dir} className={clsx(fontCls, sizeCls, "flex flex-col items-center gap-[3px] max-w-[92%] text-center")}>
@@ -3242,10 +3242,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     e.stopPropagation();
                     togglePlay();
                   }}
-                  className={clsx(
-                    "relative z-10 w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-black/75 hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_8px_28px_rgba(0,0,0,0.65)] transition-all duration-150 hover:scale-105",
-                    subtitlesEnabled && !effectiveFullscreen ? "-translate-y-6" : "-translate-y-3"
-                  )}
+                  className="relative z-10 w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-[#0e1015] hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_8px_28px_rgba(0,0,0,0.75)] transition-all duration-150 hover:scale-105"
                 >
                   <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-current ml-0.5" />
                 </button>
@@ -3269,12 +3266,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               togglePlay();
               bumpHud(4500);
             }}
-            className={clsx(
-              "pointer-events-auto w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-black/68 hover:bg-black/85 border border-white/20 text-white flex items-center justify-center shadow-xl transition active:scale-95",
-              subtitlesEnabled && !effectiveFullscreen ? "-translate-y-6" : "-translate-y-3"
-            )}
+            className="pointer-events-auto w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-[#0e1015] hover:bg-[#1a1d26] border border-white/25 text-white flex items-center justify-center shadow-[0_8px_28px_rgba(0,0,0,0.75)] transition active:scale-95"
           >
-            {(useOfficialEmbed ? hasRealVideoStarted && mpPlaying : mpPlaying) ? <Pause className="w-5 h-5 sm:w-6 sm:h-6" /> : <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-current ml-0.5" />}
+            {(useOfficialEmbed ? hasRealVideoStarted && mpPlaying : mpPlaying) ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 fill-current ml-0.5" />}
           </button>
         </div>
       )}
