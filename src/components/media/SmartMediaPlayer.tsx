@@ -928,6 +928,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setYtBridgeReady(false);
     setYtIframeLoaded(false);
     setHasRealVideoStarted(false);
+    setYtCurrentQuality("");
+    setActualPlaybackQuality("");
     adActiveRef.current = false;
     lastMainTimeRef.current = resumeStartRef.current;
     if (adRecoveryTimerRef.current) { window.clearTimeout(adRecoveryTimerRef.current); adRecoveryTimerRef.current = null; }
@@ -1603,6 +1605,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           capLevelOnFPSDrop: true,
           abrEwmaDefaultEstimate: 1_200_000,
           abrEwmaDefaultEstimateMax: 8_000_000,
+          startFragPrefetch: true,
           backBufferLength: 30,
           maxBufferLength: 60,
           maxMaxBufferLength: 120,
