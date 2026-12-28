@@ -1154,7 +1154,7 @@ function parseYouTubeHash(): { page: YtPage; videoId?: string; channelId?: strin
   return { page: "home" };
 }
 
-function buildYouTubeHash(p: YtPage, videoId?: string, channelId?: string): string {
+function buildYouTubeHash(p: YtPage, videoId?: string | null, channelId?: string | null): string {
   if (p === "watch" && videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
     return `#youtube/watch/${videoId}`;
   }
@@ -1218,6 +1218,8 @@ export const YouTubeView: React.FC = () => {
       url: `https://www.youtube.com/watch?v=${h.videoId}`,
       thumbnail: getFastThumbnailUrl(h.videoId, "direct", data.settings.ytProxyUrl, true),
       channel: "YouTube",
+      addedAt: Date.now(),
+      updatedAt: Date.now(),
     };
   }, []);
 
