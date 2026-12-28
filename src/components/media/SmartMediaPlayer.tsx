@@ -557,6 +557,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const curTimeRef = useRef<number>(0);
   const curTimeUpdatedAtRef = useRef<number>(0);
+  // Track real iframe time movement; YouTube can report PLAYING while stuck at a frozen frame.
+  const lastEmbedProgressAtRef = useRef<number>(Date.now());
+  const lastEmbedProgressSecRef = useRef<number>(0);
   const durRef = useRef<number>(item.durationSec || 0);
   const maxMainDurRef = useRef<number>(item.durationSec || 0);
   const lastSeekAtRef = useRef<number>(0);
@@ -874,6 +877,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     reportedStartRef.current = false;
     lastUiTickSecRef.current = -1;
     curTimeRef.current = resumeStartRef.current;
+    lastEmbedProgressSecRef.current = resumeStartRef.current;
+    lastEmbedProgressAtRef.current = Date.now();
     durRef.current = item.durationSec || 0;
     maxMainDurRef.current = item.durationSec || 0;
     lastSeekAtRef.current = 0;
@@ -1400,6 +1405,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           const prevCur = curTimeRef.current;
           curTimeRef.current = reportedCur;
           curTimeUpdatedAtRef.current = performance.now();
+          if (reportedCur > lastEmbedProgressSecRef.current + 0.22) {
+            lastEmbedProgressSecRef.current = reportedCur;
+            lastEmbedProgressAtRef.current = Date.now();
+          }
           if (hasRealStartedLocal && reportedCur > 1) {
             lastMainTimeRef.current = reportedCur;
           }
@@ -1577,6 +1586,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       lastSeekAtRef.current = Date.now();
       curTimeRef.current = sec;
       curTimeUpdatedAtRef.current = performance.now();
+      lastEmbedProgressSecRef.current = sec;
+      lastEmbedProgressAtRef.current = Date.now();
       sendYtCommand("seekTo", [sec, true]);
       sendYtCommand("playVideo");
       setMediaProgress(sec, durRef.current || item.durationSec || 0);
@@ -1601,58 +1612,87 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setReloadTick((t) => t + 1);
   }, [reloadNonce]);
 
-  // Automatic no-progress recovery:
-  // Keep instant YouTube Embed as the first attempt, but switch to the relay automatically
-  // when the iframe remains at 0:00. Never interrupt an ad that is actually playing.
+  // Watch actual currentTime movement rather than YouTube's PLAYING state.
+  // The iframe may report PLAYING while the video is frozen/buffering indefinitely.
+  // This watchdog covers both startup stalls and freezes after playback has begun.
   useEffect(() => {
-    if (!useOfficialEmbed || hasRealVideoStarted || isAdPlaying || embedErrorCode !== null || pipActive) {
+    if (
+      !useOfficialEmbed ||
+      !item.videoId ||
+      isAdPlaying ||
+      adActiveRef.current ||
+      embedErrorCode !== null ||
+      pipActive ||
+      !mpPlaying
+    ) {
       setStalledBlackScreen(false);
-      if (stallTimerRef.current) {
+      if (stallTimerRef.current !== null) {
         window.clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
       }
       return;
     }
 
-    const nudgeId = window.setTimeout(() => {
-      if (
-        ytIframeLoaded &&
-        curTimeRef.current <= 0.15 &&
-        stateRef.current !== 1 &&
-        stateRef.current !== 2
-      ) {
-        sendYtCommand("playVideo");
-      }
-    }, 2600);
+    let cancelled = false;
+    let nudgeTimer: number | null = null;
 
-    stallTimerRef.current = window.setTimeout(() => {
-      if (curTimeRef.current > 0.15 || stateRef.current === 1 || adActiveRef.current) return;
+    if (!hasRealVideoStarted) {
+      nudgeTimer = window.setTimeout(() => {
+        if (
+          !cancelled &&
+          curTimeRef.current <= lastEmbedProgressSecRef.current + 0.15 &&
+          stateRef.current !== 2
+        ) {
+          sendYtCommand("playVideo");
+        }
+      }, 2600);
+    }
 
-      if (!autoRelayAttemptedRef.current && item.videoId) {
-        triggerRelayBypass("پخش یوتیوب پیشرفت نکرد؛ در حال تلاش خودکار برای مسیر جایگزین...");
+    const checkProgress = () => {
+      if (cancelled) return;
+      if (isAdPlaying || adActiveRef.current || !mpPlayingRef.current) return;
+
+      const idleMs = Date.now() - lastEmbedProgressAtRef.current;
+      const stalledThresholdMs = hasRealVideoStarted ? 9000 : 6500;
+
+      if (idleMs >= stalledThresholdMs) {
+        if (!autoRelayAttemptedRef.current) {
+          triggerRelayBypass(
+            hasRealVideoStarted
+              ? "پخش یوتیوب متوقف شده؛ در حال تلاش برای ادامه از مسیر جایگزین..."
+              : "ویدئو شروع نشد؛ در حال تلاش خودکار برای مسیر جایگزین..."
+          );
+          return;
+        }
+        setStalledBlackScreen(true);
         return;
       }
 
-      // The automatic relay has already been tried; show manual recovery without retry loops.
-      setStalledBlackScreen(true);
-    }, 5600);
+      stallTimerRef.current = window.setTimeout(
+        checkProgress,
+        Math.max(900, stalledThresholdMs - idleMs)
+      );
+    };
+
+    stallTimerRef.current = window.setTimeout(checkProgress, 1200);
 
     return () => {
-      window.clearTimeout(nudgeId);
-      if (stallTimerRef.current) {
+      cancelled = true;
+      if (nudgeTimer !== null) window.clearTimeout(nudgeTimer);
+      if (stallTimerRef.current !== null) {
         window.clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
       }
     };
   }, [
     useOfficialEmbed,
-    ytIframeLoaded,
     hasRealVideoStarted,
     isAdPlaying,
     embedErrorCode,
     pipActive,
     item.videoId,
     reloadTick,
+    mpPlaying,
   ]);
 
   // Keep instant PiP window synced when switching videos while PiP is open
@@ -1736,6 +1776,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       lastSeekAtRef.current = Date.now();
       curTimeRef.current = clamped;
       curTimeUpdatedAtRef.current = performance.now();
+      lastEmbedProgressSecRef.current = clamped;
+      lastEmbedProgressAtRef.current = Date.now();
       lastUiTickSecRef.current = Math.floor(clamped);
       sendYtCommand("seekTo", [clamped, true]);
       setMediaProgress(clamped, dur);
