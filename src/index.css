@@ -446,7 +446,7 @@ input[type="range"].sb-range::-webkit-slider-thumb {
 }
 
 /* Clean container fullscreen layout (always full viewport, zero distortion) */
-.sb-player-stage {
+.sb-player-stage-cq {
   container-type: size;
 }
 

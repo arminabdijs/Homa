@@ -295,13 +295,13 @@ export function buildDirectEmbedUrl(
   playlistId?: string,
   autoplay = true,
   startSec = 0,
-  preferredQuality?: string
+  preferredQuality?: string,
+  showNativeControls = false
 ): string {
-  // Official www.youtube.com/embed (`controls=0` keeps clean Cinema HUD with ZERO `-180px` resize -> ZERO black screen!
-  // YouTube still renders Skip Ad natively at 100% height during ads.)
+  // Official www.youtube.com/embed (`controls=0` keeps clean Cinema HUD; `controls=1` enables YouTube's own native Gear ⚙️ quality picker on demand!)
   const params = new URLSearchParams({
     enablejsapi: "1",
-    controls: "0",
+    controls: showNativeControls ? "1" : "0",
     fs: "0",
     disablekb: "1",
     rel: "0",
@@ -1495,15 +1495,6 @@ export async function sendYouTubeAccountAction(
 
 
 const prefetchedSet = new Set<string>();
-const prefetchedStreamSet = new Set<string>();
-export function prefetchYouTubeStream(videoId: string, userProxyUrl?: string): void {
-  const proxy = getEffectiveProxyUrl(userProxyUrl);
-  if (!videoId || !proxy || prefetchedStreamSet.has(videoId)) return;
-  prefetchedStreamSet.add(videoId);
-  if (prefetchedStreamSet.size > 60) prefetchedStreamSet.clear();
-  resolveYouTubePlayable(videoId, undefined, "proxy", userProxyUrl, false).catch(() => {});
-}
-
 export function prefetchWatchDetails(videoId: string, userProxyUrl?: string) {
   if (!videoId || prefetchedSet.has(videoId)) return;
   prefetchedSet.add(videoId);

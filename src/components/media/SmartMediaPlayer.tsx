@@ -47,7 +47,6 @@ import {
   fetchYouTubeCaptions,
   formatDuration,
   getFastThumbnailUrl,
-  prefetchYouTubeStream,
   resolveYouTubePlayable,
   type ResolvedYouTubeStream,
   type SubtitleCue,
@@ -673,7 +672,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const clickTimerRef = useRef<number | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const syncAudioRef = useRef<HTMLAudioElement>(null);
   const hlsRef = useRef<HlsType | null>(null);
   const ytIframeRef = useRef<HTMLIFrameElement>(null);
   const pipWindowRef = useRef<Window | null>(null);
@@ -727,6 +725,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [ytBridgeReady, setYtBridgeReady] = useState(false);
   const [ytIframeLoaded, setYtIframeLoaded] = useState(false);
   const [hasRealVideoStarted, setHasRealVideoStarted] = useState(false);
+  const hasRealVideoStartedRef = useRef<boolean>(false);
+  hasRealVideoStartedRef.current = hasRealVideoStarted;
+  const [nativeControlsMode, setNativeControlsMode] = useState<boolean>(false);
   const [isAdPlaying, setIsAdPlaying] = useState(false);
   const [isAdPaused, setIsAdPaused] = useState(false);
   const [manualAdMode, setManualAdMode] = useState(false);
@@ -902,6 +903,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setIsAdPlaying(false);
     setIsAdPaused(false);
     setManualAdMode(false);
+    setNativeControlsMode(false);
     setEmbedErrorCode(null);
     setErrorMsg("");
     setRelayBypassing(true);
@@ -1060,10 +1062,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const vid = item.videoId;
 
       if (!wantRelayStream) {
-        // Warm multi-resolution stream cache silently in the background so switching quality is instant!
-        const warmTid = window.setTimeout(() => {
-          if (!cancelled) prefetchYouTubeStream(vid, ytProxyUrl);
-        }, 650);
         setYtStream({
           source: "direct-embed",
           videoId: vid,
@@ -1073,10 +1071,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           thumbnail: posterThumb,
           qualities: [],
           related: [],
-          embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current),
+          embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, ytPrefQualityRef.current),
         });
         setLoading(false);
-        return () => { cancelled = true; window.clearTimeout(warmTid); };
+        return;
       }
 
       if (preResolvedStream && preResolvedStream.videoId === vid && reloadTick === 0) {
@@ -1295,21 +1293,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     ? ""
     : selectedQualityUrl || ytStream?.videoUrl || "";
 
-  const selectedQualityObj = useMemo(() => {
-    if (!ytStream?.qualities?.length) return null;
-    return ytStream.qualities.find((q) => q.url === selectedQualityUrl) || ytStream.qualities[0] || null;
-  }, [ytStream?.qualities, selectedQualityUrl]);
-
-  const needsDualAudio = Boolean(
-    useNativeYtVideo && !useHlsPlayback && selectedQualityObj && !selectedQualityObj.hasAudio && ytStream?.audioUrl
-  );
-
-  // Strictly memoized Official YouTube Embed URL (`controls=0&fs=0`) -> ZERO reload on Theater/Fullscreen/Focus!
+  // Strictly memoized Official YouTube Embed URL -> 0ms instant Google CDN playback, ZERO reload on Theater/Fullscreen/Focus!
   const officialEmbedSrc = useMemo(() => {
     if (!useOfficialEmbed || !item.videoId || pipActive) return "";
-    const base = buildDirectEmbedUrl(item.videoId, item.playlistId, true, resumeStartRef.current, ytPrefQualityRef.current);
+    const base = buildDirectEmbedUrl(
+      item.videoId,
+      item.playlistId,
+      true,
+      resumeStartRef.current,
+      ytPrefQualityRef.current,
+      nativeControlsMode
+    );
     return `${base}&widgetid=${widgetIdRef.current}`;
-  }, [useOfficialEmbed, item.videoId, item.playlistId, reloadTick, pipActive]);
+  }, [useOfficialEmbed, item.videoId, item.playlistId, reloadTick, pipActive, nativeControlsMode]);
 
   // =========================================================================
   // TWO-WAY YOUTUBE POSTMESSAGE BRIDGE + 4-SIGNAL AD DETECTOR + HISTORY SYNC
@@ -1793,16 +1789,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   useEffect(() => {
     const el = activeMediaEl();
-    const sa = syncAudioRef.current;
     if (el) {
-      el.muted = needsDualAudio ? true : muted;
-      el.volume = needsDualAudio ? 0 : muted ? 0 : mpVolume;
+      el.muted = muted;
+      el.volume = muted ? 0 : mpVolume;
       el.playbackRate = mpPlaybackRate;
-    }
-    if (sa) {
-      sa.muted = muted;
-      sa.volume = muted ? 0 : mpVolume;
-      sa.playbackRate = mpPlaybackRate;
     }
     if (useOfficialEmbed && ytBridgeReady) {
       if (muted) sendYtCommand("mute");
@@ -1812,7 +1802,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
       sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
     }
-  }, [mpVolume, mpPlaybackRate, muted, needsDualAudio, localUrl, ytStream, mpAudioOnly, selectedQualityUrl, useHlsPlayback, useOfficialEmbed, ytBridgeReady]);
+  }, [mpVolume, mpPlaybackRate, muted, localUrl, ytStream, mpAudioOnly, selectedQualityUrl, useHlsPlayback, useOfficialEmbed, ytBridgeReady]);
 
   useEffect(() => {
     if (!seekRequest) return;
@@ -2018,9 +2008,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const el = activeMediaEl();
     if (el) {
       el.currentTime = clamped;
-      if (syncAudioRef.current && needsDualAudio) {
-        try { syncAudioRef.current.currentTime = clamped; } catch {}
-      }
       curTimeRef.current = clamped;
       curTimeUpdatedAtRef.current = performance.now();
       lastUiTickSecRef.current = Math.floor(clamped);
@@ -2081,6 +2068,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }, 750);
   };
 
+  const toggleNativeControlsMode = (enable: boolean) => {
+    const safeSec = Math.max(0, Math.floor(lastMainTimeRef.current || curTimeRef.current || resumeStartRef.current || 0));
+    resumeStartRef.current = safeSec;
+    setSettingsOpen(false);
+    setQuickNoteOpen(false);
+    setNativeControlsMode(enable);
+    if (enable) {
+      addToast("منوی اصلی یوتیوب فعال شد — روی ⚙️ داخل ویدیو بزنید و کیفیت دقیق را انتخاب کنید.");
+    }
+  };
+
   const applyYtEmbedQuality = (qCode: string) => {
     setYtPreferredQuality(qCode);
     ytPrefQualityRef.current = qCode;
@@ -2095,40 +2093,27 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
 
-    if (item.videoId && !adActiveRef.current) {
-      const safeSec = Math.max(0, Math.floor(getCurrentSec()));
-      resumeStartRef.current = safeSec;
-      qualityRelayFallbackRef.current = true;
-      setPreferHls(true);
-      setRelayBypassing(false);
-      setForceRelayForVid(item.videoId);
-      addToast(`در حال اعمال واقعی کیفیت ${formatYtQualityLabel(qCode)} در همین ثانیه...`);
-      return;
-    }
-
+    // Stay on fast Google CDN Official Embed (zero slow proxy buffering!):
     sendYtCommand("setPlaybackQualityRange", [qCode, qCode]);
     sendYtCommand("setPlaybackQuality", [qCode]);
-    addToast(`کیفیت روی ${formatYtQualityLabel(qCode)} تنظیم شد.`);
+    if (hasRealVideoStartedRef.current && !adActiveRef.current) {
+      const safeSec = Math.max(0, Math.floor(lastMainTimeRef.current || curTimeRef.current || 0));
+      resumeStartRef.current = safeSec;
+      setReloadTick((t) => t + 1);
+    }
+    addToast(`کیفیت روی ${formatYtQualityLabel(qCode)} اعمال شد.`);
   };
 
   const togglePlay = () => {
     const el = activeMediaEl();
-    const sa = syncAudioRef.current;
     if (el) {
       if (el.paused) {
-        if (sa && needsDualAudio) {
-          try {
-            if (Math.abs((sa.currentTime || 0) - (el.currentTime || 0)) > 0.25) sa.currentTime = el.currentTime || 0;
-            sa.play().catch(() => {});
-          } catch {}
-        }
         el.play().catch(() => {});
         setMediaPlaying(true);
         flashGesture("play");
         bumpHud(4500);
       } else {
         el.pause();
-        if (sa) { try { sa.pause(); } catch {} }
         setMediaPlaying(false);
         flashGesture("pause");
         setHudVisible(true);
@@ -2144,9 +2129,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         recoverFromPausedAd(true);
         return;
       }
-      // Pause reliably whenever video is playing, buffering, OR UI currently shows Pause icon!
-      const shouldPause = stateRef.current === 1 || stateRef.current === 3 || mpPlayingRef.current;
-      if (shouldPause) {
+      // Crucial distinction:
+      // - If video hasn't started yet (`!hasRealVideoStartedRef.current` & `stateRef !== 1`), ALWAYS send `playVideo`!
+      // - Once playing (`stateRef === 1`, or started & UI shows playing while not paused), ALWAYS send `pauseVideo` immediately!
+      const isCurrentlyPlaying =
+        stateRef.current === 1 ||
+        (hasRealVideoStartedRef.current && mpPlayingRef.current && stateRef.current !== 2 && stateRef.current !== 0);
+      if (isCurrentlyPlaying) {
         stateRef.current = 2;
         sendYtCommand("pauseVideo");
         setMediaPlaying(false);
@@ -2154,7 +2143,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         setHudVisible(true);
       } else {
         const beforeSec = curTimeRef.current;
-        stateRef.current = 1;
         sendYtCommand("playVideo");
         setMediaPlaying(true);
         flashGesture("play");
@@ -2232,8 +2220,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
     clickTimerRef.current = window.setTimeout(() => {
       clickTimerRef.current = null;
-      // On touch devices: single tap NEVER pauses playback — strictly toggles the HUD so user can inspect time & progress freely!
+      // On touch devices:
+      // - If video hasn't started yet (mobile autoplay blocked), tapping immediately starts playback!
+      // - Once playing: single tap NEVER pauses playback — strictly toggles HUD (stays 4.5s) so user can inspect time & progress freely!
       if (isTouchInput) {
+        if (useOfficialEmbed && !hasRealVideoStartedRef.current && stateRef.current !== 1) {
+          togglePlay();
+          return;
+        }
         if (hudVisibleRef.current && mpPlayingRef.current) {
           if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
           setHudVisible(false);
@@ -2400,7 +2394,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
 
   // Only unclip iframe during an active/paused ad or manual mode — ZERO startup resize = ZERO black screen!
-  const adPassThrough = Boolean(useOfficialEmbed && (isAdPlaying || isAdPaused || manualAdMode));
+  const adPassThrough = Boolean(useOfficialEmbed && (isAdPlaying || isAdPaused || manualAdMode || nativeControlsMode));
 
   useEffect(() => {
     if (compact) return;
@@ -2572,16 +2566,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
     if (loopA !== null && loopB !== null && loopB > loopA + 0.5 && cur >= loopB) {
       el.currentTime = loopA;
-      if (syncAudioRef.current && needsDualAudio) {
-        try { syncAudioRef.current.currentTime = loopA; } catch {}
-      }
-    }
-    if (syncAudioRef.current && needsDualAudio && !el.paused) {
-      const sa = syncAudioRef.current;
-      if (sa.paused && sa.readyState >= 2) sa.play().catch(() => {});
-      if (Math.abs((sa.currentTime || 0) - cur) > 0.22) {
-        try { sa.currentTime = cur; } catch {}
-      }
     }
 
     const intSec = Math.floor(cur);
@@ -2683,6 +2667,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       ref={playerContainerRef}
       onMouseMove={handleMouseMove}
       onMouseLeave={() => {
+        // NEVER let synthetic mobile touch `mouseleave` hide controls immediately!
+        if (lastPointerTypeRef.current === "touch" || Date.now() - lastTouchAtRef.current < 1500) return;
         if (mpPlaying && !settingsOpen && !quickNoteOpen && !isScrubbing) setHudVisible(false);
       }}
       className={clsx(
@@ -2701,9 +2687,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       )}
     >
       {/* =========================================================
-          FULL-VIEWPORT VIDEO STAGE (Ambient Zero-Crop Fill + 1-Tap Proportional Zoom-to-Fill!)
+          FULL-VIEWPORT VIDEO STAGE (Absolute Definite Box — ZERO Collapse, Ambient Fill + Zoom!)
          ========================================================= */}
-      <div className="sb-player-stage relative w-full h-full flex items-center justify-center bg-black overflow-hidden">
+      <div
+        className={clsx(
+          "absolute inset-0 flex items-center justify-center bg-black overflow-hidden",
+          (effectiveFullscreen || theaterMode) && "sb-player-stage-cq"
+        )}
+      >
         {/* Cinema Ambient Edge Fill in Fullscreen: fills ultrawide 20:9 side areas smoothly with the video's natural tones — ZERO black bars, ZERO crop, ZERO distortion! */}
         {effectiveFullscreen && fsFillMode === "ambient" && posterThumb && (
           <img
@@ -2980,47 +2971,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               onResize={(e) => {
                 if (e.currentTarget.videoHeight > 0) setActualVideoHeight(e.currentTarget.videoHeight);
               }}
-              muted={needsDualAudio ? true : muted}
-              onPlay={(e) => {
-                setMediaPlaying(true);
-                if (syncAudioRef.current && needsDualAudio) {
-                  try {
-                    if (Math.abs((syncAudioRef.current.currentTime || 0) - (e.currentTarget.currentTime || 0)) > 0.2) {
-                      syncAudioRef.current.currentTime = e.currentTarget.currentTime || 0;
-                    }
-                    syncAudioRef.current.play().catch(() => {});
-                  } catch {}
-                }
-              }}
+              muted={muted}
+              onPlay={() => setMediaPlaying(true)}
               onPause={(e) => {
                 setMediaPlaying(false);
-                if (syncAudioRef.current) { try { syncAudioRef.current.pause(); } catch {} }
                 if (item.videoId && e.currentTarget.currentTime > 1.5) {
                   const dur = e.currentTarget.duration || item.durationSec || 0;
                   recordVideoWatchProgress(item.videoId, e.currentTarget.currentTime, dur);
                 }
               }}
-              onWaiting={() => {
-                if (syncAudioRef.current && needsDualAudio) { try { syncAudioRef.current.pause(); } catch {} }
-              }}
-              onPlaying={(e) => {
-                if (syncAudioRef.current && needsDualAudio && !e.currentTarget.paused) {
-                  try {
-                    if (Math.abs((syncAudioRef.current.currentTime || 0) - (e.currentTarget.currentTime || 0)) > 0.2) {
-                      syncAudioRef.current.currentTime = e.currentTarget.currentTime || 0;
-                    }
-                    syncAudioRef.current.play().catch(() => {});
-                  } catch {}
-                }
-              }}
-              onSeeked={(e) => {
-                if (syncAudioRef.current && needsDualAudio) {
-                  try { syncAudioRef.current.currentTime = e.currentTarget.currentTime || 0; } catch {}
-                }
-              }}
               onTimeUpdate={(e) => handleNativeTimeUpdate(e.currentTarget)}
               onEnded={() => {
-                if (syncAudioRef.current) { try { syncAudioRef.current.pause(); } catch {} }
                 if (item.videoId) {
                   const d = videoRef.current?.duration || item.durationSec || 60;
                   recordVideoWatchProgress(item.videoId, d, d);
@@ -3064,24 +3025,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 />
               )}
             </video>
-            {needsDualAudio && ytStream?.audioUrl && (
-              <audio
-                ref={syncAudioRef}
-                key={`sync-a:${ytStream.audioUrl}`}
-                src={ytStream.audioUrl}
-                preload="auto"
-                muted={muted}
-                onLoadedMetadata={(e) => {
-                  const v = videoRef.current;
-                  if (v) {
-                    try { e.currentTarget.currentTime = v.currentTime || resumeStartRef.current || 0; } catch {}
-                    e.currentTarget.volume = muted ? 0 : mpVolume;
-                    e.currentTarget.playbackRate = mpPlaybackRate;
-                    if (!v.paused) e.currentTarget.play().catch(() => {});
-                  }
-                }}
-              />
-            )}
+
           </div>
         ) : useNativeYtAudio || isLocalOrDirectAudio || (isLocalOrDirectVideo && mpAudioOnly) ? (
           <div className="relative w-full h-full p-5 flex flex-col items-center justify-center gap-3 overflow-hidden text-center">
@@ -3161,7 +3105,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 completely out of view! Only snaps back to 100% during a detected ad (`adPassThrough`) so Skip Ad works. */}
             <iframe
               ref={ytIframeRef}
-              key={`${item.videoId}-${reloadTick}`}
+              key={`${item.videoId}-${reloadTick}-${nativeControlsMode ? 1 : 0}`}
               src={officialEmbedSrc}
               aria-label={item.title}
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
@@ -3190,7 +3134,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               className="border-0 block"
             />
 
-            {(isAdPlaying || isAdPaused || manualAdMode || stalledBlackScreen) && (
+            {(isAdPlaying || isAdPaused || manualAdMode || nativeControlsMode || stalledBlackScreen) && (
               <div className="absolute top-2.5 left-2.5 right-2.5 z-30 flex items-center justify-between gap-2 pointer-events-none">
                 <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
                   {(isAdPaused || stalledBlackScreen) && (
@@ -3223,7 +3167,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       <span>پخش بدون تبلیغ</span>
                     </button>
                   )}
-                  {manualAdMode && (
+                  {(manualAdMode || nativeControlsMode) && (
                     <button
                       type="button"
                       onClick={() => {
@@ -3231,6 +3175,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         setIsAdPlaying(false);
                         setIsAdPaused(false);
                         setManualAdMode(false);
+                        if (nativeControlsMode) toggleNativeControlsMode(false);
                       }}
                       className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 text-white text-[10.5px] font-bold shadow-lg transition"
                     >
@@ -3305,7 +3250,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               subtitlesEnabled && !effectiveFullscreen ? "-translate-y-6" : "-translate-y-3"
             )}
           >
-            {mpPlaying ? <Pause className="w-5 h-5 sm:w-6 sm:h-6" /> : <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-current ml-0.5" />}
+            {(useOfficialEmbed ? hasRealVideoStarted && mpPlaying : mpPlaying) ? <Pause className="w-5 h-5 sm:w-6 sm:h-6" /> : <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-current ml-0.5" />}
           </button>
         </div>
       )}
@@ -3614,16 +3559,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       {ytPreferredQuality === qCode && <Check className="w-4 h-4 text-accent shrink-0" />}
                     </button>
                   ))}
-                  <div className="mt-1 pt-1 border-t border-white/10 px-2 pb-0.5">
+                  <div className="mt-1 pt-1.5 border-t border-white/10 px-2.5 pb-1 flex flex-col gap-1.5">
                     <button
                       type="button"
-                      onClick={() => {
-                        setSettingsOpen(false);
-                        recoverFromPausedAd(true);
-                      }}
-                      className="w-full px-2.5 py-2 rounded-xl bg-white/8 hover:bg-white/15 text-[11px] font-bold text-white/85 text-center transition"
+                      onClick={() => toggleNativeControlsMode(true)}
+                      className="w-full px-2.5 py-2 rounded-xl bg-accent/20 hover:bg-accent/30 border border-accent/35 text-[11px] font-bold text-accent text-center transition"
                     >
-                      اعمال فوری کیفیت با رفرش در همین ثانیه
+                      انتخاب دقیق کیفیت از منوی اصلی یوتیوب (⚙️)
                     </button>
                   </div>
                 </>

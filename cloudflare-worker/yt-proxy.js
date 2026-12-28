@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v6.2.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v6.3.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -1604,70 +1604,26 @@ function parsePlayerResponse(data, vid, engineName, originBase) {
       const aMp4 = String(a.mimeType || "").includes("mp4") ? 1 : 0;
       const bMp4 = String(b.mimeType || "").includes("mp4") ? 1 : 0;
       if (bMp4 !== aMp4) return bMp4 - aMp4;
-      // Prefer ~128kbps AAC (fast mobile buffering & universal iOS/Android/Desktop decode)
-      const aDiff = Math.abs((Number(a.bitrate) || 128000) - 128000);
-      const bDiff = Math.abs((Number(b.bitrate) || 128000) - 128000);
-      return aDiff - bDiff;
+      return Math.abs((Number(a.bitrate) || 128000) - 128000) - Math.abs((Number(b.bitrate) || 128000) - 128000);
     });
 
   const muxed = directFormats.sort((a, b) => (Number(b.height) || 0) - (Number(a.height) || 0));
 
-  // Build REAL multi-resolution quality ladder (1080p, 720p, 480p, 360p, 240p, 144p)!
-  // Prefer H.264/avc1 MP4 (hardware-decoded on 100% of phones & laptops) over VP9/AV1.
-  const bestAudioUrl = audioFormats[0]?.url ? wrapMedia(audioFormats[0].url) : undefined;
-  const qualityByHeight = new Map();
-
-  for (const v of muxed) {
-    const h = Number(v.height) || parseInt(String(v.qualityLabel || "360"), 10) || 360;
-    if (!qualityByHeight.has(h)) {
-      qualityByHeight.set(h, {
-        label: `${h}p`,
-        height: h,
-        url: wrapMedia(v.url),
-        hasAudio: true,
-        _score: 100,
-      });
-    }
-  }
-
-  if (bestAudioUrl) {
-    const adaptiveVideos = directAdaptive.filter((f) => String(f.mimeType || "").startsWith("video/") && Number(f.height) >= 144 && Number(f.height) <= 2160);
-    for (const v of adaptiveVideos) {
-      const h = Number(v.height) || 0;
-      if (!h) continue;
-      const mime = String(v.mimeType || "").toLowerCase();
-      const isAvc = mime.includes("avc1") || (mime.includes("video/mp4") && !mime.includes("av01"));
-      const isVp9 = mime.includes("vp9") || mime.includes("vp09");
-      const score = isAvc ? 80 : isVp9 ? 50 : 20;
-      const prev = qualityByHeight.get(h);
-      // Keep muxed (score 100) if same height, otherwise pick best codec (H.264 > VP9 > AV1)
-      if (!prev || (!prev.hasAudio && score > prev._score)) {
-        qualityByHeight.set(h, {
-          label: `${h}p`,
-          height: h,
-          url: wrapMedia(v.url),
-          hasAudio: false,
-          _score: score,
-        });
-      }
-    }
-  }
-
-  const qualities = Array.from(qualityByHeight.values())
-    .sort((a, b) => b.height - a.height)
-    .map(({ label, height, url, hasAudio }) => ({ label, height, url, hasAudio }));
-
-  if (!qualities.length && !bestAudioUrl && !hlsUrl) {
+  if (!muxed.length && !audioFormats.length && !hlsUrl) {
     throw new Error(
       `OK but 0 direct urls (cipherFormats=${cipherCount}, formats=${allFormats.length}, adaptive=${allAdaptive.length})`
     );
   }
 
-  // Pick 720p (or closest <= 720p) as primary `videoUrl` so default startup is crisp 720p!
-  const defaultQ =
-    qualities.find((q) => q.height === 720) ||
-    qualities.find((q) => q.height <= 720) ||
-    qualities[0];
+  const qualities = muxed.map((v) => {
+    const h = Number(v.height) || parseInt(String(v.qualityLabel || "360"), 10) || 360;
+    return {
+      label: v.qualityLabel || `${h}p`,
+      height: h,
+      url: wrapMedia(v.url),
+      hasAudio: true,
+    };
+  });
 
   const vd = data.videoDetails || {};
   return {
@@ -1682,13 +1638,17 @@ function parsePlayerResponse(data, vid, engineName, originBase) {
     durationSec: vd.isLiveContent ? -1 : Number(vd.lengthSeconds) || 0,
     isLive: Boolean(vd.isLiveContent),
     thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
-    videoUrl: defaultQ?.url || (muxed[0]?.url ? wrapMedia(muxed[0].url) : undefined),
-    audioUrl: bestAudioUrl || (muxed[0]?.url ? wrapMedia(muxed[0].url) : undefined),
+    videoUrl: muxed[0]?.url ? wrapMedia(muxed[0].url) : undefined,
+    audioUrl: audioFormats[0]?.url
+      ? wrapMedia(audioFormats[0].url)
+      : muxed[0]?.url
+      ? wrapMedia(muxed[0].url)
+      : undefined,
     hlsUrl: hlsUrl ? wrapHls(hlsUrl) : undefined,
     qualities,
-    fallbackVideoUrls: qualities.filter((q) => q.url !== defaultQ?.url && q.hasAudio).map((q) => q.url),
+    fallbackVideoUrls: muxed.slice(1).map((v) => wrapMedia(v.url)),
     subtitles: extractCaptionTracks(data, originBase, vid),
-    _diag: { directCount: directFormats.length + directAdaptive.length, cipherCount, hasHls: Boolean(hlsUrl), qualityCount: qualities.length },
+    _diag: { directCount: directFormats.length + directAdaptive.length, cipherCount, hasHls: Boolean(hlsUrl) },
   };
 }
 
@@ -1983,43 +1943,17 @@ async function resolveViaServerPiped(vid, originBase) {
     if (!res.ok) throw new Error(`Piped ${base} HTTP ${res.status}`);
     const d = await res.json();
     const hlsRaw = typeof d?.hls === "string" && d.hls ? d.hls : "";
-    const allVids = Array.isArray(d?.videoStreams) ? d.videoStreams.filter((v) => v?.url) : [];
+    const muxed = (Array.isArray(d?.videoStreams) ? d.videoStreams : [])
+      .filter((v) => v?.url && !v.videoOnly)
+      .sort((a, b) => (parseInt(String(b.quality || "0"), 10) || 0) - (parseInt(String(a.quality || "0"), 10) || 0));
     const audios = (Array.isArray(d?.audioStreams) ? d.audioStreams : [])
       .filter((a) => a?.url)
-      .sort((a, b) => {
-        const aMp4 = String(a.mimeType || "").includes("mp4") ? 1 : 0;
-        const bMp4 = String(b.mimeType || "").includes("mp4") ? 1 : 0;
-        if (bMp4 !== aMp4) return bMp4 - aMp4;
-        return Math.abs((Number(a.bitrate) || 128000) - 128000) - Math.abs((Number(b.bitrate) || 128000) - 128000);
-      });
-    const bestAudioUrl = audios[0]?.url ? wrapMedia(audios[0].url) : undefined;
-
-    const qMap = new Map();
-    for (const v of allVids) {
-      const h = Number(v.height) || parseInt(String(v.quality || "0"), 10) || 0;
-      if (h < 144 || h > 2160) continue;
-      const hasAudio = !v.videoOnly;
-      if (!hasAudio && !bestAudioUrl) continue;
-      const mime = String(v.mimeType || "").toLowerCase();
-      const score = hasAudio ? 100 : mime.includes("mp4") ? 80 : 40;
-      const prev = qMap.get(h);
-      if (!prev || score > prev._score) {
-        qMap.set(h, { label: `${h}p`, height: h, url: wrapMedia(v.url), hasAudio, _score: score });
-      }
-    }
-    const qualities = Array.from(qMap.values())
-      .sort((a, b) => b.height - a.height)
-      .map(({ label, height, url, hasAudio }) => ({ label, height, url, hasAudio }));
-
-    if (!hlsRaw && !qualities.length && !bestAudioUrl) throw new Error("Piped returned 0 streams");
-    const defaultQ =
-      qualities.find((q) => q.height === 720) ||
-      qualities.find((q) => q.height <= 720) ||
-      qualities[0];
+      .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+    if (!hlsRaw && !muxed.length && !audios.length) throw new Error("Piped returned 0 streams");
 
     return {
       source: "worker",
-      engine: "piped-adaptive",
+      engine: "piped-fallback",
       videoId: vid,
       title: d.title || "",
       description: d.description || "",
@@ -2027,11 +1961,16 @@ async function resolveViaServerPiped(vid, originBase) {
       durationSec: Number(d.duration) || 0,
       isLive: Boolean(d.livestream),
       thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
-      videoUrl: defaultQ?.url,
-      audioUrl: bestAudioUrl || defaultQ?.url,
+      videoUrl: muxed[0]?.url ? wrapMedia(muxed[0].url) : undefined,
+      audioUrl: audios[0]?.url ? wrapMedia(audios[0].url) : muxed[0]?.url ? wrapMedia(muxed[0].url) : undefined,
       hlsUrl: hlsRaw ? wrapHls(hlsRaw) : undefined,
-      qualities,
-      fallbackVideoUrls: qualities.filter((q) => q.url !== defaultQ?.url && q.hasAudio).map((q) => q.url),
+      qualities: muxed.map((v) => ({
+        label: v.quality || "360p",
+        height: Number(v.height) || parseInt(String(v.quality || "360"), 10) || 360,
+        url: wrapMedia(v.url),
+        hasAudio: true,
+      })),
+      fallbackVideoUrls: muxed.slice(1).map((v) => wrapMedia(v.url)),
     };
   });
 
@@ -2040,20 +1979,20 @@ async function resolveViaServerPiped(vid, originBase) {
 
 async function resolveBestStream(vid, originBase, env, ctx = null) {
   const { probes } = await buildStreamProbes(vid, originBase, env, ctx);
-
-  // Race InnerTube clients + Piped SIMULTANEOUSLY in ONE fast Promise.any!
-  // Fastest working playable stream (HLS or Multi-Resolution Adaptive) wins in ~400-900ms!
-  const allRuns = [
-    ...probes.map(async (p) => {
-      const raw = await p.run();
-      return await verifyAndRefineStream(raw);
-    }),
-    resolveViaServerPiped(vid, originBase).then((r) => verifyAndRefineStream(r)),
-  ];
-
+  // Keep strictly within Cloudflare's 6-connection cap: run top 3 InnerTube probes first, fallback to Piped if needed!
+  const topProbes = probes.slice(0, 3);
   try {
-    return await Promise.any(allRuns);
+    return await Promise.any(
+      topProbes.map(async (p) => {
+        const raw = await p.run();
+        return await verifyAndRefineStream(raw);
+      })
+    );
   } catch (aggErr) {
+    try {
+      const piped = await resolveViaServerPiped(vid, originBase);
+      return await verifyAndRefineStream(piped);
+    } catch {}
     const errs = Array.isArray(aggErr?.errors) ? aggErr.errors : [aggErr];
     const msg = errs.map((e) => String(e?.message || e)).join(" | ");
     throw new Error(msg || "All stream probes failed");
@@ -2441,8 +2380,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "6.2.0",
-            engine: "madar-fast-adaptive-v6.2.0",
+            version: "6.3.0",
+            engine: "madar-instant-edge-v6.3.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
