@@ -86,7 +86,7 @@ export const WelcomeOnboarding: React.FC = () => {
             {isFirstVisit ? "به مدار خوش آمدید" : "ورود به حساب"}
           </h2>
           <p className="text-xs text-ink-2 leading-6 max-w-xs">
-            با یک ورود، همگام‌سازی ابری، گوگل درایو و اکانت رسمی یوتیوب هم‌زمان روی همه دستگاه‌ها فعال می‌شوند.
+            اتصال گوگل، مجوزهای یوتیوب و همگام‌سازی بین دستگاه‌ها پس از تأیید دسترسی‌ها و پیکربندی سرویس ابری فعال می‌شوند.
           </p>
         </div>
 
@@ -103,7 +103,7 @@ export const WelcomeOnboarding: React.FC = () => {
 
         <div className="flex items-center gap-3 text-[11px] text-ink-3">
           <span className="flex-1 h-px bg-line" />
-          <span>یا با ایمیل و رمز عبور (بدون نیاز به VPN)</span>
+          <span>یا با ایمیل و رمز عبور</span>
           <span className="flex-1 h-px bg-line" />
         </div>
 
@@ -164,7 +164,7 @@ export const WelcomeOnboarding: React.FC = () => {
               required
               type="password"
               dir="ltr"
-              minLength={6}
+              minLength={tab === "register" ? 8 : undefined}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
