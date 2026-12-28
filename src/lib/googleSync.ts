@@ -703,8 +703,8 @@ export async function completeGoogleIdTokenSignIn(credential: string): Promise<G
       emitStatus("synced", "همگام‌سازی ابری فعال");
       callbacks?.onToast(`خوش آمدید ${profile.name}! حساب و ویدیوهای شما روی همه دستگاه‌ها همگام شدند.`);
     } else {
-      emitStatus("synced", "ورود با گوگل انجام شد");
-      callbacks?.onToast(`خوش آمدید ${profile.name}!`);
+      emitStatus("disconnected", "ورود گوگل انجام شد؛ اتصال حساب ابری مدار برقرار نشد.");
+      callbacks?.onToast(`خوش آمدید ${profile.name}! برای همگام‌سازی بین دستگاه‌ها باید حساب ابری مدار را متصل کنید.`, "warn");
     }
     return profile;
   } catch (err) {
