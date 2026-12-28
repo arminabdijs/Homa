@@ -1,0 +1,28 @@
+name = "second-brain-playback-sync"
+main = "src/index.ts"
+compatibility_date = "2026-12-28"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+# Set ALLOWED_ORIGINS to a comma-separated list of exact frontend origins after provisioning.
+ALLOWED_ORIGINS = "*"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "second-brain-playback"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[kv_namespaces]]
+# Bind the SAME KV namespace used by the existing YouTube Worker.
+# It is used only to read sys:jwt_secret when AUTH_SECRET is not configured.
+binding = "SB_KV"
+id = "REPLACE_WITH_EXISTING_SB_KV_NAMESPACE_ID"
+
+[[durable_objects.bindings]]
+name = "SYNC_ROOMS"
+class_name = "SyncRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SyncRoom"]
