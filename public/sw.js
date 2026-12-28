@@ -1,7 +1,7 @@
-// Madar Lightweight PWA Service Worker (v11.9.0)
+// Madar Lightweight PWA Service Worker (v12.0.0)
 // Caches ONLY static app shell & fonts for instant startup on Mobile/Tablet/Desktop.
 // NEVER intercepts /api/*, YouTube streams, Google APIs, or Cloud Sync!
-const CACHE_NAME = "madar-shell-v11-9";
+const CACHE_NAME = "madar-shell-v12-0";
 const SHELL_ASSETS = ["./", "./index.html", "./manifest.json", "./favicon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -31,7 +31,7 @@ self.addEventListener("fetch", (event) => {
   // Network-first for HTML navigations so users always get fresh updates cleanly
   if (req.mode === "navigate") {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: "no-store" })
         .then((res) => {
           if (res && res.ok) {
             const copy = res.clone();

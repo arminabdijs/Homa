@@ -679,6 +679,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [ytPlayerState, setYtPlayerState] = useState<number>(-1);
+  const [autoplayMutedFallback, setAutoplayMutedFallback] = useState<boolean>(false);
+  const autoplayFallbackTimerRef = useRef<number | null>(null);
   const bufferingDelayRef = useRef<number | null>(null);
   const bufferingSafetyRef = useRef<number | null>(null);
 
@@ -1153,6 +1155,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     autoRelayAttemptedRef.current = false;
     setForceRelayForVid(null);
     setRelayBypassing(false);
+    setAutoplayMutedFallback(false);
+    if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
   }, [item.videoId]);
 
   const pickBestSubtitleTrack = (tracks: YouTubeSubtitleTrack[], targetLang: string): YouTubeSubtitleTrack | null => {
@@ -1354,13 +1358,30 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (msg.event === "onReady") {
         setYtBridgeReady(true);
         setYtIframeLoaded(true);
-        // Only apply non-default mute/rate on ready — NEVER send programmatic `unMute` before playback starts (triggers mobile Chrome/Safari autoplay freeze!)
         if (muted) sendYtCommand("mute");
         if (mpPlaybackRate && mpPlaybackRate !== 1) {
           sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
         }
         if (mpPlayingRef.current) {
           sendYtCommand("playVideo");
+          // If mobile Chrome/Safari blocks unmuted autoplay (stays at -1 or 5 after 950ms),
+          // automatically start muted so the video ALWAYS plays immediately, with a 1-tap unmute pill!
+          if (autoplayFallbackTimerRef.current) window.clearTimeout(autoplayFallbackTimerRef.current);
+          autoplayFallbackTimerRef.current = window.setTimeout(() => {
+            autoplayFallbackTimerRef.current = null;
+            if (
+              mpPlayingRef.current &&
+              !hasRealStartedLocal &&
+              !adActiveRef.current &&
+              stateRef.current !== 1 &&
+              stateRef.current !== 3 &&
+              stateRef.current !== 2
+            ) {
+              sendYtCommand("mute");
+              sendYtCommand("playVideo");
+              setAutoplayMutedFallback(true);
+            }
+          }, 950);
         }
         return;
       }
@@ -1388,6 +1409,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           hasRealStartedLocal = true;
           setHasRealVideoStarted(true);
           stopBuffering();
+          if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
 
         }
         if (item.videoId && !reportedStartRef.current) {
@@ -1545,6 +1567,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         if (adActiveRef.current) {
           stopBuffering();
+          if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
           if (typeof info.playerState === "number") {
             stateRef.current = info.playerState;
             setYtPlayerState(info.playerState);
@@ -1630,6 +1653,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     document.addEventListener("visibilitychange", flushBeforeHide);
     return () => {
       window.clearInterval(handshakeTimer);
+      if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
       window.removeEventListener("message", onMessage);
       document.removeEventListener("visibilitychange", flushBeforeHide);
       if (!adActiveRef.current && item.videoId && curTimeRef.current > 1.5) {
@@ -1741,14 +1765,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       el.playbackRate = mpPlaybackRate;
     }
     if (useOfficialEmbed && ytBridgeReady && hasRealVideoStarted) {
-      if (muted) sendYtCommand("mute");
+      if (muted || autoplayMutedFallback) sendYtCommand("mute");
       else {
         sendYtCommand("unMute");
         sendYtCommand("setVolume", [Math.round(mpVolume * 100)]);
       }
       sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
     }
-  }, [mpVolume, mpPlaybackRate, muted, localUrl, ytStream, mpAudioOnly, selectedQualityUrl, useHlsPlayback, useOfficialEmbed, ytBridgeReady, hasRealVideoStarted]);
+  }, [mpVolume, mpPlaybackRate, muted, autoplayMutedFallback, localUrl, ytStream, mpAudioOnly, selectedQualityUrl, useHlsPlayback, useOfficialEmbed, ytBridgeReady, hasRealVideoStarted]);
 
   useEffect(() => {
     if (!seekRequest) return;
@@ -1880,6 +1904,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
       if (bufferingDelayRef.current) window.clearTimeout(bufferingDelayRef.current);
       if (bufferingSafetyRef.current) window.clearTimeout(bufferingSafetyRef.current);
+      if (autoplayFallbackTimerRef.current) window.clearTimeout(autoplayFallbackTimerRef.current);
     };
   }, []);
 
@@ -2537,9 +2562,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     useOfficialEmbed && hasRealVideoStarted && !mpPlaying && !adPassThrough && !pipActive && !embedErrorCode && autoNextCountdown === null
   );
 
-  // Cinema HUD ALWAYS stays visible (hidden only during a real ad, PiP, or error) so user ALWAYS has controls!
+  // Cinema HUD activates cleanly once main video has started on Embed (or immediately for Native/Relay).
+  // Before start, YouTube's iframe is 100% uncovered so any mobile tap hits the iframe directly & unlocks audio!
   const showCinemaHud = Boolean(
-    hasControllablePlayer && !adPassThrough && !pipActive && !embedErrorCode && !errorMsg
+    hasControllablePlayer &&
+      (!useOfficialEmbed || hasRealVideoStarted) &&
+      !adPassThrough &&
+      !pipActive &&
+      !embedErrorCode &&
+      !errorMsg
   );
 
   // Truthful, zero-glitch loader:
@@ -2610,6 +2641,31 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           <div className="pointer-events-none absolute top-0 inset-x-0 z-40 h-[3px] overflow-hidden bg-white/10">
             <div className="sb-top-shimmer h-full w-1/2 bg-gradient-to-r from-transparent via-[#ff0033] to-transparent" />
           </div>
+        )}
+
+        {/* Sleek 1-Tap Unmute Pill ONLY if mobile browser forced muted autoplay */}
+        {autoplayMutedFallback && !isAdPlaying && !embedErrorCode && !pipActive && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setAutoplayMutedFallback(false);
+              setMuted(false);
+              const el = activeMediaEl();
+              if (el) {
+                el.muted = false;
+                el.volume = mpVolume || 0.85;
+              } else {
+                sendYtCommand("unMute");
+                sendYtCommand("setVolume", [Math.round((mpVolume || 0.85) * 100)]);
+              }
+              bumpHud(4500);
+            }}
+            className="absolute top-3 left-1/2 -translate-x-1/2 z-40 h-8 px-3.5 rounded-full bg-black/84 hover:bg-accent hover:text-accent-fg border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xl animate-pop transition whitespace-nowrap"
+          >
+            <VolumeX className="w-3.5 h-3.5 text-[#ff0033]" />
+            <span>برای وصل صدا لمس کنید</span>
+          </button>
         )}
 
         {/* Ultra-Clean Floating Ring Loader (No clunky dark box!) */}
@@ -3148,7 +3204,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           CUSTOM BILINGUAL SUBTITLES OVERLAY (Vazirmatn + Roboto Flex)
          ========================================================= */}
       {/* Dedicated Center Play/Pause Button for Touch HUD while playing (positioned cleanly above subtitles!) */}
-      {showCinemaHud && hudVisible && !showEmbedPauseShield && !showVisualLoader && !settingsOpen && !shortcutsOpen && (isCompactViewport || lastPointerTypeRef.current === "touch") && (
+      {showCinemaHud && (!useOfficialEmbed || hasRealVideoStarted) && hudVisible && !showEmbedPauseShield && !showVisualLoader && !settingsOpen && !shortcutsOpen && (isCompactViewport || lastPointerTypeRef.current === "touch") && (
         <div className="pointer-events-none absolute inset-0 z-26 flex items-center justify-center">
           <button
             type="button"
@@ -3725,7 +3781,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <button
                   type="button"
                   title={muted ? "وصل صدا (M)" : "بی‌صدا (M)"}
-                  onClick={() => setMuted((m) => !m)}
+                  onClick={() => { setAutoplayMutedFallback(false); setMuted((m) => !m); }}
                   className="w-7 h-7 rounded-full hover:bg-white/15 text-white/85 hover:text-white inline-flex items-center justify-center transition"
                 >
                   {muted || mpVolume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -3738,6 +3794,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     max={100}
                     value={Math.round((muted ? 0 : mpVolume) * 100)}
                     onChange={(e) => {
+                      setAutoplayMutedFallback(false);
                       setMuted(false);
                       setMediaVolume(Number(e.target.value) / 100);
                     }}
