@@ -2588,6 +2588,43 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           for (const item of incomingLikes) mergedLikes.set(item.videoId || item.id, item);
           d.youtubeLikedVideos = Array.from(mergedLikes.values());
         }
+
+        // Own uploads come from the authenticated channel's system Uploads playlist.
+        // They are kept separate from watch history, likes, and user-created playlists.
+        const previousUploads = new Map(
+          (d.youtubeUploads || []).map((item) => [item.videoId || item.id, item])
+        );
+        const incomingUploads: MediaItem[] = [];
+        for (const video of res.uploads || []) {
+          if (!video.videoId) continue;
+          const previous = previousUploads.get(video.videoId);
+          const fresh = videoCardToMediaItem(video, proxy);
+          incomingUploads.push({
+            ...(previous || {}),
+            ...fresh,
+            id: previous?.id || `yt_${video.videoId}`,
+            notes: previous?.notes ?? fresh.notes,
+            addedAt: previous?.addedAt || fresh.addedAt,
+            updatedAt: now,
+          });
+        }
+
+        if (completeSnapshot) {
+          const incomingUploadIds = new Set(incomingUploads.map((item) => item.id));
+          for (const previous of previousUploads.values()) {
+            if (!incomingUploadIds.has(previous.id)) {
+              d.deletedIds = { ...(d.deletedIds || {}), [previous.id]: now };
+            }
+          }
+          for (const item of incomingUploads) {
+            if (d.deletedIds) delete d.deletedIds[item.id];
+          }
+          d.youtubeUploads = incomingUploads;
+        } else {
+          const mergedUploads = new Map(previousUploads);
+          for (const item of incomingUploads) mergedUploads.set(item.videoId || item.id, item);
+          d.youtubeUploads = Array.from(mergedUploads.values());
+        }
       });
 
       // Only the history source may populate watch history. Recommendations and Watch Later
