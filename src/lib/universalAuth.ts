@@ -18,6 +18,8 @@ interface LocalAccountRecord {
   identifier: string;
   displayName: string;
   passwordHash: string;
+  passwordSalt?: string;
+  passwordIterations?: number;
   createdAt: number;
 }
 
@@ -92,6 +94,53 @@ function saveLocalAccounts(map: Record<string, LocalAccountRecord>) {
   } catch {}
 }
 
+function encodeBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+}
+
+function decodeBase64Url(value: string): Uint8Array {
+  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+  const binary = atob(padded);
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+async function hashLocalPassword(
+  password: string,
+  existingSalt?: string,
+  iterations = 150_000
+): Promise<{ passwordHash: string; passwordSalt: string; passwordIterations: number }> {
+  const salt = existingSalt
+    ? decodeBase64Url(existingSalt)
+    : crypto.getRandomValues(new Uint8Array(16));
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const derived = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations },
+    keyMaterial,
+    256
+  );
+  return {
+    passwordHash: encodeBase64Url(new Uint8Array(derived)),
+    passwordSalt: encodeBase64Url(salt),
+    passwordIterations: iterations,
+  };
+}
+
+function constantTimeStringEquals(left: string, right: string): boolean {
+  if (left.length !== right.length) return false;
+  let difference = 0;
+  for (let i = 0; i < left.length; i++) difference |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  return difference === 0;
+}
+
 async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 6000) {
   const ctrl = new AbortController();
   const id = window.setTimeout(() => ctrl.abort(), timeoutMs);
@@ -131,8 +180,8 @@ export async function registerUniversalAccount(input: {
   if (identifier.length < 3) {
     return { ok: false, message: "نام کاربری یا ایمیل باید حداقل ۳ کاراکتر باشد." };
   }
-  if (password.length < 6) {
-    return { ok: false, message: "رمز عبور باید حداقل ۶ کاراکتر باشد." };
+  if (password.length < 8) {
+    return { ok: false, message: "رمز عبور باید حداقل ۸ کاراکتر باشد." };
   }
 
   const base = getApiBase();
@@ -166,9 +215,15 @@ export async function registerUniversalAccount(input: {
   if (accounts[identifier]) {
     return { ok: false, message: "این نام کاربری روی این دستگاه قبلاً ثبت شده است؛ از تب «ورود» وارد شوید." };
   }
-  const passwordHash = await sha256Hex(`sb_local_v1:${identifier}:${password}`);
+  const passwordMaterial = await hashLocalPassword(password);
   const uid = `loc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-  accounts[identifier] = { uid, identifier, displayName, passwordHash, createdAt: Date.now() };
+  accounts[identifier] = {
+    uid,
+    identifier,
+    displayName,
+    ...passwordMaterial,
+    createdAt: Date.now(),
+  };
   saveLocalAccounts(accounts);
 
   const user: UniversalUser = { uid, identifier, displayName, mode: "local" };
@@ -224,9 +279,25 @@ export async function loginUniversalAccount(input: {
   if (!rec) {
     return { ok: false, message: "حسابی با این مشخصات پیدا نشد. لطفاً ابتدا ثبت‌نام کنید." };
   }
-  const passwordHash = await sha256Hex(`sb_local_v1:${identifier}:${password}`);
-  if (passwordHash !== rec.passwordHash) {
-    return { ok: false, message: "رمز عبور اشتباه است." };
+  if (rec.passwordSalt && rec.passwordIterations) {
+    const verified = await hashLocalPassword(password, rec.passwordSalt, rec.passwordIterations);
+    if (!constantTimeStringEquals(verified.passwordHash, rec.passwordHash)) {
+      return { ok: false, message: "رمز عبور اشتباه است." };
+    }
+
+    // Upgrade old/local hashes to the current work factor after a successful login.
+    if (rec.passwordIterations < 150_000) {
+      accounts[identifier] = { ...rec, ...(await hashLocalPassword(password)) };
+      saveLocalAccounts(accounts);
+    }
+  } else {
+    // Migrate legacy unsalted SHA-256 local accounts without forcing users to register again.
+    const legacyHash = await sha256Hex(`sb_local_v1:${identifier}:${password}`);
+    if (!constantTimeStringEquals(legacyHash, rec.passwordHash)) {
+      return { ok: false, message: "رمز عبور اشتباه است." };
+    }
+    accounts[identifier] = { ...rec, ...(await hashLocalPassword(password)) };
+    saveLocalAccounts(accounts);
   }
 
   const user: UniversalUser = { uid: rec.uid, identifier: rec.identifier, displayName: rec.displayName, mode: "local" };
