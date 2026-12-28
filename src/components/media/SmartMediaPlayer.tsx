@@ -165,7 +165,6 @@ const YT_QUALITY_LABELS: Record<string, string> = {
   auto: "خودکار (Auto)",
 };
 
-const DEFAULT_YT_EMBED_QUALITIES = ["hd2160", "hd1440", "hd1080", "hd720", "large", "medium", "small"];
 
 function formatYtQualityLabel(code: string): string {
   if (!code || code === "default" || code === "unknown" || code === "auto") return "خودکار";
@@ -555,10 +554,10 @@ const BilingualSubtitleOverlay: React.FC<{
 
   const lineBgCls =
     bgStyle === "solid"
-      ? "bg-black/95 px-2.5 py-[2px] rounded-[5px]"
+      ? "bg-black/95 px-3 py-1 rounded-lg font-medium"
       : bgStyle === "outline"
-      ? "bg-transparent px-1 py-0 [text-shadow:0_2px_4px_rgba(0,0,0,0.95),0_0_8px_rgba(0,0,0,0.95),1px_1px_0_#000,-1px_-1px_0_#000]"
-      : "bg-[#080808]/[0.82] px-2.5 py-[2px] rounded-[5px] [text-shadow:0_1px_2px_rgba(0,0,0,0.8)]";
+      ? "bg-transparent px-1.5 py-0.5 font-semibold [text-shadow:0_1px_2px_rgba(0,0,0,0.92),0_2px_6px_rgba(0,0,0,0.65)]"
+      : "bg-black/78 px-3 py-1 rounded-lg font-medium";
 
   return (
     <div
@@ -573,7 +572,7 @@ const BilingualSubtitleOverlay: React.FC<{
             key={i}
             style={{ color: SUBTITLE_COLOR_HEX[textColor] || "#ffffff" }}
             className={clsx(
-              "inline-block font-medium tracking-normal",
+              "inline-block tracking-normal",
               lineBgCls
             )}
           >
@@ -749,7 +748,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     typeof window !== "undefined" ? window.innerWidth < 640 : false
   );
   const [fsFillMode, setFsFillMode] = useState<"ambient" | "fill">(() => {
-    try { return localStorage.getItem("sb_yt_fs_fill_v1") === "fill" ? "fill" : "ambient"; } catch { return "ambient"; }
+    try { return localStorage.getItem("sb_yt_fs_fill_v2") === "ambient" ? "ambient" : "fill"; } catch { return "fill"; }
   });
   const [actualVideoHeight, setActualVideoHeight] = useState<number>(0);
   const qualityRelayFallbackRef = useRef<boolean>(false);
@@ -1022,6 +1021,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setQuickNoteOpen(false);
     setSubtitleTracks([]);
     setCaptionsFetched(false);
+    setLoadingCaptions(false);
+    setLoadingSubCues(false);
     setSubtitleCues([]);
     setSelectedSubCode("");
     setYtNativeCcActive(false);
@@ -1203,25 +1204,32 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
-  // Auto-load captions on video switch whenever the user has CC turned ON (exact YouTube behavior!)
+  // Auto-load captions slightly deferred (550ms) so the video player gets 100% of initial mobile/Wi-Fi bandwidth!
   useEffect(() => {
     if (!subtitlesEnabled || !item.videoId || captionsFetched) return;
     let cancelled = false;
-    setLoadingCaptions(true);
-    fetchYouTubeCaptions(item.videoId, ytProxyUrl)
-      .then((tracks) => {
-        if (cancelled) return;
-        setSubtitleTracks(tracks);
-        setCaptionsFetched(true);
-        if (tracks.length > 0) {
-          const best = pickBestSubtitleTrack(tracks, translateLang);
-          if (best) setSelectedSubCode(best.code);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingCaptions(false);
-      });
-    return () => { cancelled = true; };
+    const delayId = window.setTimeout(() => {
+      if (cancelled) return;
+      setLoadingCaptions(true);
+      fetchYouTubeCaptions(item.videoId!, ytProxyUrl)
+        .then((tracks) => {
+          if (cancelled) return;
+          setSubtitleTracks(tracks);
+          setCaptionsFetched(true);
+          if (tracks.length > 0) {
+            const best = pickBestSubtitleTrack(tracks, translateLang);
+            if (best) setSelectedSubCode(best.code);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingCaptions(false);
+        });
+    }, 550);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(delayId);
+      setLoadingCaptions(false);
+    };
   }, [subtitlesEnabled, item.videoId, captionsFetched, ytProxyUrl, translateLang]);
 
   const activeSubtitleTrack = useMemo(
@@ -1249,6 +1257,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   useEffect(() => {
     if (!subtitlesEnabled || !effectiveSubtitleUrl) {
       setSubtitleCues([]);
+      setLoadingSubCues(false);
       return;
     }
     let cancelled = false;
@@ -1260,7 +1269,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       .finally(() => {
         if (!cancelled) setLoadingSubCues(false);
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      setLoadingSubCues(false);
+    };
   }, [subtitlesEnabled, effectiveSubtitleUrl]);
 
   const isLocalOrDirectAudio = item.kind === "local-audio" || item.kind === "audio-url";
@@ -1891,7 +1903,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const toggleFsFillMode = () => {
     setFsFillMode((prev) => {
       const next = prev === "ambient" ? "fill" : "ambient";
-      try { localStorage.setItem("sb_yt_fs_fill_v1", next); } catch {}
+      try { localStorage.setItem("sb_yt_fs_fill_v2", next); } catch {}
       showOsdBadge(next === "fill" ? "پر کردن کامل صفحه" : "نسبت اصلی (بدون برش)");
       return next;
     });
@@ -2079,43 +2091,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
-  const applyYtEmbedQuality = (qCode: string) => {
-    setYtPreferredQuality(qCode);
-    ytPrefQualityRef.current = qCode;
-    try { localStorage.setItem(YT_PREF_QUALITY_KEY, qCode); } catch {}
-    setSettingsPanel("root");
-    setSettingsOpen(false);
-
-    if (qCode === "auto") {
-      sendYtCommand("setPlaybackQualityRange", ["tiny", "highres"]);
-      sendYtCommand("setPlaybackQuality", ["default"]);
-      addToast("کیفیت ویدیو روی حالت خودکار (Auto) تنظیم شد.");
-      return;
-    }
-
-    // Stay on fast Google CDN Official Embed (zero slow proxy buffering!):
-    sendYtCommand("setPlaybackQualityRange", [qCode, qCode]);
-    sendYtCommand("setPlaybackQuality", [qCode]);
-    if (hasRealVideoStartedRef.current && !adActiveRef.current) {
-      const safeSec = Math.max(0, Math.floor(lastMainTimeRef.current || curTimeRef.current || 0));
-      resumeStartRef.current = safeSec;
-      setReloadTick((t) => t + 1);
-    }
-    addToast(`کیفیت روی ${formatYtQualityLabel(qCode)} اعمال شد.`);
-  };
-
   const togglePlay = () => {
     const el = activeMediaEl();
     if (el) {
       if (el.paused) {
         el.play().catch(() => {});
         setMediaPlaying(true);
-        flashGesture("play");
         bumpHud(4500);
       } else {
         el.pause();
         setMediaPlaying(false);
-        flashGesture("pause");
         setHudVisible(true);
       }
       return;
@@ -2129,9 +2114,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         recoverFromPausedAd(true);
         return;
       }
-      // Crucial distinction:
-      // - If video hasn't started yet (`!hasRealVideoStartedRef.current` & `stateRef !== 1`), ALWAYS send `playVideo`!
-      // - Once playing (`stateRef === 1`, or started & UI shows playing while not paused), ALWAYS send `pauseVideo` immediately!
       const isCurrentlyPlaying =
         stateRef.current === 1 ||
         (hasRealVideoStartedRef.current && mpPlayingRef.current && stateRef.current !== 2 && stateRef.current !== 0);
@@ -2139,13 +2121,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         stateRef.current = 2;
         sendYtCommand("pauseVideo");
         setMediaPlaying(false);
-        flashGesture("pause");
         setHudVisible(true);
       } else {
         const beforeSec = curTimeRef.current;
         sendYtCommand("playVideo");
         setMediaPlaying(true);
-        flashGesture("play");
         bumpHud(4500);
         // Smart 850ms Strict-Paused-Ad Watchdog:
         // - Normal video on slow internet transitions immediately from 2 -> 3 (buffering) -> never triggers!
@@ -2623,13 +2603,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const activeNativeQualityLabel = useMemo(() => {
     if (useOfficialEmbed) {
-      if (ytPreferredQuality && ytPreferredQuality !== "auto") {
-        return formatYtQualityLabel(ytPreferredQuality);
-      }
       if (ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default") {
-        return `خودکار (${formatYtQualityLabel(ytCurrentQuality)})`;
+        return formatYtQualityLabel(ytCurrentQuality);
       }
-      return "720p HD";
+      return "خودکار (یوتیوب)";
     }
     if (useHlsPlayback) {
       if (selectedHlsLevel === -1) {
@@ -2740,7 +2717,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         )}
 
         {/* Center Gesture Ripple Indicator */}
-        {gestureFlash && !isAdPlaying && (
+        {gestureFlash && gestureFlash !== "play" && gestureFlash !== "pause" && !isAdPlaying && (
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
             <div className="w-16 h-16 rounded-full bg-black/65 border border-white/15 text-white flex items-center justify-center shadow-2xl animate-pop">
               {gestureFlash === "play" ? (
@@ -3078,24 +3055,30 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         ) : useOfficialEmbed && officialEmbedSrc && embedErrorCode === null ? (
           <div
-            className="relative z-10 overflow-hidden bg-black shadow-[0_0_60px_rgba(0,0,0,0.65)]"
+            className="z-10 overflow-hidden bg-black shrink-0"
             style={
               effectiveFullscreen
-                ? fsFillMode === "fill"
+                ? fsFillMode === "fill" && !adPassThrough
                   ? {
+                      position: "absolute",
+                      top: "50%",
+                      left: "50%",
+                      transform: "translate(-50%, -50%)",
                       width: "max(100cqw, calc(100cqh * 16 / 9))",
                       height: "max(100cqh, calc(100cqw * 9 / 16))",
                     }
                   : {
+                      position: "relative",
                       width: "min(100cqw, calc(100cqh * 16 / 9))",
                       height: "min(100cqh, calc(100cqw * 9 / 16))",
                     }
                 : theaterMode
                 ? {
+                    position: "relative",
                     width: "min(100cqw, calc(100cqh * 16 / 9))",
                     height: "min(100cqh, calc(100cqw * 9 / 16))",
                   }
-                : { width: "100%", height: "100%" }
+                : { position: "relative", width: "100%", height: "100%" }
             }
           >
             {/* Zero-Crop Vertical Overflow Clip (mounted from t=0 -> ZERO startup resize & ZERO black flash!):
@@ -3177,9 +3160,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         setManualAdMode(false);
                         if (nativeControlsMode) toggleNativeControlsMode(false);
                       }}
-                      className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 text-white text-[10.5px] font-bold shadow-lg transition"
+                      className="h-8 px-3.5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold shadow-lg transition"
                     >
-                      بازگشت به پلیر
+                      {nativeControlsMode ? "تایید و بازگشت به پلیر مدار" : "بازگشت به پلیر"}
                     </button>
                   )}
                 </div>
@@ -3435,7 +3418,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   <span>نمای تمام‌صفحه</span>
                 </span>
                 <span className="text-[11px] text-white/70">
-                  {fsFillMode === "fill" ? "پر کردن کامل" : "کامل + نور محیطی"}
+                  {fsFillMode === "fill" ? "پر کردن کامل ویوپرت" : "نسبت اصلی 16:9"}
                 </span>
               </button>
 
@@ -3529,46 +3512,43 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <span>کیفیت ویدیو</span>
               </button>
               {useOfficialEmbed ? (
-                <>
+                <div className="p-3 flex flex-col gap-2.5">
+                  <div className="px-3 py-2 rounded-xl bg-white/6 border border-white/10 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-white/70">کیفیت واقعی در حال پخش:</span>
+                    <span className="text-xs font-en font-bold text-accent">
+                      {ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default"
+                        ? formatYtQualityLabel(ytCurrentQuality)
+                        : "خودکار"}
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] leading-5 text-white/65 px-0.5">
+                    یوتیوب اجازه تغییر کیفیت با دکمه بیرونی را در حالت Embed نمی‌دهد. برای تغییر واقعی کیفیت به 720p یا 1080p با سرعت مستقیم یوتیوب، منوی ⚙️ خود یوتیوب را باز کنید:
+                  </p>
+
                   <button
                     type="button"
-                    onClick={() => applyYtEmbedQuality("auto")}
-                    className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between gap-2"
+                    onClick={() => toggleNativeControlsMode(true)}
+                    className="w-full px-3 py-2.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center justify-center gap-2 shadow-md transition"
                   >
-                    <span>
-                      خودکار (Auto)
-                      {ytPreferredQuality === "auto" && ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default"
-                        ? ` · ${formatYtQualityLabel(ytCurrentQuality)}`
-                        : ""}
-                    </span>
-                    {ytPreferredQuality === "auto" && <Check className="w-4 h-4 text-accent shrink-0" />}
+                    <Settings className="w-3.5 h-3.5" />
+                    <span>تغییر کیفیت واقعی در منوی یوتیوب (⚙️)</span>
                   </button>
-                  {(ytAvailableQualities.length > 0 ? ytAvailableQualities : DEFAULT_YT_EMBED_QUALITIES).map((qCode) => (
-                    <button
-                      key={qCode}
-                      type="button"
-                      onClick={() => applyYtEmbedQuality(qCode)}
-                      className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between gap-2 font-en"
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <span>{formatYtQualityLabel(qCode)}</span>
-                        {ytCurrentQuality === qCode && ytPreferredQuality === "auto" && (
-                          <span className="text-[9.5px] font-fa text-white/55">(فعال)</span>
-                        )}
-                      </span>
-                      {ytPreferredQuality === qCode && <Check className="w-4 h-4 text-accent shrink-0" />}
-                    </button>
-                  ))}
-                  <div className="mt-1 pt-1.5 border-t border-white/10 px-2.5 pb-1 flex flex-col gap-1.5">
+
+                  {item.videoId && (
                     <button
                       type="button"
-                      onClick={() => toggleNativeControlsMode(true)}
-                      className="w-full px-2.5 py-2 rounded-xl bg-accent/20 hover:bg-accent/30 border border-accent/35 text-[11px] font-bold text-accent text-center transition"
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        triggerRelayBypass("انتقال به استریم HLS سرور رله برای انتخاب کیفیت مستقیم...");
+                      }}
+                      className="w-full px-3 py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-[11px] font-bold text-white/85 inline-flex items-center justify-center gap-1.5 transition"
                     >
-                      انتخاب دقیق کیفیت از منوی اصلی یوتیوب (⚙️)
+                      <ShieldCheck className="w-3.5 h-3.5 text-ok" />
+                      <span>پخش از سرور رله (کیفیت مستقیم HLS)</span>
                     </button>
-                  </div>
-                </>
+                  )}
+                </div>
               ) : useHlsPlayback ? (
                 <>
                   <button
