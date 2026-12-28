@@ -1875,46 +1875,69 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       try {
         if (document.exitFullscreen) await document.exitFullscreen();
         else await (document as Document & { webkitExitFullscreen?: () => Promise<void> }).webkitExitFullscreen?.();
-      } catch {
-        setIsPseudoFullscreen(false);
-      }
+      } catch {}
       return;
     }
 
     if (isPseudoFullscreen) {
       setIsPseudoFullscreen(false);
+      setForceLandscapePseudoFullscreen(false);
       try { getScreenOrientationLock()?.unlock?.(); } catch {}
       portraitLockRequestedRef.current = false;
       return;
     }
 
+    // Read the decoded media dimensions, not the page's aspect ratio.
+    // YouTube's cross-origin iframe cannot reveal its dimensions, so standard 16:9 is assumed.
+    const activeVideo = videoRef.current;
+    const sourceRatio = activeVideo?.videoWidth && activeVideo.videoHeight
+      ? activeVideo.videoWidth / activeVideo.videoHeight
+      : 16 / 9;
+    const targetOrientation: "portrait" | "landscape" = sourceRatio > 1.08 ? "landscape" : "portrait";
+
     try {
-      if (el.requestFullscreen) {
-        await el.requestFullscreen();
-      } else if (el.webkitRequestFullscreen) {
-        await el.webkitRequestFullscreen();
-      } else {
-        setIsPseudoFullscreen(true);
-      }
+      if (el.requestFullscreen) await el.requestFullscreen();
+      else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+      else setIsPseudoFullscreen(true);
     } catch {
-      // Some mobile and embedded browsers reject element fullscreen. Do not silently do nothing.
       setIsPseudoFullscreen(true);
     }
 
-    const enteredNativeFullscreen = Boolean(
+    let enteredNativeFullscreen = Boolean(
       document.fullscreenElement ||
       (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement
     );
     if (!enteredNativeFullscreen) setIsPseudoFullscreen(true);
 
+    let orientationLocked = false;
     const orientation = getScreenOrientationLock();
     if (orientation?.lock) {
       try {
-        await orientation.lock("portrait");
+        await orientation.lock(targetOrientation);
         portraitLockRequestedRef.current = true;
+        orientationLocked = true;
       } catch {
         portraitLockRequestedRef.current = false;
       }
+    }
+
+    // If the source is landscape but the phone cannot rotate into landscape,
+    // rotate the fullscreen canvas instead. This preserves every frame pixel.
+    const portraitViewport = window.innerHeight > window.innerWidth;
+    if (targetOrientation === "landscape" && portraitViewport && !orientationLocked) {
+      if (enteredNativeFullscreen) {
+        try {
+          if (document.exitFullscreen) await document.exitFullscreen();
+          else await (document as Document & { webkitExitFullscreen?: () => Promise<void> }).webkitExitFullscreen?.();
+        } catch {}
+        enteredNativeFullscreen = false;
+        setIsFullscreen(false);
+      }
+      setIsPseudoFullscreen(true);
+      setForceLandscapePseudoFullscreen(true);
+    } else {
+      setForceLandscapePseudoFullscreen(false);
+      if (!enteredNativeFullscreen) setIsPseudoFullscreen(true);
     }
   };
 
