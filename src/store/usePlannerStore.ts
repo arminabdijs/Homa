@@ -1800,7 +1800,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           notes: item.notes ?? existing?.notes ?? "",
           updatedAt: Date.now(),
         };
-        d.youtubeHistory = [merged, ...d.youtubeHistory.filter((x) => !keyMatch(x))].slice(0, 300);
+        d.youtubeHistory = [merged, ...d.youtubeHistory.filter((x) => !keyMatch(x))].slice(0, 2500);
       });
     },
 
@@ -2028,7 +2028,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
               e.watchedAt
             );
           }
-          if (!existingHistIds.has(e.videoId) && newHistItems.length < 120) {
+          if (!existingHistIds.has(e.videoId) && newHistItems.length < 2500) {
             existingHistIds.add(e.videoId);
             newHistItems.push({
               id: `yt_${e.videoId}`,
@@ -2044,7 +2044,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         }
         d.youtubeHistory = [...d.youtubeHistory, ...newHistItems]
           .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-          .slice(0, 150);
+          .slice(0, 2500);
       });
       get().addToast(`${addedCount || entries.length} ویدیوی دیده‌شده از تاریخچه یوتیوب شما وارد و همگام‌سازی شد!`);
       return addedCount || entries.length;
@@ -2323,7 +2323,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         }
 
         if (appendToHistory && toPrepend.length) {
-          d.youtubeHistory = [...toPrepend, ...d.youtubeHistory].slice(0, 300);
+          d.youtubeHistory = [...toPrepend, ...d.youtubeHistory].slice(0, 2500);
         }
       });
       return updatedCount;
@@ -2420,7 +2420,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           }
         }
         if (newWatchLater.length) {
-          d.youtubeWatchLater = [...d.youtubeWatchLater, ...newWatchLater].slice(0, 150);
+          d.youtubeWatchLater = [...d.youtubeWatchLater, ...newWatchLater];
         }
 
         const previousLikes = new Map(
@@ -2515,6 +2515,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         channel: get().data.settings.displayName || "شما",
         thumbnail: initialList[0]?.thumbnail,
         videosCount: videoIds.length,
+        syncedFromAccount: true,
         addedAt: now,
         updatedAt: now,
       };
