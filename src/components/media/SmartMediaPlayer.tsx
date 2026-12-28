@@ -69,7 +69,7 @@ declare global {
 }
 
 type ScreenOrientationLock = {
-  lock?: (orientation: "portrait") => Promise<void>;
+  lock?: (orientation: "portrait" | "landscape") => Promise<void>;
   unlock?: () => void;
 };
 
@@ -636,10 +636,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [pipActive, setPipActive] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
+  const [forceLandscapePseudoFullscreen, setForceLandscapePseudoFullscreen] = useState(false);
   const isPlayerFullscreen = isFullscreen || isPseudoFullscreen;
   const [playerStageSize, setPlayerStageSize] = useState({ width: 0, height: 0 });
-  const iframeCoverWidth = Math.max(playerStageSize.width, playerStageSize.height * (16 / 9));
-  const iframeCoverHeight = Math.max(playerStageSize.height, playerStageSize.width * (9 / 16));
+  const iframeFitWidth = Math.min(playerStageSize.width, playerStageSize.height * (16 / 9));
+  const iframeFitHeight = Math.min(playerStageSize.height, playerStageSize.width * (9 / 16));
+  const [actualPlaybackQuality, setActualPlaybackQuality] = useState("");
   const [hudVisible, setHudVisible] = useState(true);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -698,6 +700,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setIsPseudoFullscreen(false);
+        setForceLandscapePseudoFullscreen(false);
         try { getScreenOrientationLock()?.unlock?.(); } catch {}
         portraitLockRequestedRef.current = false;
       }
@@ -915,6 +918,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       autoRelayAttemptedRef.current = false;
     }
     setSelectedQualityUrl("");
+    setActualPlaybackQuality("");
     setPreferHls(false);
     setHlsLevels([]);
     setSelectedHlsLevel(-1);
@@ -1594,11 +1598,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           enableWorker: true,
           lowLatencyMode: false,
           startLevel: -1,
-          capLevelToPlayerSize: true,
+          // Do not cap auto quality to the small inline player box; choose by measured bandwidth.
+          capLevelToPlayerSize: false,
           capLevelOnFPSDrop: true,
+          abrEwmaDefaultEstimate: 1_200_000,
+          abrEwmaDefaultEstimateMax: 8_000_000,
           backBufferLength: 30,
-          maxBufferLength: 45,
-          maxMaxBufferLength: 90,
+          maxBufferLength: 60,
+          maxMaxBufferLength: 120,
+          maxBufferSize: 60 * 1000 * 1000,
         });
         hlsRef.current = hls;
 
@@ -1615,10 +1623,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           });
           lvls.sort((a, b) => parseInt(b.label, 10) - parseInt(a.label, 10));
           setHlsLevels(lvls);
+          setActualPlaybackQuality("");
           if (resumeStartRef.current > 2) {
             try { videoEl.currentTime = resumeStartRef.current; } catch {}
           }
           videoEl.play().catch(() => {});
+        });
+
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_evt, data) => {
+          if (cancelled) return;
+          const activeLevel = hls.levels[data.level];
+          setActualPlaybackQuality(activeLevel?.height ? `${activeLevel.height}p` : "");
         });
 
         hls.on(Hls.Events.ERROR, (_evt, data) => {
@@ -2534,23 +2549,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const activeNativeQualityLabel = useMemo(() => {
     if (useOfficialEmbed) {
-      if (ytPreferredQuality && ytPreferredQuality !== "auto") {
-        return formatYtQualityLabel(ytPreferredQuality);
-      }
       if (ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default") {
-        return `خودکار (${formatYtQualityLabel(ytCurrentQuality)})`;
+        return `در حال پخش: ${formatYtQualityLabel(ytCurrentQuality)}`;
       }
-      return "خودکار";
+      return ytPreferredQuality && ytPreferredQuality !== "auto"
+        ? `درخواست ${formatYtQualityLabel(ytPreferredQuality)} · تأییدنشده`
+        : "در حال تشخیص کیفیت واقعی";
     }
-    if (useHlsPlayback) {
-      if (selectedHlsLevel === -1) return "خودکار";
-      return hlsLevels.find((l) => l.index === selectedHlsLevel)?.label || "خودکار";
+    if (useHlsPlayback || useNativeYtVideo) {
+      return actualPlaybackQuality
+        ? `در حال پخش: ${actualPlaybackQuality}`
+        : "در حال تشخیص کیفیت واقعی";
     }
-    if (useNativeYtVideo && ytStream?.qualities.length) {
-      return ytStream.qualities.find((q) => q.url === selectedQualityUrl)?.label || ytStream.qualities[0].label;
-    }
-    return "خودکار";
-  }, [useOfficialEmbed, ytPreferredQuality, ytCurrentQuality, useHlsPlayback, selectedHlsLevel, hlsLevels, useNativeYtVideo, ytStream, selectedQualityUrl]);
+    return "در حال تشخیص کیفیت واقعی";
+  }, [useOfficialEmbed, ytPreferredQuality, ytCurrentQuality, useHlsPlayback, useNativeYtVideo, actualPlaybackQuality]);
 
   // Unclip & hand full click access to YouTube whenever an Ad is playing, manual Skip-Ad mode is on,
   // or before the real main video has confirmed playback (protects pre-roll Skip Ad 100%!)
@@ -2579,6 +2591,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       className={clsx(
         "sb-player-shell relative rounded-2xl overflow-hidden border border-line bg-black shadow-xl select-none",
         isPseudoFullscreen && "sb-player-pseudo-fullscreen",
+        forceLandscapePseudoFullscreen && "sb-player-landscape-pseudo-fullscreen",
         isPlayerFullscreen
           ? "w-screen h-screen rounded-none border-0"
           : compact
@@ -2850,8 +2863,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               controls={false}
               onClick={handleStageClick}
               onLoadedMetadata={(e) => {
-                if (resumeStartRef.current > 2 && e.currentTarget.currentTime < 2) {
-                  try { e.currentTarget.currentTime = resumeStartRef.current; } catch {}
+                const media = e.currentTarget;
+                if (media.videoWidth > 0 && media.videoHeight > 0) {
+                  setActualPlaybackQuality(`${media.videoHeight}p`);
+                }
+                if (resumeStartRef.current > 2 && media.currentTime < 2) {
+                  try { media.currentTime = resumeStartRef.current; } catch {}
+                }
+              }}
+              onResize={(e) => {
+                const media = e.currentTarget;
+                if (media.videoWidth > 0 && media.videoHeight > 0) {
+                  setActualPlaybackQuality(`${media.videoHeight}p`);
                 }
               }}
               onPlay={() => {
@@ -2905,7 +2928,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 }
               }}
               className={clsx(
-                "w-full h-full object-cover bg-black cursor-pointer",
+                "w-full h-full object-contain bg-black cursor-pointer",
                 useHlsPlayback && mpAudioOnly && "opacity-0 pointer-events-none"
               )}
             >
@@ -3008,8 +3031,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       position: "absolute",
                       left: "50%",
                       top: "50%",
-                      width: playerStageSize.width > 0 ? `${Math.ceil(iframeCoverWidth)}px` : "100%",
-                      height: playerStageSize.height > 0 ? `${Math.ceil(iframeCoverHeight)}px` : "100%",
+                      width: playerStageSize.width > 0 ? `${Math.floor(iframeFitWidth)}px` : "100%",
+                      height: playerStageSize.height > 0 ? `${Math.floor(iframeFitHeight)}px` : "100%",
                       transform: "translate(-50%, -50%)",
                       pointerEvents: "none",
                     }
