@@ -256,9 +256,9 @@ export default {
            ON CONFLICT(uid, video_id) DO UPDATE SET
              position_sec = excluded.position_sec,
              duration_sec = CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE playback_progress.duration_sec END,
-             percent_watched = excluded.percent_watched,
-             completed = excluded.completed,
-             status = excluded.status,
+             percent_watched = CASE WHEN excluded.completed = 1 OR playback_progress.completed = 1 THEN 100 ELSE excluded.percent_watched END,
+             completed = CASE WHEN excluded.completed = 1 OR playback_progress.completed = 1 THEN 1 ELSE 0 END,
+             status = CASE WHEN excluded.completed = 1 OR playback_progress.completed = 1 THEN 'ended' ELSE excluded.status END,
              revision = playback_progress.revision + 1,
              last_event_id = excluded.last_event_id,
              last_device_id = excluded.last_device_id,
@@ -283,9 +283,14 @@ export default {
         const results = await env.DB.batch([upsert, saveEvent, touchDevice]);
         const changed = Number(results[0]?.meta?.changes || 0);
         if (!changed) {
-          const current = await env.DB.prepare(
-            "SELECT video_id, position_sec, duration_sec, percent_watched, completed, status, revision, last_device_id, updated_at FROM playback_progress WHERE uid = ? AND video_id = ?"
-          ).bind(session.uid, value.videoId).first<Record<string, unknown>>();
+          const [current, replay] = await Promise.all([
+            env.DB.prepare(
+              "SELECT video_id, position_sec, duration_sec, percent_watched, completed, status, revision, last_device_id, updated_at FROM playback_progress WHERE uid = ? AND video_id = ?"
+            ).bind(session.uid, value.videoId).first<Record<string, unknown>>(),
+            env.DB.prepare("SELECT event_id FROM playback_events WHERE uid = ? AND event_id = ?")
+              .bind(session.uid, value.eventId).first(),
+          ]);
+          if (replay) return json({ ok: true, duplicate: true, state: current, revision: Number(current?.revision || 0) }, 200, headers);
           return json({ error: "REVISION_CONFLICT", state: current, revision: Number(current?.revision || 0) }, 409, headers);
         }
 
