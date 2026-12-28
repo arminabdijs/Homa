@@ -1713,7 +1713,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (isAdPlaying || adActiveRef.current || userPausedRef.current) return;
 
       const idleMs = Date.now() - lastEmbedProgressAtRef.current;
-      const stalledThresholdMs = hasRealVideoStarted ? 9000 : 6500;
+      const stalledThresholdMs = hasRealVideoStarted ? 7000 : 5000;
 
       if (idleMs >= stalledThresholdMs) {
         if (!autoRelayAttemptedRef.current) {
