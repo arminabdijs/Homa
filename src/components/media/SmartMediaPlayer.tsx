@@ -144,12 +144,84 @@ function formatYtQualityLabel(code: string): string {
   return YT_QUALITY_LABELS[code] || code;
 }
 
+const YT_QUALITY_HEIGHT_MAP: Record<string, number> = {
+  highres: 2160,
+  hd2160: 2160,
+  hd1440: 1440,
+  hd1080: 1080,
+  hd720: 720,
+  large: 480,
+  medium: 360,
+  small: 240,
+  tiny: 144,
+  auto: 0,
+};
+
+function qualityCodeToHeight(code: string): number {
+  if (!code || code === "auto" || code === "default") return 0;
+  if (YT_QUALITY_HEIGHT_MAP[code] !== undefined) return YT_QUALITY_HEIGHT_MAP[code];
+  const m = String(code).match(/(\d{3,4})/);
+  return m ? parseInt(m[1], 10) : 720;
+}
+
+function heightToQualityCode(h: number): string {
+  if (!h || h <= 0) return "auto";
+  if (h >= 2000) return "hd2160";
+  if (h >= 1350) return "hd1440";
+  if (h >= 960) return "hd1080";
+  if (h >= 640) return "hd720";
+  if (h >= 420) return "large";
+  if (h >= 300) return "medium";
+  if (h >= 200) return "small";
+  return "tiny";
+}
+
+function pickBestHlsLevelForTarget(
+  levels: Array<{ index: number; label: string; height?: number }>,
+  targetH: number
+): number {
+  if (!levels.length || targetH <= 0) return -1;
+  const parsed = levels
+    .map((lv) => ({ index: lv.index, h: lv.height || parseInt(lv.label, 10) || 0 }))
+    .filter((x) => x.h > 0);
+  if (!parsed.length) return -1;
+  const exact = parsed.find((x) => x.h === targetH);
+  if (exact) return exact.index;
+  const lowerOrEq = parsed.filter((x) => x.h <= targetH).sort((a, b) => b.h - a.h);
+  if (lowerOrEq.length) return lowerOrEq[0].index;
+  return parsed.sort((a, b) => Math.abs(a.h - targetH) - Math.abs(b.h - targetH))[0].index;
+}
+
+function appendHlsTargetHeight(rawUrl: string, targetH: number): string {
+  if (!rawUrl || targetH <= 0) return rawUrl;
+  try {
+    const u = new URL(rawUrl, window.location.origin);
+    u.searchParams.set("targetH", String(targetH));
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+function formatShortSubtitleLabel(raw?: string): string {
+  if (!raw) return "خودکار";
+  return raw
+    .replace(/\s*\(auto-generated\)/gi, " (خودکار)")
+    .replace(/\bEnglish\b/gi, "انگلیسی")
+    .replace(/\bPersian\b/gi, "فارسی")
+    .replace(/\bArabic\b/gi, "عربی")
+    .replace(/\bTurkish\b/gi, "ترکی")
+    .replace(/\bGerman\b/gi, "آلمانی")
+    .replace(/\bFrench\b/gi, "فرانسوی")
+    .trim();
+}
+
 function loadSavedYtQuality(): string {
   try {
     const v = localStorage.getItem(YT_PREF_QUALITY_KEY);
     if (v && (v === "auto" || YT_QUALITY_LABELS[v])) return v;
   } catch {}
-  return "auto";
+  return "hd720";
 }
 
 /* =========================================================================
@@ -419,31 +491,31 @@ const BilingualSubtitleOverlay: React.FC<{
     .slice(0, 3);
   if (!lines.length) return null;
 
-  // Authentic YouTube responsive caption typography (scales cleanly in Theater & Fullscreen!)
+  // Responsive caption typography (crisp & compact on mobile portrait, cinema-sized in Fullscreen!)
   const sizeCls = isFullscreen
     ? size === "sm"
-      ? "text-[16px] sm:text-[18px] leading-[1.55]"
+      ? "text-[14px] sm:text-[17px] leading-[1.5]"
       : size === "lg"
-      ? "text-[24px] sm:text-[28px] leading-[1.45]"
-      : "text-[20px] sm:text-[23px] leading-[1.5]"
+      ? "text-[21px] sm:text-[26px] leading-[1.42]"
+      : "text-[17px] sm:text-[21px] leading-[1.48]"
     : size === "sm"
-    ? "text-[12.5px] sm:text-[14px] leading-[1.55]"
+    ? "text-[11px] sm:text-[13.5px] leading-[1.45]"
     : size === "lg"
-    ? "text-[18px] sm:text-[21px] leading-[1.45]"
-    : "text-[14.5px] sm:text-[17px] leading-[1.5]";
+    ? "text-[15px] sm:text-[19.5px] leading-[1.4]"
+    : "text-[12.5px] sm:text-[16px] leading-[1.45]";
 
   const lineBgCls =
     bgStyle === "solid"
-      ? "bg-black/95 px-2.5 py-[2px] rounded-[4px]"
+      ? "bg-black/95 px-2.5 py-[2px] rounded-[5px]"
       : bgStyle === "outline"
       ? "bg-transparent px-1 py-0 [text-shadow:0_2px_4px_rgba(0,0,0,0.95),0_0_8px_rgba(0,0,0,0.95),1px_1px_0_#000,-1px_-1px_0_#000]"
-      : "bg-[#080808]/[0.78] px-2.5 py-[2px] rounded-[4px] [text-shadow:0_1px_2px_rgba(0,0,0,0.8)]";
+      : "bg-[#080808]/[0.82] px-2.5 py-[2px] rounded-[5px] [text-shadow:0_1px_2px_rgba(0,0,0,0.8)]";
 
   return (
     <div
       className={clsx(
-        "pointer-events-none absolute inset-x-3 sm:inset-x-6 z-30 flex flex-col items-center transition-all duration-200 select-none",
-        controlsVisible ? "bottom-[76px] sm:bottom-[86px]" : "bottom-4 sm:bottom-6"
+        "pointer-events-none absolute inset-x-3 sm:inset-x-6 z-25 flex flex-col items-center transition-all duration-200 select-none",
+        controlsVisible ? "bottom-[54px] sm:bottom-[72px]" : "bottom-2.5 sm:bottom-5"
       )}
     >
       <div dir={dir} className={clsx(fontCls, sizeCls, "flex flex-col items-center gap-[3px] max-w-[92%] text-center")}>
@@ -616,7 +688,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // Unified Cinema HUD, Settings, Subtitles, PiP, Fullscreen, Quick Note
   const [pipActive, setPipActive] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
+  const [isPortraitViewport, setIsPortraitViewport] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerHeight > window.innerWidth : false
+  );
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 640 : false
+  );
+  const [fsFillMode, setFsFillMode] = useState<"ambient" | "fill">(() => {
+    try { return localStorage.getItem("sb_yt_fs_fill_v1") === "fill" ? "fill" : "ambient"; } catch { return "ambient"; }
+  });
+  const [actualVideoHeight, setActualVideoHeight] = useState<number>(0);
+  const qualityRelayFallbackRef = useRef<boolean>(false);
+  const lastPointerTypeRef = useRef<string>("mouse");
+  const hudVisibleRef = useRef<boolean>(true);
   const [hudVisible, setHudVisible] = useState(true);
+  hudVisibleRef.current = hudVisible;
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsPanel, setSettingsPanel] = useState<SettingsPanel>("root");
@@ -857,6 +944,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setManualAdMode(false);
     setYtAvailableQualities([]);
     setYtCurrentQuality("");
+    setActualVideoHeight(0);
     if (manualAdTimerRef.current) { window.clearTimeout(manualAdTimerRef.current); manualAdTimerRef.current = null; }
     if (resumeWatchdogRef.current) { window.clearTimeout(resumeWatchdogRef.current); resumeWatchdogRef.current = null; }
     setBufferedSec(0);
@@ -927,7 +1015,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setSubtitleTracks(preResolvedStream.subtitles);
           setCaptionsFetched(true);
         }
-        if (preResolvedStream.hlsUrl && !preResolvedStream.videoUrl) setPreferHls(true);
+        if (preResolvedStream.hlsUrl) setPreferHls(true);
         else if (preResolvedStream.videoUrl) setSelectedQualityUrl(preResolvedStream.videoUrl);
         setLoading(false);
         return;
@@ -940,8 +1028,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           const hasPlayable = Boolean(resolved.videoUrl || resolved.audioUrl || resolved.hlsUrl);
           setRelayBypassing(false);
           if (!hasPlayable && forceRelayForVid === vid) {
+            const wasQualitySwitch = qualityRelayFallbackRef.current;
+            qualityRelayFallbackRef.current = false;
             setForceRelayForVid(null);
-            setEmbedErrorCode(150);
+            if (wasQualitySwitch) {
+              setReloadTick((t) => t + 1);
+            } else {
+              setEmbedErrorCode(150);
+            }
             return;
           }
           setYtStream(resolved);
@@ -949,7 +1043,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setSubtitleTracks(resolved.subtitles);
             setCaptionsFetched(true);
           }
-          if (resolved.hlsUrl && (!resolved.videoUrl || resolved.engine === "auth-web-safari" || resolved.engine === "anon-ios-hls")) {
+          if (resolved.hlsUrl) {
             setPreferHls(true);
           } else if (resolved.videoUrl) {
             setSelectedQualityUrl(resolved.videoUrl);
@@ -961,8 +1055,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             const wasAutoBypass = forceRelayForVid === vid;
             setRelayBypassing(false);
             if (wasAutoBypass) {
+              const wasQualitySwitch = qualityRelayFallbackRef.current;
+              qualityRelayFallbackRef.current = false;
               setForceRelayForVid(null);
-              setEmbedErrorCode(150);
+              if (wasQualitySwitch) {
+                setReloadTick((t) => t + 1);
+              } else {
+                setEmbedErrorCode(150);
+              }
               return;
             }
             // Silent graceful fallback to instant Official Embed
@@ -1480,29 +1580,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
     let cancelled = false;
     const initHls = async () => {
-      // 1. Native hardware HLS FIRST on iOS Safari / iPadOS / macOS Safari (0ms JS overhead, lowest battery!)
-      if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
-        videoEl.src = hlsUrl;
-        if (resumeStartRef.current > 2) {
-          const onMeta = () => {
-            try { videoEl.currentTime = resumeStartRef.current; } catch {}
-            videoEl.removeEventListener("loadedmetadata", onMeta);
-          };
-          videoEl.addEventListener("loadedmetadata", onMeta);
-        }
-        videoEl.play().catch(() => {});
-        return;
-      }
-
-      // 2. Fast ABR hls.js on Android Chrome, Desktop Chrome/Edge/Firefox
+      const targetH = qualityCodeToHeight(ytPrefQualityRef.current);
       const { default: Hls } = await import("hls.js");
       if (cancelled) return;
+
       if (Hls.isSupported()) {
         const hls = new Hls({
           enableWorker: false,
           lowLatencyMode: false,
           startLevel: -1,
-          abrEwmaDefaultEstimate: 1500000,
+          abrEwmaDefaultEstimate: 2200000,
           backBufferLength: 35,
           maxBufferLength: 18,
           maxMaxBufferLength: 45,
@@ -1522,10 +1609,30 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           });
           lvls.sort((a, b) => parseInt(b.label, 10) - parseInt(a.label, 10));
           setHlsLevels(lvls);
+
+          const desiredH = qualityCodeToHeight(ytPrefQualityRef.current);
+          if (desiredH > 0) {
+            const bestIdx = pickBestHlsLevelForTarget(lvls, desiredH);
+            if (bestIdx >= 0) {
+              hls.currentLevel = bestIdx;
+              hls.nextLevel = bestIdx;
+              hls.loadLevel = bestIdx;
+              setSelectedHlsLevel(bestIdx);
+            }
+          } else {
+            setSelectedHlsLevel(-1);
+          }
+
           if (resumeStartRef.current > 2) {
             try { videoEl.currentTime = resumeStartRef.current; } catch {}
           }
           videoEl.play().catch(() => {});
+        });
+
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_evt, data) => {
+          if (cancelled) return;
+          const lv = hls.levels?.[data.level];
+          if (lv?.height) setActualVideoHeight(lv.height);
         });
 
         hls.on(Hls.Events.ERROR, (_evt, data) => {
@@ -1549,7 +1656,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         hls.loadSource(hlsUrl);
         hls.attachMedia(videoEl);
       } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
-        videoEl.src = hlsUrl;
+        const nativeHlsUrl = appendHlsTargetHeight(hlsUrl, targetH);
+        videoEl.src = nativeHlsUrl;
+        if (resumeStartRef.current > 2) {
+          const onMeta = () => {
+            try { videoEl.currentTime = resumeStartRef.current; } catch {}
+            videoEl.removeEventListener("loadedmetadata", onMeta);
+          };
+          videoEl.addEventListener("loadedmetadata", onMeta);
+        }
         videoEl.play().catch(() => {});
       } else if (ytStream?.videoUrl) {
         setPreferHls(false);
@@ -1566,6 +1681,24 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     };
   }, [useHlsPlayback, ytStream?.hlsUrl, ytStream?.videoUrl]);
+
+  useEffect(() => {
+    if (!useHlsPlayback || !ytStream?.hlsUrl || hlsRef.current) return;
+    const videoEl = videoRef.current;
+    if (!videoEl || !videoEl.canPlayType("application/vnd.apple.mpegurl")) return;
+    const desiredH = qualityCodeToHeight(ytPreferredQuality);
+    const nextUrl = appendHlsTargetHeight(ytStream.hlsUrl, desiredH);
+    if (videoEl.src === nextUrl) return;
+    const savedSec = videoEl.currentTime || curTimeRef.current || 0;
+    const wasPlaying = !videoEl.paused;
+    videoEl.src = nextUrl;
+    const onMeta = () => {
+      if (savedSec > 1) { try { videoEl.currentTime = savedSec; } catch {} }
+      if (wasPlaying) videoEl.play().catch(() => {});
+      videoEl.removeEventListener("loadedmetadata", onMeta);
+    };
+    videoEl.addEventListener("loadedmetadata", onMeta);
+  }, [ytPreferredQuality, useHlsPlayback, ytStream?.hlsUrl]);
 
   const activeMediaEl = (): HTMLMediaElement | null => videoRef.current || audioRef.current;
 
@@ -1666,17 +1799,43 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   }, [item.videoId, item.title, useOfficialEmbed]);
 
+  const effectiveFullscreen = isFullscreen || pseudoFullscreen;
+  const forceLandscapeCss = effectiveFullscreen && isPortraitViewport;
+
+  const toggleFsFillMode = () => {
+    setFsFillMode((prev) => {
+      const next = prev === "ambient" ? "fill" : "ambient";
+      try { localStorage.setItem("sb_yt_fs_fill_v1", next); } catch {}
+      showOsdBadge(next === "fill" ? "پر کردن کامل صفحه" : "نسبت اصلی (بدون برش)");
+      return next;
+    });
+  };
+
   useEffect(() => {
+    const updateViewportMetrics = () => {
+      setIsPortraitViewport(window.innerHeight > window.innerWidth);
+      setIsCompactViewport(window.innerWidth < 640);
+    };
     const onFsChange = () => {
       const fsEl =
         document.fullscreenElement ||
         (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
-      setIsFullscreen(Boolean(fsEl && playerContainerRef.current && fsEl === playerContainerRef.current));
+      const active = Boolean(fsEl && playerContainerRef.current && fsEl === playerContainerRef.current);
+      setIsFullscreen(active);
+      if (!active) {
+        const orient = (screen as Screen & { orientation?: { unlock?: () => void } }).orientation;
+        try { orient?.unlock?.(); } catch {}
+      }
+      updateViewportMetrics();
       bumpHud();
     };
+    window.addEventListener("resize", updateViewportMetrics);
+    window.addEventListener("orientationchange", updateViewportMetrics);
     document.addEventListener("fullscreenchange", onFsChange);
     document.addEventListener("webkitfullscreenchange", onFsChange as EventListener);
     return () => {
+      window.removeEventListener("resize", updateViewportMetrics);
+      window.removeEventListener("orientationchange", updateViewportMetrics);
       document.removeEventListener("fullscreenchange", onFsChange);
       document.removeEventListener("webkitfullscreenchange", onFsChange as EventListener);
       if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
@@ -1690,31 +1849,58 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!pseudoFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [pseudoFullscreen]);
+
   const toggleContainerFullscreen = async () => {
     const el = playerContainerRef.current as (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> }) | null;
     if (!el) return;
-    try {
-      const fsEl =
-        document.fullscreenElement ||
-        (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
-      const orient = (screen as Screen & { orientation?: { lock?: (o: string) => Promise<void>; unlock?: () => void } }).orientation;
-      if (fsEl) {
-        if (document.exitFullscreen) await document.exitFullscreen();
-        else await (document as Document & { webkitExitFullscreen?: () => Promise<void> }).webkitExitFullscreen?.();
-        try { orient?.unlock?.(); } catch {}
-      } else {
-        const vidEl = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
-        if (el.requestFullscreen) {
-          await el.requestFullscreen();
-          try { if (window.matchMedia?.("(pointer: coarse)").matches) await orient?.lock?.("landscape"); } catch {}
-        } else if (el.webkitRequestFullscreen) {
-          await el.webkitRequestFullscreen();
-        } else if (vidEl?.webkitEnterFullscreen) {
-          // iPhone / iPad Safari native video fullscreen fallback!
-          vidEl.webkitEnterFullscreen();
+    const orient = (screen as Screen & { orientation?: { lock?: (o: string) => Promise<void>; unlock?: () => void } }).orientation;
+    const fsEl =
+      document.fullscreenElement ||
+      (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
+
+    if (fsEl || pseudoFullscreen) {
+      setPseudoFullscreen(false);
+      try {
+        if (fsEl) {
+          if (document.exitFullscreen) await document.exitFullscreen();
+          else await (document as Document & { webkitExitFullscreen?: () => Promise<void> }).webkitExitFullscreen?.();
         }
+      } catch {}
+      try { orient?.unlock?.(); } catch {}
+      return;
+    }
+
+    let enteredNative = false;
+    try {
+      if (el.requestFullscreen) {
+        await el.requestFullscreen();
+        enteredNative = true;
+      } else if (el.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+        enteredNative = true;
       }
-    } catch {}
+    } catch {
+      enteredNative = false;
+    }
+
+    if (enteredNative) {
+      try {
+        await orient?.lock?.("landscape");
+      } catch {}
+    } else {
+      setPseudoFullscreen(true);
+      try { await orient?.lock?.("landscape"); } catch {}
+    }
+    setIsPortraitViewport(window.innerHeight > window.innerWidth);
+    bumpHud();
   };
 
   const getCurrentSec = (): number => {
@@ -1801,6 +1987,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     ytPrefQualityRef.current = qCode;
     try { localStorage.setItem(YT_PREF_QUALITY_KEY, qCode); } catch {}
     setSettingsPanel("root");
+    setSettingsOpen(false);
 
     if (qCode === "auto") {
       sendYtCommand("setPlaybackQualityRange", ["tiny", "highres"]);
@@ -1809,14 +1996,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
 
+    if (item.videoId && !adActiveRef.current) {
+      const safeSec = Math.max(0, Math.floor(getCurrentSec()));
+      resumeStartRef.current = safeSec;
+      qualityRelayFallbackRef.current = true;
+      setPreferHls(true);
+      setRelayBypassing(false);
+      setForceRelayForVid(item.videoId);
+      addToast(`در حال اعمال واقعی کیفیت ${formatYtQualityLabel(qCode)} در همین ثانیه...`);
+      return;
+    }
+
     sendYtCommand("setPlaybackQualityRange", [qCode, qCode]);
     sendYtCommand("setPlaybackQuality", [qCode]);
-    if (hasRealVideoStarted && !adActiveRef.current && curTimeRef.current > 1) {
-      const targetSec = curTimeRef.current;
-      lastSeekAtRef.current = Date.now();
-      sendYtCommand("seekTo", [targetSec, true]);
-    }
-    addToast(`کیفیت ترجیحی روی ${formatYtQualityLabel(qCode)} تنظیم شد.`);
+    addToast(`کیفیت روی ${formatYtQualityLabel(qCode)} تنظیم شد.`);
   };
 
   const togglePlay = () => {
@@ -1863,7 +2056,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
-  const handleStagePointerDown = () => {
+  const handleStagePointerDown = (e?: React.PointerEvent<HTMLElement>) => {
+    if (e?.pointerType) lastPointerTypeRef.current = e.pointerType;
     if (settingsOpen || shortcutsOpen) return;
     if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
     holdTimerRef.current = window.setTimeout(() => {
@@ -1898,6 +2092,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
     const rect = e?.currentTarget?.getBoundingClientRect();
     const relX = rect && e ? (e.clientX - rect.left) / Math.max(1, rect.width) : 0.5;
+    const isTouchInput =
+      lastPointerTypeRef.current === "touch" ||
+      (typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: coarse)").matches));
 
     if (clickTimerRef.current) {
       window.clearTimeout(clickTimerRef.current);
@@ -1915,9 +2112,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
     clickTimerRef.current = window.setTimeout(() => {
       clickTimerRef.current = null;
-      const isCoarseTouch = typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: coarse)").matches);
-      if (isCoarseTouch && !hudVisible) {
-        bumpHud();
+      // On touch devices: single tap NEVER pauses playback — strictly toggles the HUD so user can inspect time & progress freely!
+      if (isTouchInput) {
+        if (hudVisibleRef.current && mpPlayingRef.current) {
+          if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+          setHudVisible(false);
+        } else {
+          bumpHud();
+        }
         return;
       }
       togglePlay();
@@ -2102,6 +2304,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if ((e.shiftKey && e.code === "Slash") || e.key === "?" || e.key === "؟") {
         e.preventDefault();
         setShortcutsOpen((v) => !v);
+        return;
+      }
+      if (e.key === "Escape" && pseudoFullscreen) {
+        e.preventDefault();
+        toggleContainerFullscreen();
         return;
       }
       if (e.key === "Escape" && shortcutsOpen) {
@@ -2308,17 +2515,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default") {
         return `خودکار (${formatYtQualityLabel(ytCurrentQuality)})`;
       }
-      return "خودکار";
+      return "720p HD";
     }
     if (useHlsPlayback) {
-      if (selectedHlsLevel === -1) return "خودکار";
-      return hlsLevels.find((l) => l.index === selectedHlsLevel)?.label || "خودکار";
+      if (selectedHlsLevel === -1) {
+        return actualVideoHeight > 0 ? `خودکار (${actualVideoHeight}p)` : "خودکار";
+      }
+      const found = hlsLevels.find((l) => l.index === selectedHlsLevel)?.label;
+      if (found) return found;
+      if (actualVideoHeight > 0) return `${actualVideoHeight}p`;
+      return formatYtQualityLabel(ytPreferredQuality);
     }
     if (useNativeYtVideo && ytStream?.qualities.length) {
       return ytStream.qualities.find((q) => q.url === selectedQualityUrl)?.label || ytStream.qualities[0].label;
     }
-    return "خودکار";
-  }, [useOfficialEmbed, ytPreferredQuality, ytCurrentQuality, useHlsPlayback, selectedHlsLevel, hlsLevels, useNativeYtVideo, ytStream, selectedQualityUrl]);
+    return actualVideoHeight > 0 ? `${actualVideoHeight}p` : "720p HD";
+  }, [useOfficialEmbed, ytPreferredQuality, ytCurrentQuality, useHlsPlayback, selectedHlsLevel, hlsLevels, actualVideoHeight, useNativeYtVideo, ytStream, selectedQualityUrl]);
 
   // Unclip & hand full click access to YouTube whenever an Ad is playing, manual Skip-Ad mode is on,
   // or before the real main video has confirmed playback (protects pre-roll Skip Ad 100%!)
@@ -2343,10 +2555,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       onMouseLeave={() => {
         if (mpPlaying && !settingsOpen && !quickNoteOpen && !isScrubbing) setHudVisible(false);
       }}
-      onTouchStart={bumpHud}
       className={clsx(
         "sb-player-shell relative rounded-2xl overflow-hidden border border-line bg-black shadow-xl select-none",
-        isFullscreen
+        forceLandscapeCss
+          ? "sb-player-shell-force-landscape"
+          : pseudoFullscreen
+          ? "sb-player-shell-pseudo-fs"
+          : isFullscreen
           ? "w-screen h-screen rounded-none border-0"
           : compact
           ? "min-h-[180px]"
@@ -2356,9 +2571,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       )}
     >
       {/* =========================================================
-          EDGE-TO-EDGE VIDEO STAGE (100% Fullscreen — ZERO Squeeze, ZERO Black Side Bars!)
+          FULL-VIEWPORT VIDEO STAGE (Ambient Zero-Crop Fill + 1-Tap Proportional Zoom-to-Fill!)
          ========================================================= */}
-      <div className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden">
+      <div className="sb-player-stage relative w-full h-full flex items-center justify-center bg-black overflow-hidden">
+        {/* Cinema Ambient Edge Fill in Fullscreen: fills ultrawide 20:9 side areas smoothly with the video's natural tones — ZERO black bars, ZERO crop, ZERO distortion! */}
+        {effectiveFullscreen && fsFillMode === "ambient" && posterThumb && (
+          <img
+            src={posterThumb}
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-0 w-full h-full object-cover scale-125 blur-[42px] saturate-150 brightness-[0.42]"
+          />
+        )}
         {((useOfficialEmbed && !hasRealVideoStarted && !isAdPlaying && !pipActive) || loading) && posterThumb && (
           <img
             src={posterThumb}
@@ -2614,10 +2838,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               playsInline
               controls={false}
               onClick={handleStageClick}
+              onPointerDown={handleStagePointerDown}
+              onPointerUp={handleStagePointerUp}
+              onPointerCancel={handleStagePointerUp}
               onLoadedMetadata={(e) => {
+                if (e.currentTarget.videoHeight > 0) setActualVideoHeight(e.currentTarget.videoHeight);
                 if (resumeStartRef.current > 2 && e.currentTarget.currentTime < 2) {
                   try { e.currentTarget.currentTime = resumeStartRef.current; } catch {}
                 }
+              }}
+              onResize={(e) => {
+                if (e.currentTarget.videoHeight > 0) setActualVideoHeight(e.currentTarget.videoHeight);
               }}
               onPlay={() => setMediaPlaying(true)}
               onPause={(e) => {
@@ -2657,7 +2888,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 }
               }}
               className={clsx(
-                "w-full h-full object-contain bg-black cursor-pointer",
+                clsx("relative z-10 w-full h-full cursor-pointer", effectiveFullscreen && fsFillMode === "fill" ? "object-cover" : "object-contain", !effectiveFullscreen && "bg-black"),
                 useHlsPlayback && mpAudioOnly && "opacity-0 pointer-events-none"
               )}
             >
@@ -2724,12 +2955,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         ) : useOfficialEmbed && officialEmbedSrc && embedErrorCode === null ? (
           <div
-            className="relative z-10 overflow-hidden bg-black"
+            className="relative z-10 overflow-hidden bg-black shadow-[0_0_60px_rgba(0,0,0,0.65)]"
             style={
-              isFullscreen
-                ? { width: "min(100vw, 177.7778vh)", height: "min(100vh, 56.25vw)" }
+              effectiveFullscreen
+                ? fsFillMode === "fill"
+                  ? {
+                      width: "max(100cqw, calc(100cqh * 16 / 9))",
+                      height: "max(100cqh, calc(100cqw * 9 / 16))",
+                    }
+                  : {
+                      width: "min(100cqw, calc(100cqh * 16 / 9))",
+                      height: "min(100cqh, calc(100cqw * 9 / 16))",
+                    }
                 : theaterMode
-                ? { aspectRatio: "16 / 9", height: "100%", maxWidth: "100%" }
+                ? {
+                    width: "min(100cqw, calc(100cqh * 16 / 9))",
+                    height: "min(100cqh, calc(100cqw * 9 / 16))",
+                  }
                 : { width: "100%", height: "100%" }
             }
           >
@@ -2831,17 +3073,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 onMouseMove={bumpHud}
                 className={clsx(
                   "absolute inset-0 z-20",
-                  isFullscreen && !hudVisible ? "cursor-none" : "cursor-pointer"
+                  effectiveFullscreen && !hudVisible ? "cursor-none" : "cursor-pointer"
                 )}
               />
             )}
 
-            {/* Clean Minimal Pause Overlay */}
+            {/* Clean Minimal Pause Shield (masks YouTube pause shelf; Play button elevated cleanly above subtitles!) */}
             {showEmbedPauseShield && (
               <div
                 onClick={handleStageClick}
+                onPointerDown={handleStagePointerDown}
+                onPointerUp={handleStagePointerUp}
                 onMouseMove={bumpHud}
-                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/48 animate-fade"
+                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/45 animate-fade"
               >
                 <button
                   type="button"
@@ -2850,9 +3094,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     e.stopPropagation();
                     togglePlay();
                   }}
-                  className="relative z-10 w-16 h-16 rounded-full bg-black/72 hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_8px_32px_rgba(0,0,0,0.65)] transition-all duration-150 hover:scale-105"
+                  className={clsx(
+                    "relative z-10 w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-black/75 hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_8px_28px_rgba(0,0,0,0.65)] transition-all duration-150 hover:scale-105",
+                    subtitlesEnabled && !effectiveFullscreen ? "-translate-y-6" : "-translate-y-3"
+                  )}
                 >
-                  <Play className="w-7 h-7 fill-current ml-1" />
+                  <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-current ml-0.5" />
                 </button>
               </div>
             )}
@@ -2863,12 +3110,33 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       {/* =========================================================
           CUSTOM BILINGUAL SUBTITLES OVERLAY (Vazirmatn + Roboto Flex)
          ========================================================= */}
+      {/* Dedicated Center Play/Pause Button for Touch HUD while playing (positioned cleanly above subtitles!) */}
+      {showCinemaHud && hudVisible && !showEmbedPauseShield && !settingsOpen && !shortcutsOpen && (isCompactViewport || lastPointerTypeRef.current === "touch") && (
+        <div className="pointer-events-none absolute inset-0 z-26 flex items-center justify-center">
+          <button
+            type="button"
+            aria-label={mpPlaying ? "توقف" : "پخش"}
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePlay();
+              bumpHud();
+            }}
+            className={clsx(
+              "pointer-events-auto w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-black/68 hover:bg-black/85 border border-white/20 text-white flex items-center justify-center shadow-xl transition active:scale-95",
+              subtitlesEnabled && !effectiveFullscreen ? "-translate-y-6" : "-translate-y-3"
+            )}
+          >
+            {mpPlaying ? <Pause className="w-5 h-5 sm:w-6 sm:h-6" /> : <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-current ml-0.5" />}
+          </button>
+        </div>
+      )}
+
       <BilingualSubtitleOverlay
         cues={subtitleCues}
-        enabled={subtitlesEnabled && !pipActive && !adPassThrough}
+        enabled={subtitlesEnabled && !pipActive && !adPassThrough && !settingsOpen}
         size={subtitleSize}
         bgStyle={subtitleBg}
-        isFullscreen={isFullscreen}
+        isFullscreen={effectiveFullscreen}
         controlsVisible={hudVisible}
         curTimeRef={curTimeRef}
         curTimeUpdatedAtRef={curTimeUpdatedAtRef}
@@ -2922,9 +3190,42 @@ export const SmartMediaPlayer: React.FC<Props> = ({
          ========================================================= */}
       {settingsOpen && showCinemaHud && (
         <div
-          dir="rtl"
-          className="absolute bottom-[76px] right-3 sm:right-4 z-50 w-64 max-h-[68%] overflow-y-auto rounded-2xl bg-[#12141a]/95 border border-white/15 text-white shadow-2xl py-2 animate-pop"
+          onClick={(e) => {
+            if (isCompactViewport && !effectiveFullscreen && e.target === e.currentTarget) {
+              setSettingsOpen(false);
+            }
+          }}
+          className={
+            isCompactViewport && !effectiveFullscreen
+              ? "fixed inset-0 z-[90] bg-black/65 backdrop-blur-[2px] flex items-end justify-center p-2.5 animate-fade"
+              : "contents"
+          }
         >
+        <div
+          dir="rtl"
+          onClick={(e) => e.stopPropagation()}
+          className={clsx(
+            "text-white shadow-[0_18px_52px_rgba(0,0,0,0.78)] overflow-y-auto border border-white/14",
+            isCompactViewport && !effectiveFullscreen
+              ? "w-full max-w-md max-h-[76vh] rounded-3xl bg-[#14161c] pb-3 pt-1.5 animate-pop"
+              : "absolute bottom-[64px] right-3 sm:right-4 z-50 w-[276px] max-h-[min(355px,calc(100%-72px))] rounded-2xl bg-[#14161c]/98 backdrop-blur-xl py-2 animate-pop"
+          )}
+        >
+          {isCompactViewport && !effectiveFullscreen && (
+            <div className="flex flex-col items-center pt-1 pb-2 px-4 border-b border-white/10 mb-1">
+              <div className="w-10 h-1 rounded-full bg-white/25 mb-2" />
+              <div className="w-full flex items-center justify-between">
+                <span className="text-xs font-bold text-white/90">تنظیمات پخش ویدیو</span>
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(false)}
+                  className="w-7 h-7 rounded-full bg-white/10 text-white/80 inline-flex items-center justify-center"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
           {settingsPanel === "root" && (
             <div className="flex flex-col text-xs">
               {(useOfficialEmbed || useHlsPlayback || (useNativeYtVideo && ytStream && ytStream.qualities.length > 1)) && (
@@ -2976,7 +3277,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     {subtitlesEnabled && activeSubtitleTrack
                       ? isSubtitleTranslated
                         ? `${activeTranslateMeta.nativeName} (ترجمه)`
-                        : activeSubtitleTrack.label
+                        : formatShortSubtitleLabel(activeSubtitleTrack.label)
                       : ytNativeCcActive
                       ? "زیرنویس یوتیوب"
                       : `خاموش · ${activeTranslateMeta.nativeName}`}
@@ -2996,6 +3297,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </span>
                 <span className="text-[11px] text-white/70">
                   {mpRepeat === "one" ? "همین ویدیو" : mpRepeat === "all" ? "کل لیست" : "خاموش"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleFsFillMode}
+                className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition"
+              >
+                <span className="inline-flex items-center gap-2 font-bold">
+                  <Maximize2 className="w-4 h-4 text-white/75" />
+                  <span>نمای تمام‌صفحه</span>
+                </span>
+                <span className="text-[11px] text-white/70">
+                  {fsFillMode === "fill" ? "پر کردن کامل" : "کامل + نور محیطی"}
                 </span>
               </button>
 
@@ -3138,29 +3453,68 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     type="button"
                     onClick={() => {
                       setSelectedHlsLevel(-1);
-                      if (hlsRef.current) hlsRef.current.currentLevel = -1;
+                      setYtPreferredQuality("auto");
+                      ytPrefQualityRef.current = "auto";
+                      try { localStorage.setItem(YT_PREF_QUALITY_KEY, "auto"); } catch {}
+                      if (hlsRef.current) {
+                        hlsRef.current.currentLevel = -1;
+                        hlsRef.current.nextLevel = -1;
+                        hlsRef.current.loadLevel = -1;
+                      }
                       setSettingsPanel("root");
+                      setSettingsOpen(false);
+                      addToast("کیفیت روی حالت خودکار (Auto) تنظیم شد.");
                     }}
-                    className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between"
+                    className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between"
                   >
-                    <span>خودکار (Auto)</span>
-                    {selectedHlsLevel === -1 && <Check className="w-4 h-4 text-accent" />}
+                    <span>خودکار (Auto){actualVideoHeight > 0 && selectedHlsLevel === -1 ? ` · ${actualVideoHeight}p` : ""}</span>
+                    {(hlsLevels.length > 0 ? selectedHlsLevel === -1 : ytPreferredQuality === "auto") && <Check className="w-4 h-4 text-accent" />}
                   </button>
-                  {hlsLevels.map((lv) => (
-                    <button
-                      key={lv.index}
-                      type="button"
-                      onClick={() => {
-                        setSelectedHlsLevel(lv.index);
-                        if (hlsRef.current) hlsRef.current.currentLevel = lv.index;
-                        setSettingsPanel("root");
-                      }}
-                      className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between font-en"
-                    >
-                      <span>{lv.label}</span>
-                      {selectedHlsLevel === lv.index && <Check className="w-4 h-4 text-accent" />}
-                    </button>
-                  ))}
+                  {hlsLevels.length > 0
+                    ? hlsLevels.map((lv) => (
+                        <button
+                          key={lv.index}
+                          type="button"
+                          onClick={() => {
+                            const hVal = parseInt(lv.label, 10) || 720;
+                            const qCode = heightToQualityCode(hVal);
+                            setSelectedHlsLevel(lv.index);
+                            setYtPreferredQuality(qCode);
+                            ytPrefQualityRef.current = qCode;
+                            try { localStorage.setItem(YT_PREF_QUALITY_KEY, qCode); } catch {}
+                            if (hlsRef.current) {
+                              hlsRef.current.currentLevel = lv.index;
+                              hlsRef.current.nextLevel = lv.index;
+                              hlsRef.current.loadLevel = lv.index;
+                            }
+                            setSettingsPanel("root");
+                            setSettingsOpen(false);
+                            addToast(`کیفیت ویدیو فوراً به ${lv.label} تغییر کرد.`);
+                          }}
+                          className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between font-en"
+                        >
+                          <span>{lv.label}</span>
+                          {selectedHlsLevel === lv.index && <Check className="w-4 h-4 text-accent" />}
+                        </button>
+                      ))
+                    : ["hd1080", "hd720", "large", "medium", "small"].map((qCode) => (
+                        <button
+                          key={qCode}
+                          type="button"
+                          onClick={() => {
+                            setYtPreferredQuality(qCode);
+                            ytPrefQualityRef.current = qCode;
+                            try { localStorage.setItem(YT_PREF_QUALITY_KEY, qCode); } catch {}
+                            setSettingsPanel("root");
+                            setSettingsOpen(false);
+                            addToast(`کیفیت ویدیو به ${formatYtQualityLabel(qCode)} تغییر کرد.`);
+                          }}
+                          className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between font-en"
+                        >
+                          <span>{formatYtQualityLabel(qCode)}</span>
+                          {ytPreferredQuality === qCode && <Check className="w-4 h-4 text-accent" />}
+                        </button>
+                      ))}
                 </>
               ) : (
                 (ytStream?.qualities || []).map((q) => (
@@ -3168,10 +3522,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     key={q.url}
                     type="button"
                     onClick={() => {
+                      const curSec = getCurrentSec();
+                      if (curSec > 1) resumeStartRef.current = curSec;
+                      const hVal = parseInt(q.label, 10) || 720;
+                      const qCode = heightToQualityCode(hVal);
+                      setYtPreferredQuality(qCode);
+                      ytPrefQualityRef.current = qCode;
+                      try { localStorage.setItem(YT_PREF_QUALITY_KEY, qCode); } catch {}
                       setSelectedQualityUrl(q.url);
                       setSettingsPanel("root");
+                      setSettingsOpen(false);
+                      addToast(`کیفیت ویدیو به ${q.label} تغییر کرد.`);
                     }}
-                    className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between font-en"
+                    className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between font-en"
                   >
                     <span>{q.label}</span>
                     {selectedQualityUrl === q.url && <Check className="w-4 h-4 text-accent" />}
@@ -3400,6 +3763,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
 
         </div>
+        </div>
       )}
 
       {/* =========================================================
@@ -3574,7 +3938,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
-              {onToggleFocusCinema && !compact && !isFullscreen && (
+              {onToggleFocusCinema && !compact && !effectiveFullscreen && (
                 <button
                   type="button"
                   onClick={onToggleFocusCinema}
@@ -3588,7 +3952,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
-              {onToggleTheater && !compact && !isFullscreen && (
+              {onToggleTheater && !compact && !effectiveFullscreen && (
                 <button
                   type="button"
                   onClick={onToggleTheater}
@@ -3602,14 +3966,28 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
+              {effectiveFullscreen && !compact && (
+                <button
+                  type="button"
+                  onClick={toggleFsFillMode}
+                  title={fsFillMode === "fill" ? "نسبت اصلی بدون برش + نور محیطی" : "پر کردن کامل صفحه (Zoom to Fill)"}
+                  className={clsx(
+                    "w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center transition",
+                    fsFillMode === "fill" ? "text-accent bg-white/15" : "text-white/85 hover:text-white"
+                  )}
+                >
+                  {fsFillMode === "fill" ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                </button>
+              )}
+
               {!compact && (
                 <button
                   type="button"
                   onClick={toggleContainerFullscreen}
-                  title={isFullscreen ? "خروج از تمام‌صفحه (F)" : "تمام‌صفحه کامل (F)"}
+                  title={effectiveFullscreen ? "خروج از تمام‌صفحه (F)" : "تمام‌صفحه افقی کامل (F)"}
                   className="w-8 h-8 rounded-full hover:bg-white/15 text-white/90 hover:text-white inline-flex items-center justify-center transition"
                 >
-                  {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                  {effectiveFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
                 </button>
               )}
             </div>

@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v6.0.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v6.1.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -2053,24 +2053,60 @@ async function fetchWatchMetadata(vid, originBase, env = null, continuation = ""
   };
 }
 
+// In-isolate L1 RAM cache for JSON API responses (<3ms latency!) + Cloudflare Edge Cache L2
+const isolateJsonCache = new Map();
+
 async function cachedGet(request, ctx, ttlSec, producer) {
+  const reqUrl = request.url;
+  const now = Date.now();
+  if (ttlSec > 0) {
+    const memHit = isolateJsonCache.get(reqUrl);
+    if (memHit && memHit.exp > now) {
+      return new Response(memHit.body, {
+        status: 200,
+        headers: {
+          "Content-Type": memHit.ct,
+          "Cache-Control": `public, max-age=${ttlSec}, stale-while-revalidate=${Math.min(ttlSec * 2, 1800)}`,
+          "X-SB-Cache": "RAM-HIT",
+          ...corsHeaders(request),
+        },
+      });
+    }
+  }
+
   const cache = typeof caches !== "undefined" ? caches.default : null;
-  const cacheKey = new Request(request.url, { method: "GET" });
+  const cacheKey = new Request(reqUrl, { method: "GET" });
   if (cache && ttlSec > 0) {
     const hit = await cache.match(cacheKey);
     if (hit) {
       const h = new Headers(hit.headers);
       for (const [k, v] of Object.entries(corsHeaders(request))) h.set(k, v);
-      h.set("X-SB-Cache", "HIT");
+      h.set("X-SB-Cache", "EDGE-HIT");
       return new Response(hit.body, { status: hit.status, headers: h });
     }
   }
+
   const resp = await producer();
   const cc = resp.headers.get("Cache-Control") || "";
-  if (cache && ttlSec > 0 && resp.ok && !cc.includes("no-store")) {
-    const toStore = resp.clone();
-    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(cache.put(cacheKey, toStore));
-    else await cache.put(cacheKey, toStore);
+  if (ttlSec > 0 && resp.ok && !cc.includes("no-store")) {
+    const ct = resp.headers.get("Content-Type") || "";
+    if (ct.includes("application/json")) {
+      const cloneForMem = resp.clone();
+      cloneForMem
+        .text()
+        .then((txt) => {
+          if (txt && txt.length < 350000) {
+            if (isolateJsonCache.size > 140) isolateJsonCache.delete(isolateJsonCache.keys().next().value);
+            isolateJsonCache.set(reqUrl, { body: txt, ct, exp: Date.now() + Math.min(ttlSec, 180) * 1000 });
+          }
+        })
+        .catch(() => {});
+    }
+    if (cache) {
+      const toStore = resp.clone();
+      if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(cache.put(cacheKey, toStore));
+      else await cache.put(cacheKey, toStore);
+    }
   }
   return resp;
 }
@@ -2297,8 +2333,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "6.0.0",
-            engine: "madar-edge-fast-v6.0.0",
+            version: "6.1.0",
+            engine: "madar-turbo-720p-v6.1.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -3139,29 +3175,31 @@ export default {
         const queriesParam = (url.searchParams.get("queries") || "").trim();
         const region = (url.searchParams.get("region") || "US").toUpperCase().slice(0, 2);
 
-        return cachedGet(request, ctx, 180, async () => {
+        return cachedGet(request, ctx, 300, async () => {
           const subIds = subsParam
             .split(",")
             .map((s) => s.trim())
             .filter((s) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(s))
-            .slice(0, 4);
+            .sort()
+            .slice(0, 3);
           const queryList = queriesParam
             .split("|")
             .map((s) => s.trim())
             .filter(Boolean)
-            .slice(0, 3);
+            .sort()
+            .slice(0, 2);
 
-          const PARAMS_VIDEOS = "EgZ2aWRlb3PyBgQKAjoA";
+          // Strictly <= 5 parallel subrequests (respects Cloudflare's 6-connection cap!):
+          // Subscriptions use ultra-fast ~80ms YouTube RSS XML instead of heavy 1.5MB InnerTube browse!
           const realHomeMixes = [];
           const tasks = [
             ...subIds.map(async (cid) => {
-              const d = await ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_VIDEOS, context: WEB_CONTEXT }, effEnv, 3200);
-              const chInfo = extractChannelHeaderInfo(d, cid, originBase);
-              return extractVideosFromBrowse(d, originBase, chInfo, 8);
+              const rss = await fetchChannelRssVideos(cid, originBase, null);
+              return rss.slice(0, 8);
             }),
             ...queryList.map(async (q) => {
               const d = await ytInnerTubeSmart("search", { query: q, params: "EgIQAQ==", context: WEB_CONTEXT }, effEnv, 3200);
-              return extractVideosFromBrowse(d, originBase, null, 12);
+              return extractVideosFromBrowse(d, originBase, null, 14);
             }),
           ];
 
@@ -3193,7 +3231,7 @@ export default {
             if (items.length >= 36) break;
           }
 
-          return jsonResponse({ items, mixes: realHomeMixes, source: "turbo-home" }, request, 200, 180);
+          return jsonResponse({ items, mixes: realHomeMixes, source: "turbo-home" }, request, 200, 300);
         });
       }
 
@@ -4061,8 +4099,45 @@ export default {
           return `${originBase}/api/${isPlaylist ? "hls" : "media"}?url=${encodeURIComponent(absUrl)}`;
         };
 
-        const rewritten = text
-          .split(/\r?\n/)
+        const targetH = parseInt(url.searchParams.get("targetH") || "0", 10) || 0;
+        let rawLines = text.split(/\r?\n/);
+
+        // If caller requested a specific target height (e.g. targetH=720 on native iOS Safari HLS),
+        // filter Master Manifest #EXT-X-STREAM-INF variants to keep ONLY the exact/closest resolution!
+        if (targetH > 0 && text.includes("#EXT-X-STREAM-INF")) {
+          const headerLines = [];
+          const variants = [];
+          for (let i = 0; i < rawLines.length; i++) {
+            const ln = rawLines[i];
+            if (ln.trim().startsWith("#EXT-X-STREAM-INF")) {
+              const nextLn = rawLines[i + 1] || "";
+              const resMatch = ln.match(/RESOLUTION=(\d+)x(\d+)/i);
+              const h = resMatch ? parseInt(resMatch[2], 10) : 0;
+              const bwMatch = ln.match(/BANDWIDTH=(\d+)/i);
+              const bw = bwMatch ? parseInt(bwMatch[1], 10) : 0;
+              variants.push({ inf: ln, uri: nextLn, h, bw });
+              i++;
+            } else {
+              headerLines.push(ln);
+            }
+          }
+          if (variants.length > 0) {
+            // Prefer exact height match, otherwise closest height <= targetH, otherwise closest overall
+            variants.sort((a, b) => {
+              const aExact = a.h === targetH ? 0 : 1;
+              const bExact = b.h === targetH ? 0 : 1;
+              if (aExact !== bExact) return aExact - bExact;
+              const aDiff = Math.abs(a.h - targetH) + (a.h > targetH ? 150 : 0);
+              const bDiff = Math.abs(b.h - targetH) + (b.h > targetH ? 150 : 0);
+              if (aDiff !== bDiff) return aDiff - bDiff;
+              return b.bw - a.bw;
+            });
+            const best = variants[0];
+            rawLines = [...headerLines, best.inf, best.uri];
+          }
+        }
+
+        const rewritten = rawLines
           .map((line) => {
             const trimmed = line.trim();
             if (!trimmed) return line;

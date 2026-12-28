@@ -1799,7 +1799,7 @@ export const YouTubeView: React.FC = () => {
     if (!oauthConnected) return;
     const bootTid = window.setTimeout(() => {
       runFullYouTubeAccountSync(false);
-    }, 1800);
+    }, 2800);
     return () => window.clearTimeout(bootTid);
   }, [oauthConnected, data.settings.ytProxyUrl]);
 
@@ -1967,7 +1967,7 @@ export const YouTubeView: React.FC = () => {
         })
         .catch(() => {});
     };
-    const initTid = window.setTimeout(checkNow, 1500);
+    const initTid = window.setTimeout(checkNow, 3600);
     const timer = window.setInterval(checkNow, 10 * 60 * 1000);
     return () => {
       window.clearTimeout(initTid);
@@ -2493,7 +2493,7 @@ export const YouTubeView: React.FC = () => {
       setChannelData(null);
       scrollMainToTop();
       try {
-        const ch = await fetchYouTubeChannel(channelId, data.settings.ytProxyUrl, { tab: "all", sort: "latest" });
+        const ch = await fetchYouTubeChannel(channelId, data.settings.ytProxyUrl, { tab: "videos", sort: "latest" });
         if (ch) {
           setChannelData(ch);
           syncYouTubeWatchedCards(ch.videos || [], false);
@@ -3324,7 +3324,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v6.0.0)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v6.1.0)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -3898,17 +3898,18 @@ export const YouTubeView: React.FC = () => {
               focusCinema ? "max-w-5xl mx-auto w-full" : "xl:col-span-8 xl:col-start-1"
             )}
           >
-              {/* Refined Title + Channel + Actions Surface Card */}
-              <div className="rounded-2xl surface-card p-4 flex flex-col gap-3.5">
+              {/* Refined Native-Grade Title + Channel + Single-Row Action Bar Surface Card */}
+              <div className="rounded-2xl surface-card p-3.5 sm:p-4 flex flex-col gap-3">
                 <h1
                   dir={titleBidi.dir}
-                  className={clsx(titleBidi.className, "text-[16px] sm:text-[19px] font-bold text-ink-1 leading-snug")}
+                  className={clsx(titleBidi.className, "text-[15.5px] sm:text-[18.5px] font-bold text-ink-1 leading-snug")}
                 >
                   {mergedTitle}
                 </h1>
 
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-2 border-t border-line/70">
-                  <div className="flex items-center gap-3 min-w-0">
+                {/* Clean Single-Row Channel Header (Avatar + Name/Subs on Right, Subscribe Pill Pinned Left) */}
+                <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-line/60">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <button
                       type="button"
                       disabled={!mergedChannelId}
@@ -3922,267 +3923,279 @@ export const YouTubeView: React.FC = () => {
                       )}
                     </button>
 
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <button
                         type="button"
                         disabled={!mergedChannelId}
                         onClick={() => openChannel(mergedChannelId, true)}
-                        className="flex items-center gap-1 text-sm font-bold text-ink-1 hover:text-accent truncate"
+                        className="flex items-center gap-1 text-[13.5px] font-bold text-ink-1 hover:text-accent max-w-full"
                       >
                         <span className="truncate">{mergedChannel}</span>
-                        {mergedChannelVerified && <CheckCircle2 className="w-4 h-4 text-accent shrink-0" />}
+                        {mergedChannelVerified && <CheckCircle2 className="w-3.5 h-3.5 text-accent shrink-0" />}
                       </button>
                       {mergedSubs > 0 && (
-                        <div className="text-[11px] text-ink-3 font-tnum">
+                        <div className="text-[11px] text-ink-3 font-tnum mt-0.5">
                           {formatCompactCount(mergedSubs)} مشترک
                         </div>
                       )}
                     </div>
-
-                    {mergedChannelId && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          toggleYouTubeSubscription({
-                            channelId: mergedChannelId,
-                            name: mergedChannel,
-                            avatar: mergedChannelAvatar,
-                            verified: mergedChannelVerified,
-                          })
-                        }
-                        className={clsx(
-                          "h-9 px-4 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition shrink-0 mr-1",
-                          isSubscribed(mergedChannelId)
-                            ? "bg-surface-2 border border-line text-ink-1 hover:bg-elevated"
-                            : "bg-ink-1 text-app hover:opacity-90"
-                        )}
-                      >
-                        {isSubscribed(mergedChannelId) ? (
-                          <>
-                            <BellRing className="w-3.5 h-3.5 text-accent" />
-                            <span>عضو هستید</span>
-                          </>
-                        ) : (
-                          <>
-                            <Bell className="w-3.5 h-3.5" />
-                            <span>عضویت</span>
-                          </>
-                        )}
-                      </button>
-                    )}
                   </div>
 
-                  <div className="flex items-center gap-1.5 flex-wrap">
+                  {mergedChannelId && (
                     <button
                       type="button"
-                      onClick={() => toggleYouTubeLike({ ...watchItem, title: mergedTitle || watchItem.title, channel: mergedChannel })}
+                      onClick={() =>
+                        toggleYouTubeSubscription({
+                          channelId: mergedChannelId,
+                          name: mergedChannel,
+                          avatar: mergedChannelAvatar,
+                          verified: mergedChannelVerified,
+                        })
+                      }
                       className={clsx(
-                        "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-bold font-tnum transition",
-                        likedIdSet.has(watchItem.videoId || watchItem.id)
-                          ? "bg-danger-soft text-danger"
-                          : "bg-surface-2 hover:bg-elevated text-ink-1"
+                        "h-9 px-4 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition shrink-0",
+                        isSubscribed(mergedChannelId)
+                          ? "bg-surface-2 border border-line text-ink-1 hover:bg-elevated"
+                          : "bg-ink-1 text-app hover:opacity-90 shadow-xs"
                       )}
                     >
-                      <ThumbsUp className={clsx("w-3.5 h-3.5", likedIdSet.has(watchItem.videoId || watchItem.id) && "fill-current")} />
-                      <span>{mergedLikes > 0 ? formatCompactCount(mergedLikes) : likedIdSet.has(watchItem.videoId || watchItem.id) ? "پسندیدید" : "پسندیدن"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => toggleWatchLater(watchItem)}
-                      className={clsx(
-                        "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-bold transition",
-                        watchLaterIdSet.has(watchItem.videoId || watchItem.id)
-                          ? "bg-accent-soft text-accent"
-                          : "bg-surface-2 hover:bg-elevated text-ink-1"
-                      )}
-                    >
-                      {watchLaterIdSet.has(watchItem.videoId || watchItem.id) ? (
-                        <BookmarkCheck className="w-3.5 h-3.5" />
+                      {isSubscribed(mergedChannelId) ? (
+                        <>
+                          <BellRing className="w-3.5 h-3.5 text-accent" />
+                          <span>عضو هستید</span>
+                        </>
                       ) : (
-                        <Clock className="w-3.5 h-3.5" />
+                        <>
+                          <Bell className="w-3.5 h-3.5" />
+                          <span>عضویت</span>
+                        </>
                       )}
-                      <span>تماشای بعدی</span>
                     </button>
+                  )}
+                </div>
 
+                {/* Cohesive Single-Row Horizontal Scrollable Action Pill Strip (ZERO 3-Row Clutter, ZERO Orphan Copy Icon!) */}
+                <div className="flex items-center gap-2 overflow-x-auto sb-x-scroll sm:overflow-visible sm:flex-wrap pb-1 sm:pb-0 -mx-0.5 px-0.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleYouTubeLike({ ...watchItem, title: mergedTitle || watchItem.title, channel: mergedChannel })}
+                    className={clsx(
+                      "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-xs font-bold font-tnum shrink-0 whitespace-nowrap transition",
+                      likedIdSet.has(watchItem.videoId || watchItem.id)
+                        ? "bg-accent-soft border-accent-border text-accent"
+                        : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-1"
+                    )}
+                  >
+                    <ThumbsUp className={clsx("w-3.5 h-3.5", likedIdSet.has(watchItem.videoId || watchItem.id) && "fill-current")} />
+                    <span>{mergedLikes > 0 ? formatCompactCount(mergedLikes) : likedIdSet.has(watchItem.videoId || watchItem.id) ? "پسندیدید" : "پسندیدن"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => toggleWatchLater(watchItem)}
+                    className={clsx(
+                      "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-xs font-bold shrink-0 whitespace-nowrap transition",
+                      watchLaterIdSet.has(watchItem.videoId || watchItem.id)
+                        ? "bg-accent-soft border-accent-border text-accent"
+                        : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-1"
+                    )}
+                  >
+                    {watchLaterIdSet.has(watchItem.videoId || watchItem.id) ? (
+                      <BookmarkCheck className="w-3.5 h-3.5" />
+                    ) : (
+                      <Clock className="w-3.5 h-3.5 text-ink-2" />
+                    )}
+                    <span>تماشای بعدی</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => toggleVideoWatched(watchItem)}
+                    className={clsx(
+                      "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-xs font-bold shrink-0 whitespace-nowrap transition",
+                      isVideoWatched(watchItem.videoId)
+                        ? "bg-ok-soft border-ok-border text-ok"
+                        : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-1"
+                    )}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>{isVideoWatched(watchItem.videoId) ? "دیده شده" : "علامت دیده شده"}</span>
+                  </button>
+
+                  {watchItem.videoId && (
                     <button
                       type="button"
-                      onClick={() => toggleVideoWatched(watchItem)}
+                      onClick={() => {
+                        setShowSaveToYtPl((v) => !v);
+                        setShowSendToFocus(false);
+                      }}
                       className={clsx(
-                        "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-bold transition",
-                        isVideoWatched(watchItem.videoId)
-                          ? "bg-ok-soft text-ok"
-                          : "bg-surface-2 hover:bg-elevated text-ink-1"
+                        "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-xs font-bold shrink-0 whitespace-nowrap transition",
+                        showSaveToYtPl
+                          ? "bg-accent border-accent text-accent-fg"
+                          : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-1"
                       )}
                     >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>{isVideoWatched(watchItem.videoId) ? "دیده شده" : "علامت دیده شده"}</span>
+                      <ListPlus className={clsx("w-3.5 h-3.5", showSaveToYtPl ? "text-accent-fg" : "text-ink-2")} />
+                      <span>ذخیره در پلی‌لیست</span>
                     </button>
+                  )}
 
-                    {/* 1-Click Auto-Generated YouTube Mix for Current Video */}
-                    {watchItem.videoId && (
+                  {watchItem.videoId && (
+                    <button
+                      type="button"
+                      disabled={loadingMix}
+                      onClick={() => openAutoMixForVideo(watchItem.videoId, mergedTitle)}
+                      title="ساخت میکس خودکار یوتیوب مشابه این ویدیو"
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-surface-2 hover:bg-elevated border border-line/70 text-ink-1 text-xs font-bold shrink-0 whitespace-nowrap transition disabled:opacity-60"
+                    >
+                      {loadingMix ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Radio className="w-3.5 h-3.5 text-ink-2" />}
+                      <span>میکس</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSendToFocus((v) => !v);
+                      setShowSaveToYtPl(false);
+                    }}
+                    className={clsx(
+                      "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-xs font-bold shrink-0 whitespace-nowrap transition",
+                      showSendToFocus
+                        ? "bg-accent border-accent text-accent-fg"
+                        : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-1"
+                    )}
+                  >
+                    <ListMusic className={clsx("w-3.5 h-3.5", showSendToFocus ? "text-accent-fg" : "text-ink-2")} />
+                    <span>اتاق تمرکز</span>
+                  </button>
+
+                  {watchItem.url && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(watchItem.url || "");
+                        addToast("لینک ویدیو کپی شد.");
+                      }}
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-surface-2 hover:bg-elevated border border-line/70 text-xs font-bold text-ink-1 shrink-0 whitespace-nowrap transition"
+                    >
+                      <Copy className="w-3.5 h-3.5 text-ink-2" />
+                      <span>کپی لینک</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Clean Inline Expandable Drawer: Save to YouTube Playlists (Never clipped on mobile or desktop!) */}
+                {showSaveToYtPl && watchItem.videoId && (
+                  <div className="rounded-2xl bg-app border border-line p-3.5 flex flex-col gap-2.5 animate-fade">
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-line/70">
+                      <span className="text-xs font-bold text-ink-1">ذخیره در پلی‌لیست‌های یوتیوب شما</span>
                       <button
                         type="button"
-                        disabled={loadingMix}
-                        onClick={() => openAutoMixForVideo(watchItem.videoId, mergedTitle)}
-                        title="ساخت میکس خودکار یوتیوب (Mix / Radio) مشابه این ویدیو"
-                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-surface-2 hover:bg-elevated text-ink-1 text-xs font-bold transition disabled:opacity-60"
+                        onClick={() => setShowSaveToYtPl(false)}
+                        className="w-7 h-7 rounded-lg text-ink-3 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center transition"
                       >
-                        {loadingMix ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Radio className="w-3.5 h-3.5" />}
-                        <span>میکس (Mix)</span>
+                        <X className="w-3.5 h-3.5" />
                       </button>
-                    )}
+                    </div>
 
-                    {/* Save to User's Real YouTube Playlists + Create New Playlist directly on YouTube! */}
-                    {watchItem.videoId && (
-                      <div className="relative">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowSaveToYtPl((v) => !v);
-                            setShowSendToFocus(false);
-                          }}
-                          className={clsx(
-                            "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-bold transition",
-                            showSaveToYtPl
-                              ? "bg-accent text-accent-fg"
-                              : "bg-surface-2 hover:bg-elevated text-ink-1"
-                          )}
-                        >
-                          <ListPlus className="w-3.5 h-3.5 text-accent" />
-                          <span>ذخیره در پلی‌لیست</span>
-                        </button>
-
-                        {showSaveToYtPl && (
-                          <div className="absolute left-0 top-11 z-40 w-72 rounded-2xl elevated-card p-3 flex flex-col gap-2 animate-pop">
-                            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-line">
-                              <span className="text-[11.5px] font-bold text-ink-1">پلی‌لیست‌های یوتیوب شما</span>
-                              <button
-                                type="button"
-                                onClick={() => setShowSaveToYtPl(false)}
-                                className="w-6 h-6 rounded-lg text-ink-3 hover:text-ink-1 inline-flex items-center justify-center"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-
-                            {data.youtubeSavedPlaylists.length > 0 ? (
-                              <div className="flex flex-col gap-1 max-h-48 overflow-y-auto">
-                                {data.youtubeSavedPlaylists.map((pl) => (
-                                  <button
-                                    key={pl.playlistId}
-                                    type="button"
-                                    onClick={async () => {
-                                      await addVideoToYouTubePlaylist(pl.playlistId, watchItem.videoId!, pl.title);
-                                      setShowSaveToYtPl(false);
-                                    }}
-                                    className="w-full px-2.5 py-2 rounded-xl text-right text-xs text-ink-1 hover:bg-surface-2 flex items-center justify-between gap-2 transition"
-                                  >
-                                    <span className="truncate font-bold">{pl.title}</span>
-                                    <Plus className="w-3.5 h-3.5 text-accent shrink-0" />
-                                  </button>
-                                ))}
-                              </div>
-                            ) : (
-                              <div className="text-[11px] text-ink-3 py-1.5">
-                                هنوز پلی‌لیستی ثبت نشده است؛ از پایین یک پلی‌لیست جدید بسازید.
-                              </div>
-                            )}
-
-                            <form
-                              onSubmit={async (e) => {
-                                e.preventDefault();
-                                if (!newPlTitle.trim() || creatingPl) return;
-                                setCreatingPl(true);
-                                try {
-                                  const created = await createYouTubePlaylistOnAccount(newPlTitle, newPlPrivacy, watchItem);
-                                  if (created) {
-                                    setNewPlTitle("");
-                                    setShowSaveToYtPl(false);
-                                  }
-                                } finally {
-                                  setCreatingPl(false);
-                                }
-                              }}
-                              className="pt-2 border-t border-line flex flex-col gap-1.5"
-                            >
-                              <input
-                                value={newPlTitle}
-                                onChange={(e) => setNewPlTitle(e.target.value)}
-                                placeholder="نام پلی‌لیست جدید در یوتیوب..."
-                                className="sb-field-sm"
-                              />
-                              <div className="flex items-center gap-1.5">
-                                <select
-                                  aria-label="حریم خصوصی پلی‌لیست"
-                                  value={newPlPrivacy}
-                                  onChange={(e) => setNewPlPrivacy(e.target.value as "PRIVATE" | "UNLISTED" | "PUBLIC")}
-                                  className="h-8 rounded-xl bg-app border border-line pr-2.5 pl-7 text-[11px] text-ink-1 flex-1"
-                                >
-                                  <option value="PRIVATE">خصوصی</option>
-                                  <option value="UNLISTED">لیست‌نشده</option>
-                                  <option value="PUBLIC">عمومی</option>
-                                </select>
-                                <button
-                                  type="submit"
-                                  disabled={creatingPl || !newPlTitle.trim()}
-                                  className="h-8 px-3 rounded-xl bg-accent text-accent-fg text-[11px] font-bold disabled:opacity-50"
-                                >
-                                  {creatingPl ? "..." : "+ ساخت و افزودن"}
-                                </button>
-                              </div>
-                            </form>
-                          </div>
-                        )}
+                    {data.youtubeSavedPlaylists.length > 0 ? (
+                      <div className="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {data.youtubeSavedPlaylists.map((pl) => (
+                          <button
+                            key={pl.playlistId}
+                            type="button"
+                            onClick={async () => {
+                              await addVideoToYouTubePlaylist(pl.playlistId, watchItem.videoId!, pl.title);
+                              setShowSaveToYtPl(false);
+                            }}
+                            className="w-full px-3 py-2 rounded-xl bg-surface hover:bg-surface-2 border border-line/60 text-right text-xs text-ink-1 flex items-center justify-between gap-2 transition"
+                          >
+                            <span className="truncate font-medium">{pl.title}</span>
+                            <Plus className="w-3.5 h-3.5 text-accent shrink-0" />
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-ink-3 py-1">
+                        هنوز پلی‌لیستی ثبت نشده است؛ از پایین یک پلی‌لیست جدید بسازید.
                       </div>
                     )}
 
-                    <div className="relative">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowSendToFocus((v) => !v);
-                          setShowSaveToYtPl(false);
-                        }}
-                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
-                      >
-                        <ListMusic className="w-3.5 h-3.5 text-accent" />
-                        <span>اتاق تمرکز</span>
-                      </button>
-
-                      {showSendToFocus && (
-                        <div className="absolute left-0 top-11 z-40 w-56 rounded-2xl elevated-card p-2 flex flex-col gap-1 animate-pop">
-                          <div className="px-2.5 py-1 text-[11px] font-bold text-ink-3">ارسال به پلی‌لیست اتاق تمرکز</div>
-                          {data.playlists.map((pl) => (
-                            <button
-                              key={pl.id}
-                              type="button"
-                              onClick={() => sendToFocusPlaylist(pl.id, watchItem)}
-                              className="w-full px-2.5 py-2 rounded-xl text-right text-xs text-ink-1 hover:bg-surface-2 flex items-center justify-between gap-2"
-                            >
-                              <span className="truncate">{pl.title}</span>
-                              <Plus className="w-3.5 h-3.5 text-accent shrink-0" />
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {watchItem.url && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(watchItem.url || "");
-                          addToast("لینک ویدیو کپی شد.");
-                        }}
-                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">کپی لینک</span>
-                      </button>
-                    )}
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!newPlTitle.trim() || creatingPl) return;
+                        setCreatingPl(true);
+                        try {
+                          const created = await createYouTubePlaylistOnAccount(newPlTitle, newPlPrivacy, watchItem);
+                          if (created) {
+                            setNewPlTitle("");
+                            setShowSaveToYtPl(false);
+                          }
+                        } finally {
+                          setCreatingPl(false);
+                        }
+                      }}
+                      className="pt-2 border-t border-line/70 flex flex-col sm:flex-row gap-2"
+                    >
+                      <input
+                        value={newPlTitle}
+                        onChange={(e) => setNewPlTitle(e.target.value)}
+                        placeholder="نام پلی‌لیست جدید..."
+                        className="h-9 rounded-xl bg-surface border border-line px-3 text-xs text-ink-1 flex-1 focus:outline-none focus:border-accent"
+                      />
+                      <div className="flex items-center gap-2 shrink-0">
+                        <select
+                          value={newPlPrivacy}
+                          onChange={(e) => setNewPlPrivacy(e.target.value as "PRIVATE" | "UNLISTED" | "PUBLIC")}
+                          className="h-9 rounded-xl bg-surface border border-line px-2.5 text-xs text-ink-1"
+                        >
+                          <option value="PRIVATE">خصوصی</option>
+                          <option value="UNLISTED">لیست‌نشده</option>
+                          <option value="PUBLIC">عمومی</option>
+                        </select>
+                        <button
+                          type="submit"
+                          disabled={creatingPl || !newPlTitle.trim()}
+                          className="h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold disabled:opacity-50 transition"
+                        >
+                          {creatingPl ? "..." : "ساخت و افزودن"}
+                        </button>
+                      </div>
+                    </form>
                   </div>
-                </div>
+                )}
+
+                {/* Clean Inline Expandable Drawer: Send to Focus Room Playlist */}
+                {showSendToFocus && (
+                  <div className="rounded-2xl bg-app border border-line p-3.5 flex flex-col gap-2 animate-fade">
+                    <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-line/70">
+                      <span className="text-xs font-bold text-ink-1">ارسال به پلی‌لیست اتاق تمرکز</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowSendToFocus(false)}
+                        className="w-7 h-7 rounded-lg text-ink-3 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center transition"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {data.playlists.map((pl) => (
+                        <button
+                          key={pl.id}
+                          type="button"
+                          onClick={() => sendToFocusPlaylist(pl.id, watchItem)}
+                          className="w-full px-3 py-2 rounded-xl bg-surface hover:bg-surface-2 border border-line/60 text-right text-xs text-ink-1 flex items-center justify-between gap-2 transition"
+                        >
+                          <span className="truncate font-medium">{pl.title}</span>
+                          <Plus className="w-3.5 h-3.5 text-accent shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <LiveChapterBar chapters={mergedChapters} onJump={jumpToSecond} />

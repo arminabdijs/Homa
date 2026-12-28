@@ -1313,9 +1313,9 @@ export async function fetchTurboHomeFeed(
 ): Promise<{ items: YouTubeVideoCard[]; mixes: YouTubePlaylistCard[] }> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy) return { items: [], mixes: [] };
-  const subs = subChannelIds.slice(0, 4).join(",");
-  const qsStr = queries.slice(0, 3).join("|");
-  const ck = `turbohome2:${region}:${subs}:${qsStr.toLowerCase()}:${proxy}`;
+  const subs = [...subChannelIds].slice(0, 3).sort().join(",");
+  const qsStr = [...queries].slice(0, 2).sort().join("|");
+  const ck = `turbohome3:${region}:${subs}:${qsStr.toLowerCase()}:${proxy}`;
   const cached = cacheGet<{ items: YouTubeVideoCard[]; mixes: YouTubePlaylistCard[] }>(ck);
   if (cached && cached.items.length > 0) return cached;
 
@@ -1325,7 +1325,7 @@ export async function fetchTurboHomeFeed(
     if (qsStr) params.set("queries", qsStr);
     const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[]; mixes?: YouTubePlaylistCard[] }>(
       `${proxy}/api/home-feed?${params.toString()}`,
-      5500
+      6500
     );
     if (Array.isArray(d?.items) && d.items.length > 0) {
       const out = { items: d.items, mixes: Array.isArray(d.mixes) ? d.mixes : [] };
