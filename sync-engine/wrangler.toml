@@ -4,20 +4,20 @@ compatibility_date = "2026-12-28"
 compatibility_flags = ["nodejs_compat"]
 
 [vars]
-# Set ALLOWED_ORIGINS to a comma-separated list of exact frontend origins after provisioning.
+# Set ALLOWED_ORIGINS to the exact production frontend origin before deployment.
 ALLOWED_ORIGINS = "https://REPLACE_WITH_FRONTEND_ORIGIN"
 
 [[d1_databases]]
 binding = "DB"
 database_name = "second-brain-playback"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "828c3f23-0298-4b5d-a97e-e746d8019ede"
 migrations_dir = "migrations"
 
 [[kv_namespaces]]
-# Bind the SAME KV namespace used by the existing YouTube Worker.
-# It is used only to read sys:jwt_secret when AUTH_SECRET is not configured.
+# Reuse the exact KV namespace bound to the existing second-brain-yt Worker.
+# This is used to read sys:jwt_secret when AUTH_SECRET is not configured.
 binding = "SB_KV"
-id = "REPLACE_WITH_EXISTING_SB_KV_NAMESPACE_ID"
+id = "a150c32ad7274c6f8e3b2e48bab5631b"
 
 [[durable_objects.bindings]]
 name = "SYNC_ROOMS"
