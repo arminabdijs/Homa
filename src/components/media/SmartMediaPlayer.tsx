@@ -158,7 +158,7 @@ function loadSavedYtQuality(): string {
     const v = localStorage.getItem(YT_PREF_QUALITY_KEY);
     if (v && (v === "auto" || YT_QUALITY_LABELS[v])) return v;
   } catch {}
-  return "auto";
+  return "hd720";
 }
 
 /* =========================================================================
@@ -1628,6 +1628,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           lvls.sort((a, b) => parseInt(b.label, 10) - parseInt(a.label, 10));
           setHlsLevels(lvls);
           setActualPlaybackQuality("");
+          // Default to 720p (or the closest available rendition at/below 720p).
+          // The quality menu remains available for explicit user overrides.
+          const availableLevels = (data.levels || [])
+            .map((level, index) => ({ index, height: Number(level.height) || 0 }))
+            .filter((level) => level.height > 0);
+          const default720 = availableLevels.find((level) => level.height === 720)
+            || availableLevels.filter((level) => level.height < 720).sort((a, b) => b.height - a.height)[0]
+            || availableLevels.slice().sort((a, b) => a.height - b.height)[0];
+          if (default720) {
+            hls.startLevel = default720.index;
+            hls.loadLevel = default720.index;
+          }
           if (resumeStartRef.current > 2) {
             try { videoEl.currentTime = resumeStartRef.current; } catch {}
           }
