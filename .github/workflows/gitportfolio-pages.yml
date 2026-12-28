@@ -2,7 +2,7 @@ name: GitPortfolio Sync Pro - Pages
 
 on:
   push:
-    branches: ['main']
+    branches: ['main', 'fix/youtube-account-sync']
   workflow_dispatch:
 
 permissions:
@@ -36,6 +36,8 @@ jobs:
           elif [ 'npm' = 'bun' ]; then bun install --frozen-lockfile || bun install;
           elif [ -f package-lock.json ]; then npm ci;
           else npm install; fi
+      - name: Type-check
+        run: npm run typecheck
       - name: Build static site
         working-directory: .
         shell: bash
@@ -81,6 +83,7 @@ jobs:
         with:
           path: ${{ steps.output.outputs.dir }}
   deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     needs: build
     environment:
