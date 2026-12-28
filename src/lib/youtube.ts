@@ -295,9 +295,9 @@ export function buildDirectEmbedUrl(
   playlistId?: string,
   autoplay = true,
   startSec = 0,
-  preferredQuality = "hd1080"
+  preferredQuality?: string
 ): string {
-  // Official www.youtube.com/embed (`controls=0&fs=0` -> 100% Madar Custom Cinema HUD + direct Google CDN speed!)
+  // Official www.youtube.com/embed (`controls=0&fs=0` -> 100% Madar Custom Cinema HUD + instant Google CDN ABR startup!)
   const params = new URLSearchParams({
     enablejsapi: "1",
     controls: "0",
@@ -315,7 +315,7 @@ export function buildDirectEmbedUrl(
     params.set("origin", window.location.origin);
   }
   if (startSec > 2) params.set("start", String(Math.floor(startSec)));
-  params.set("vq", preferredQuality && preferredQuality !== "auto" ? preferredQuality : "hd1080");
+  if (preferredQuality && preferredQuality !== "auto") params.set("vq", preferredQuality);
   // Play the EXACT videoId without `list=` — our app manages the Mix/Playlist queue cleanly,
   // avoiding YouTube's playlist hijack (wrong track #1 playing + giant center |< ▶ >| buttons)!
   if (videoId) {

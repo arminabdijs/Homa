@@ -1069,7 +1069,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           thumbnail: posterThumb,
           qualities: [],
           related: [],
-          embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, "hd1080"),
+          embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current),
         });
         setLoading(false);
         return;
@@ -1296,8 +1296,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       item.videoId,
       item.playlistId,
       true,
-      resumeStartRef.current,
-      "hd1080"
+      resumeStartRef.current
     );
     return `${base}&widgetid=${widgetIdRef.current}`;
   }, [useOfficialEmbed, item.videoId, item.playlistId, reloadTick, pipActive]);
@@ -1327,15 +1326,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       } catch {}
     };
 
-    let hsAttempts = 0;
     const handshakeTimer = window.setInterval(() => {
-      hsAttempts++;
-      if (gotFirstMessage || hsAttempts > 28) {
+      if (gotFirstMessage) {
         window.clearInterval(handshakeTimer);
         return;
       }
       sendHandshake();
-    }, 180);
+    }, 250);
 
     const onMessage = (ev: MessageEvent) => {
       if (!ev.origin || (!ev.origin.includes("youtube.com") && !ev.origin.includes("youtube-nocookie.com"))) return;
@@ -1391,11 +1388,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           hasRealStartedLocal = true;
           setHasRealVideoStarted(true);
           stopBuffering();
-          // Apply non-blocking 1080 -> 720 -> 480 quality hint ONCE after main video confirms start (never flushes buffer or stalls VPN!)
-          if (!lockedQualityApplied && bestCascadeCodeLocal) {
-            lockedQualityApplied = true;
-            sendYtCommand("setPlaybackQuality", [bestCascadeCodeLocal]);
-          }
+
         }
         if (item.videoId && !reportedStartRef.current) {
           reportedStartRef.current = true;
@@ -1486,12 +1479,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (Array.isArray(info.availableQualityLevels) && info.availableQualityLevels.length > 0 && !adActiveRef.current) {
           const bestCode = pickCascadeEmbedQuality(info.availableQualityLevels);
           if (bestCode) {
-            const changed = bestCode !== bestCascadeCodeLocal;
             bestCascadeCodeLocal = bestCode;
-            if (hasRealStartedLocal && (!lockedQualityApplied || changed)) {
-              lockedQualityApplied = true;
-              sendYtCommand("setPlaybackQuality", [bestCode]);
-            }
           }
         }
 
@@ -1597,6 +1585,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setYtPlayerState(1);
             stopBuffering();
             if (!mpPlayingRef.current) setMediaPlaying(true);
+            if (!lockedQualityApplied && hasRealStartedLocal && bestCascadeCodeLocal && info.currentTime > (resumeStartRef.current || 0) + 1.5) {
+              lockedQualityApplied = true;
+              sendYtCommand("setPlaybackQuality", [bestCascadeCodeLocal]);
+            }
           }
 
           const a = loopARef.current;
@@ -2545,14 +2537,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     useOfficialEmbed && hasRealVideoStarted && !mpPlaying && !adPassThrough && !pipActive && !embedErrorCode && autoNextCountdown === null
   );
 
-  // Cinema HUD renders cleanly once main video is active (or immediately for native/relay)
+  // Cinema HUD ALWAYS stays visible (hidden only during a real ad, PiP, or error) so user ALWAYS has controls!
   const showCinemaHud = Boolean(
-    hasControllablePlayer &&
-      (!useOfficialEmbed || hasRealVideoStarted) &&
-      !adPassThrough &&
-      !pipActive &&
-      !embedErrorCode &&
-      !errorMsg
+    hasControllablePlayer && !adPassThrough && !pipActive && !embedErrorCode && !errorMsg
   );
 
   // Truthful, zero-glitch loader:
@@ -3038,18 +3025,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               key={`${item.videoId}-${reloadTick}`}
               src={officialEmbedSrc}
               aria-label={item.title}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
               referrerPolicy="strict-origin-when-cross-origin"
               onLoad={() => {
                 setYtIframeLoaded(true);
-                const win = ytIframeRef.current?.contentWindow;
-                if (win) {
+                const ping = () => {
+                  const win = ytIframeRef.current?.contentWindow;
+                  if (!win) return;
                   try {
                     win.postMessage(JSON.stringify({ event: "listening", id: widgetIdRef.current, channel: "widget" }), "*");
                     win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: widgetIdRef.current }), "*");
                     win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: widgetIdRef.current }), "*");
                   } catch {}
-                }
+                };
+                ping();
+                window.setTimeout(ping, 450);
               }}
               style={{
                 position: "absolute",
