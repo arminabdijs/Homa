@@ -304,7 +304,6 @@ export function buildDirectEmbedUrl(
     fs: "0",
     disablekb: "1",
     rel: "0",
-    modestbranding: "1",
     hl: "fa",
     cc_lang_pref: "fa",
     cc_load_policy: "0",
@@ -320,7 +319,7 @@ export function buildDirectEmbedUrl(
   // Play the EXACT videoId without `list=` — our app manages the Mix/Playlist queue cleanly,
   // avoiding YouTube's playlist hijack (wrong track #1 playing + giant center |< ▶ >| buttons)!
   if (videoId) {
-    return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
+    return `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
   }
   if (playlistId) {
     params.set("listType", "playlist");
