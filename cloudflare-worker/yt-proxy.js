@@ -1648,14 +1648,9 @@ function parsePlayerResponse(data, vid, engineName, originBase) {
 
 async function buildStreamProbes(vid, originBase, env) {
   const probes = [];
-  const rtCfg = await getYouTubeRuntimeConfig();
-
-  const playbackContext = {
-    contentPlaybackContext: {
-      html5Preference: "HTML5_PREF_WANTS",
-      signatureTimestamp: rtCfg.sts,
-    },
-  };
+  // Start fetching the dynamic TV client config in parallel. IOS and Android
+  // stream extraction do not depend on it and should not wait for this network round-trip.
+  const runtimeConfigPromise = getYouTubeRuntimeConfig();
   const wrapMedia = (u) => `${originBase}/api/media?url=${encodeURIComponent(u)}`;
 
   // 1. Optional Cobalt Bridge
@@ -1777,6 +1772,14 @@ async function buildStreamProbes(vid, originBase, env) {
   probes.push({
     name: "tv-embed",
     run: async () => {
+      // Only the TV client needs the runtime signature and visitor data.
+      const rtCfg = await runtimeConfigPromise;
+      const playbackContext = {
+        contentPlaybackContext: {
+          html5Preference: "HTML5_PREF_WANTS",
+          signatureTimestamp: rtCfg.sts,
+        },
+      };
       const data = await ytInnerTube(
         "player",
         {
@@ -1807,7 +1810,7 @@ async function buildStreamProbes(vid, originBase, env) {
     },
   });
 
-  return { probes, rtCfg };
+  return { probes, runtimeConfigPromise };
 }
 
 
