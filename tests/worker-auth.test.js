@@ -221,3 +221,68 @@ test("registration rejects passwords shorter than eight characters", async () =>
   );
   assert.equal(response.status, 400);
 });
+
+test("cloud state is isolated between two authenticated accounts", async () => {
+  const kv = new MemoryKV();
+  const env = { SB_KV: kv };
+
+  async function register(identifier) {
+    const response = await worker.fetch(
+      makeRequest("/api/auth/register", {
+        method: "POST",
+        body: { identifier, password: "correct-horse-battery" },
+      }),
+      env,
+      {}
+    );
+    assert.equal(response.status, 201);
+    return (await json(response)).token;
+  }
+
+  const tokenA = await register("account-a@example.test");
+  const tokenB = await register("account-b@example.test");
+
+  const writeB = await worker.fetch(
+    makeRequest("/api/cloud/state", {
+      method: "PUT",
+      token: tokenB,
+      body: { state: { owner: "account-b", privateNote: "B-only" } },
+    }),
+    env,
+    {}
+  );
+  assert.equal(writeB.status, 200);
+
+  const readA = await worker.fetch(
+    makeRequest("/api/cloud/state", { token: tokenA }),
+    env,
+    {}
+  );
+  assert.equal(readA.status, 200);
+  assert.equal((await json(readA)).state, null);
+
+  const readB = await worker.fetch(
+    makeRequest("/api/cloud/state", { token: tokenB }),
+    env,
+    {}
+  );
+  assert.equal((await json(readB)).state.privateNote, "B-only");
+});
+
+test("invalid JWT signing configuration does not leave an orphaned account", async () => {
+  const kv = new MemoryKV();
+  const response = await worker.fetch(
+    makeRequest("/api/auth/register", {
+      method: "POST",
+      body: {
+        identifier: "orphan-check@example.test",
+        password: "correct-horse-battery",
+      },
+    }),
+    { SB_KV: kv, AUTH_SECRET: "too-short" },
+    {}
+  );
+
+  assert.equal(response.status, 500);
+  assert.equal(await kv.get("user:orphan-check@example.test"), null);
+});
