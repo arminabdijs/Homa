@@ -296,7 +296,7 @@ export function buildDirectEmbedUrl(
   playlistId?: string,
   autoplay = true,
   startSec = 0,
-  preferredQuality?: string
+  preferredQuality = "hd720"
 ): string {
   // Official www.youtube.com/embed (`controls=0` keeps clean Cinema HUD with ZERO `-180px` resize -> ZERO black screen!
   // YouTube still renders Skip Ad natively at 100% height during ads.)
