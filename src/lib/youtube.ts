@@ -295,16 +295,17 @@ export function buildDirectEmbedUrl(
   playlistId?: string,
   autoplay = true,
   startSec = 0,
-  preferredQuality?: string,
-  showNativeControls = false
+  preferredQuality?: string
 ): string {
-  // Official www.youtube.com/embed (`controls=0` keeps clean Cinema HUD; `controls=1` enables YouTube's own native Gear ⚙️ quality picker on demand!)
+  // Official www.youtube.com/embed with full native controls (`controls=1&fs=1`):
+  // Direct Google CDN speed, REAL native Quality ⚙️ (1080p/720p/480p/360p), native Skip Ad & zero touch glitches!
   const params = new URLSearchParams({
     enablejsapi: "1",
-    controls: showNativeControls ? "1" : "0",
-    fs: "0",
-    disablekb: "1",
+    controls: "1",
+    fs: "1",
+    disablekb: "0",
     rel: "0",
+    modestbranding: "1",
     hl: "fa",
     cc_lang_pref: "fa",
     cc_load_policy: "0",
