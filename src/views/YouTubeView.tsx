@@ -1487,18 +1487,12 @@ export const YouTubeView: React.FC = () => {
             localPct = Math.min(100, Math.max(1, Math.round((prog.progressSec / dur) * 100)));
           } else if (prog.percentWatched && prog.percentWatched > 0) {
             localPct = Math.min(100, Math.round(prog.percentWatched));
-          } else if (prog.fromYouTubeImport) {
-            localPct = 100;
-          } else if (prog.progressSec > 0) {
-            localPct = 2;
           }
         }
       }
-      const best = Math.max(localPct, Math.min(100, Math.round(cardYtPct || 0)));
-      if (best > 0) return best;
-      return historyIdSet.has(vid) ? 100 : 0;
+      return Math.max(localPct, Math.min(100, Math.round(cardYtPct || 0)));
     },
-    [watchProgressMap, historyIdSet]
+    [watchProgressMap]
   );
 
   const getWatchedSec = useCallback(
@@ -1533,7 +1527,11 @@ export const YouTubeView: React.FC = () => {
           mergeFullYouTubeAccountSync(oauthRes);
           const freshSeeds = (oauthRes.likedVideos || []).slice(0, 6).map((v) => v.videoId).filter(Boolean);
           if (freshSeeds.length) refreshAutoYouTubeMixes(freshSeeds, false).catch(() => {});
-          if (showToast) addToast(`همگام‌سازی یوتیوب انجام شد: ${toFaDigits(oauthRes.subscriptions.length)} اشتراک · ${toFaDigits(oauthRes.playlists.length)} پلی‌لیست · ${toFaDigits(oauthRes.likedVideos.length)} لایک`);
+          if (showToast && oauthRes.error) {
+            addToast(`همگام‌سازی ناقص بود: ${oauthRes.error}`, { type: "warn" });
+          } else if (showToast) {
+            addToast(`همگام‌سازی یوتیوب انجام شد: ${toFaDigits(oauthRes.subscriptions.length)} اشتراک · ${toFaDigits(oauthRes.playlists.length)} پلی‌لیست · ${toFaDigits(oauthRes.likedVideos.length)} لایک`);
+          }
           return { ok: true };
         }
         if (showToast) {
@@ -6215,7 +6213,7 @@ export const YouTubeView: React.FC = () => {
                 <span>وارد کردن تاریخچه واقعی گذشته از اکانت یوتیوب (Google Takeout)</span>
               </h3>
               <p className="text-xs text-ink-2 leading-6 mt-1">
-                تمام ویدیوهایی که در مدار می‌بینید به‌صورت خودکار با درصد دقیق و ثانیه توقف روی حساب ابری شما بین همه دستگاه‌ها همگام می‌شوند. برای آوردن تاریخچه سال‌های گذشته از یوتیوب، فایل <code className="px-1.5 py-0.5 rounded bg-surface-2 font-en" dir="ltr">watch-history.json</code> را از <span className="font-en" dir="ltr">takeout.google.com</span> اینجا آپلود کنید.
+                درصد تماشا و ثانیهٔ توقف ویدیوهایی که داخل پخش‌کنندهٔ مدار اجرا می‌کنید، در خود مدار ذخیره می‌شود. برای همگام‌سازی بین لپ‌تاپ و گوشی باید با «حساب ابری مدار» وارد شده باشید؛ حساب محلی فقط روی همین دستگاه ذخیره می‌شود. API رسمی یوتیوب امکان خواندن یا ثبت تاریخچهٔ خصوصی تماشای حساب و درصد تماشای هر ویدیو را نمی‌دهد. برای واردکردن سابقهٔ قدیمی، فایل <code className="px-1.5 py-0.5 rounded bg-surface-2 font-en" dir="ltr">watch-history.json</code> را از <span className="font-en" dir="ltr">takeout.google.com</span> دریافت و اینجا بارگذاری کنید؛ این فایل سابقهٔ ثبت‌شده را می‌آورد، نه درصد تماشا.
               </p>
             </div>
 
