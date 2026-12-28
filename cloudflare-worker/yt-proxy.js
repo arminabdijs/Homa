@@ -2108,27 +2108,26 @@ function b64urlDecodeToBytes(str) {
 
 async function getJwtSecret(env) {
   const configured = String(env?.AUTH_SECRET || "").trim();
-  if (configured && configured.length < 32) {
-    throw new Error("AUTH_SECRET must contain at least 32 characters.");
-  }
 
   if (env?.SB_KV) {
     // The persistent KV value is the signing-key source of truth. This preserves existing sessions.
-    let stored = await env.SB_KV.get("sys:jwt_secret");
+    const stored = await env.SB_KV.get("sys:jwt_secret");
     if (stored) return stored;
 
-    if (!configured) {
+    if (configured && configured.length < 32) {
+      throw new Error("AUTH_SECRET must contain at least 32 characters.");
+    }
+    let initialSecret = configured;
+    if (!initialSecret) {
       const rnd = new Uint8Array(32);
       crypto.getRandomValues(rnd);
-      stored = b64urlEncode(rnd);
-    } else {
-      stored = configured;
+      initialSecret = b64urlEncode(rnd);
     }
-    await env.SB_KV.put("sys:jwt_secret", stored);
-    return stored;
+    await env.SB_KV.put("sys:jwt_secret", initialSecret);
+    return initialSecret;
   }
 
-  if (configured) return configured;
+  if (configured && configured.length >= 32) return configured;
   // Never sign tokens with a public, hard-coded development secret.
   throw new Error("Cloud authentication requires SB_KV or a private AUTH_SECRET binding.");
 }
