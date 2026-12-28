@@ -636,7 +636,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [pipActive, setPipActive] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
-  const [forceLandscapePseudoFullscreen, setForceLandscapePseudoFullscreen] = useState(false);
+  const [needsLandscapeHint, setNeedsLandscapeHint] = useState(false);
   const isPlayerFullscreen = isFullscreen || isPseudoFullscreen;
   const [playerStageSize, setPlayerStageSize] = useState({ width: 0, height: 0 });
   const iframeFitWidth = Math.min(playerStageSize.width, playerStageSize.height * (16 / 9));
@@ -672,12 +672,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const el = playerContainerRef.current;
     if (!el) return;
     const measure = () => {
-      if (window.innerWidth > window.innerHeight) setForceLandscapePseudoFullscreen(false);
-      if (forceLandscapePseudoFullscreen && window.innerHeight > window.innerWidth) {
-        // The root is rotated with CSS; use its unrotated landscape layout dimensions.
-        setPlayerStageSize({ width: window.innerHeight, height: window.innerWidth });
-        return;
-      }
+      if (window.innerWidth > window.innerHeight) setNeedsLandscapeHint(false);
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         setPlayerStageSize((current) =>
@@ -706,7 +701,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setIsPseudoFullscreen(false);
-        setForceLandscapePseudoFullscreen(false);
+        setNeedsLandscapeHint(false);
         try { getScreenOrientationLock()?.unlock?.(); } catch {}
         portraitLockRequestedRef.current = false;
       }
@@ -1845,7 +1840,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const playerIsFullscreen = Boolean(fsEl && playerContainerRef.current && fsEl === playerContainerRef.current);
       setIsFullscreen(playerIsFullscreen);
       if (playerIsFullscreen) setIsPseudoFullscreen(false);
-      else setForceLandscapePseudoFullscreen(false);
+      else setNeedsLandscapeHint(false);
       if (!playerIsFullscreen && portraitLockRequestedRef.current) {
         try { getScreenOrientationLock()?.unlock?.(); } catch {}
         portraitLockRequestedRef.current = false;
@@ -1891,13 +1886,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
     if (isPseudoFullscreen) {
       setIsPseudoFullscreen(false);
-      setForceLandscapePseudoFullscreen(false);
+      setNeedsLandscapeHint(false);
       try { getScreenOrientationLock()?.unlock?.(); } catch {}
       portraitLockRequestedRef.current = false;
       return;
     }
 
-    // Fullscreen is always landscape, regardless of the video's original aspect ratio.
+    // Always request landscape orientation, regardless of the source video's aspect ratio.
     try {
       if (el.requestFullscreen) await el.requestFullscreen();
       else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
@@ -1906,7 +1901,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setIsPseudoFullscreen(true);
     }
 
-    let enteredNativeFullscreen = Boolean(
+    const enteredNativeFullscreen = Boolean(
       document.fullscreenElement ||
       (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement
     );
@@ -1924,23 +1919,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     }
 
-    // If the browser refuses OS-level rotation, rotate the player canvas itself.
-    // The video remains object-contain, so its original frame is never cropped or stretched.
-    const portraitViewport = window.innerHeight > window.innerWidth;
-    if (portraitViewport && !orientationLocked) {
-      if (enteredNativeFullscreen) {
-        try {
-          if (document.exitFullscreen) await document.exitFullscreen();
-          else await (document as Document & { webkitExitFullscreen?: () => Promise<void> }).webkitExitFullscreen?.();
-        } catch {}
-        setIsFullscreen(false);
-      }
-      setIsPseudoFullscreen(true);
-      setForceLandscapePseudoFullscreen(true);
-    } else {
-      setForceLandscapePseudoFullscreen(false);
-      if (!enteredNativeFullscreen) setIsPseudoFullscreen(true);
-    }
+    // A web page cannot physically rotate a device when the browser rejects orientation locking.
+    // Keep the fullscreen canvas upright, show the full video frame, and request manual rotation.
+    setNeedsLandscapeHint(window.innerHeight > window.innerWidth && !orientationLocked);
+    if (window.innerWidth > window.innerHeight) setNeedsLandscapeHint(false);
+    if (!enteredNativeFullscreen) setIsPseudoFullscreen(true);
   };
 
   const getCurrentSec = (): number => {
@@ -2616,7 +2599,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       className={clsx(
         "sb-player-shell relative rounded-2xl overflow-hidden border border-line bg-black shadow-xl select-none",
         isPseudoFullscreen && "sb-player-pseudo-fullscreen",
-        forceLandscapePseudoFullscreen && "sb-player-landscape-pseudo-fullscreen",
         isPlayerFullscreen
           ? "w-screen h-screen rounded-none border-0"
           : compact
@@ -2654,9 +2636,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             </div>
           </div>
         )}
-        {isPlayerFullscreen && forceLandscapePseudoFullscreen && (
-          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 rounded-xl border border-white/15 bg-black/70 px-3 py-1.5 text-center text-[10px] font-bold text-white/75 shadow-xl">
-            حالت افقی تمام‌صفحه
+        {isPlayerFullscreen && needsLandscapeHint && (
+          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 max-w-[90%] rounded-xl border border-white/15 bg-black/80 px-3 py-2 text-center text-xs font-bold text-white shadow-xl">
+            مرورگر اجازهٔ چرخش خودکار نداد؛ برای نمایش افقی، گوشی را بچرخانید.
           </div>
         )}
 
