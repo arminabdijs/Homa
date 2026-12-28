@@ -679,12 +679,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (!el) return;
     const measure = () => {
       if (window.innerWidth > window.innerHeight) setNeedsLandscapeHint(false);
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
+      // getBoundingClientRect() reports post-transform dimensions for a rotated
+      // portrait fullscreen canvas. Read layout dimensions before CSS transforms.
+      const width = el.clientWidth || el.offsetWidth;
+      const height = el.clientHeight || el.offsetHeight;
+      if (width > 0 && height > 0) {
         setPlayerStageSize((current) =>
-          Math.abs(current.width - rect.width) < 1 && Math.abs(current.height - rect.height) < 1
+          Math.abs(current.width - width) < 1 && Math.abs(current.height - height) < 1
             ? current
-            : { width: rect.width, height: rect.height }
+            : { width, height }
         );
       }
     };
@@ -1857,8 +1860,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
       const playerIsFullscreen = Boolean(fsEl && playerContainerRef.current && fsEl === playerContainerRef.current);
       setIsFullscreen(playerIsFullscreen);
-      if (playerIsFullscreen) setIsPseudoFullscreen(false);
-      else setNeedsLandscapeHint(false);
+      if (playerIsFullscreen) {
+        // Keep the rotated canvas if fullscreen succeeded but orientation lock did not.
+        if (window.innerWidth > window.innerHeight || portraitLockRequestedRef.current) {
+          setIsPseudoFullscreen(false);
+        }
+      } else {
+        setIsPseudoFullscreen(false);
+        setNeedsLandscapeHint(false);
+      }
       if (!playerIsFullscreen && portraitLockRequestedRef.current) {
         try { getScreenOrientationLock()?.unlock?.(); } catch {}
         portraitLockRequestedRef.current = false;
@@ -1911,43 +1921,42 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
 
     const startsPortrait = window.innerHeight > window.innerWidth;
-    let orientationLocked = false;
     const orientation = getScreenOrientationLock();
+    let enteredNativeFullscreen = false;
 
-    // On portrait phones use our own rotated landscape canvas. This avoids
-    // relying on Screen Orientation API support, which mobile browsers often reject.
-    if (startsPortrait) {
-      setIsPseudoFullscreen(true);
-      setNeedsLandscapeHint(false);
-      try {
-        await orientation?.lock?.("landscape");
-        portraitLockRequestedRef.current = true;
-        orientationLocked = true;
-      } catch {
-        portraitLockRequestedRef.current = false;
-      }
-      return;
-    }
-
+    // Ask the browser for real fullscreen first. It hides browser chrome and,
+    // where supported, permits a landscape orientation lock.
     try {
       if (el.requestFullscreen) await el.requestFullscreen();
       else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
-      else setIsPseudoFullscreen(true);
     } catch {
-      setIsPseudoFullscreen(true);
+      // Fall back to the CSS fullscreen canvas below.
     }
-    const enteredNativeFullscreen = Boolean(
+    enteredNativeFullscreen = Boolean(
       document.fullscreenElement ||
       (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement
     );
-    if (!enteredNativeFullscreen) setIsPseudoFullscreen(true);
-    try {
-      await orientation?.lock?.("landscape");
-      portraitLockRequestedRef.current = true;
-      orientationLocked = true;
-    } catch {
-      portraitLockRequestedRef.current = false;
+
+    if (startsPortrait) {
+      try {
+        await orientation?.lock?.("landscape");
+        portraitLockRequestedRef.current = true;
+        setIsPseudoFullscreen(false);
+      } catch {
+        portraitLockRequestedRef.current = false;
+        // Browser rejected orientation lock: rotate the entire player canvas.
+        setIsPseudoFullscreen(true);
+      }
+    } else {
+      try {
+        await orientation?.lock?.("landscape");
+        portraitLockRequestedRef.current = true;
+      } catch {
+        portraitLockRequestedRef.current = false;
+      }
     }
+
+    if (!enteredNativeFullscreen) setIsPseudoFullscreen(true);
     setNeedsLandscapeHint(false);
   };
 
