@@ -704,7 +704,7 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
     notes: mergeArrayById(L.notes, R.notes, deletedIds),
     templates: mergeArrayById(L.templates, R.templates, deletedIds),
     playlists: mergeArrayById(L.playlists, R.playlists, deletedIds),
-    youtubeHistory: mergeArrayById(L.youtubeHistory, R.youtubeHistory, deletedIds).slice(0, 200),
+    youtubeHistory: mergeArrayById(L.youtubeHistory, R.youtubeHistory, deletedIds).slice(0, 2500),
     youtubeWatchLater: mergeArrayById(L.youtubeWatchLater, R.youtubeWatchLater, deletedIds),
     youtubeSubscriptions: mergeArrayById(L.youtubeSubscriptions, R.youtubeSubscriptions, deletedIds),
     youtubeLikedVideos: mergeArrayById(L.youtubeLikedVideos, R.youtubeLikedVideos, deletedIds),
