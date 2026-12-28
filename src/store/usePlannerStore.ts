@@ -66,7 +66,11 @@ function flushPlaybackProgressSync(keepalive = false) {
     window.clearTimeout(playbackProgressSyncTimer);
     playbackProgressSyncTimer = null;
   }
-  if (!playbackProgressSyncDirty) return;
+  if (!playbackProgressSyncDirty) {
+    // A regular debounced push may already be queued; still flush it when the page is hidden.
+    if (keepalive) void flushUniversalCloudNow(true);
+    return;
+  }
   playbackProgressSyncDirty = false;
   lastPlaybackProgressSyncAt = Date.now();
 
