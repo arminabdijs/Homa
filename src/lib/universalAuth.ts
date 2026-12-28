@@ -291,11 +291,12 @@ export async function loginUniversalAccount(input: {
     return { ok: false, message: "حسابی با این مشخصات پیدا نشد. لطفاً ابتدا ثبت‌نام کنید." };
   }
   if (rec.passwordSalt || rec.passwordIterations) {
+    const storedIterations = Number(rec.passwordIterations);
     if (
       !rec.passwordSalt ||
-      !Number.isInteger(rec.passwordIterations) ||
-      (rec.passwordIterations as number) < 100_000 ||
-      (rec.passwordIterations as number) > 1_000_000 ||
+      !Number.isInteger(storedIterations) ||
+      storedIterations < 100_000 ||
+      storedIterations > 1_000_000 ||
       !/^[A-Za-z0-9_-]{22}$/.test(rec.passwordSalt)
     ) {
       return { ok: false, message: "اطلاعات رمزنگاری این حساب محلی خراب است؛ از نسخهٔ پشتیبان استفاده کنید." };
@@ -303,7 +304,7 @@ export async function loginUniversalAccount(input: {
 
     let verified: Awaited<ReturnType<typeof hashLocalPassword>>;
     try {
-      verified = await hashLocalPassword(password, rec.passwordSalt, rec.passwordIterations);
+      verified = await hashLocalPassword(password, rec.passwordSalt, storedIterations);
     } catch {
       return { ok: false, message: "اعتبارسنجی رمز عبور این حساب محلی ممکن نشد." };
     }
@@ -312,7 +313,7 @@ export async function loginUniversalAccount(input: {
     }
 
     // Upgrade older valid local hashes to the current work factor after a successful login.
-    if (rec.passwordIterations < 150_000) {
+    if (storedIterations < 150_000) {
       accounts[identifier] = { ...rec, ...(await hashLocalPassword(password)) };
       saveLocalAccounts(accounts);
     }
