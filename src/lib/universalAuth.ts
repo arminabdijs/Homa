@@ -71,7 +71,6 @@ async function syncDedicatedPlayback() {
     if (legacyItems.length) await importLegacyPlaybackProgress(legacyItems);
     const remoteItems = await fetchRemotePlaybackHistory();
     if (!remoteItems.length) return;
-    const latest = cbs.getState();
     for (const item of remoteItems) mergeRemotePlaybackState(item);
   } catch {
     // Dedicated sync is additive; existing cloud sync remains available if this service is offline.
