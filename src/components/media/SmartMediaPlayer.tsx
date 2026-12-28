@@ -1412,32 +1412,32 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             window.clearTimeout(resumeWatchdogRef.current);
             resumeWatchdogRef.current = null;
           }
-          if (info.currentTime > prevCur + 0.12 && info.playerState !== 2 && info.playerState !== 0) {
+          if (reportedCur > prevCur + 0.12 && info.playerState !== 2 && info.playerState !== 0) {
             stateRef.current = 1;
             if (!mpPlayingRef.current) setMediaPlaying(true);
           }
 
           const a = loopARef.current;
           const b = loopBRef.current;
-          if (a !== null && b !== null && b > a + 0.5 && info.currentTime >= b) {
+          if (a !== null && b !== null && b > a + 0.5 && reportedCur >= b) {
             sendYtCommand("seekTo", [a, true]);
           }
 
-          const intSec = Math.floor(info.currentTime);
+          const intSec = Math.floor(reportedCur);
           if (intSec !== lastUiTickSecRef.current) {
             lastUiTickSecRef.current = intSec;
-            setMediaProgress(info.currentTime, durRef.current || item.durationSec || 0);
+            setMediaProgress(reportedCur, durRef.current || item.durationSec || 0);
           }
 
           const now = Date.now();
           const d = durRef.current || item.durationSec || 0;
-          if (item.videoId && info.currentTime >= 4.5 && lastSaveTs === 0) {
+          if (item.videoId && reportedCur >= 4.5 && lastSaveTs === 0) {
             // Early 5-second confirmation ping so YouTube registers the view & resume % immediately!
             lastSaveTs = now;
-            recordVideoWatchProgress(item.videoId, info.currentTime, d);
-          } else if (item.videoId && info.currentTime > 1.5 && now - lastSaveTs > 12000) {
+            recordVideoWatchProgress(item.videoId, reportedCur, d);
+          } else if (item.videoId && reportedCur > 1.5 && now - lastSaveTs > 12000) {
             lastSaveTs = now;
-            recordVideoWatchProgress(item.videoId, info.currentTime, d);
+            recordVideoWatchProgress(item.videoId, reportedCur, d);
           }
         }
         if (typeof info.playerState === "number") {
