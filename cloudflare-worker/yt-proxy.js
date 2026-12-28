@@ -1866,12 +1866,13 @@ async function verifyAndRefineStream(stream) {
   if (rawAudio) {
     if (rawAudio === rawVideo) {
       aProbe = vProbe;
-    } else if (!rawVideo && !rawHls) {
-      // Audio-only items still need an audio probe. For video playback, do not
-      // make a second sequential network request after video/HLS is already verified.
-      aProbe = await probeStreamUrl(rawAudio, false);
-    } else {
+    } else if (vProbe.ok || hProbe.ok) {
+      // A verified video/HLS URL is sufficient for video playback; do not block
+      // stream startup with a second sequential audio-only network request.
       aProbe = { ok: true, status: 200 };
+    } else {
+      // If video and HLS both failed, keep audio-only as a last playable option.
+      aProbe = await probeStreamUrl(rawAudio, false);
     }
   }
 
