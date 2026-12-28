@@ -454,166 +454,6 @@ const PlayerTimeAndChapter: React.FC<{
       )}
     </div>
 
-    {/* =========================================================
-        MADAR COMPANION PRO BAR (Attached seamlessly under Native YouTube Player!)
-        Gives 1-tap Persian Subtitles + Color/Style, Timestamp Notes, A↔B Loop, Prev/Next, PiP, Focus, Theater & Landscape Fullscreen
-       ========================================================= */}
-    {useOfficialEmbed && !compact && !effectiveFullscreen && !pipActive && !embedErrorCode && (
-      <div
-        dir="rtl"
-        className="rounded-2xl surface-card border border-line/80 px-2.5 sm:px-3 py-2 flex flex-col gap-2"
-      >
-        <div className="flex items-center justify-between gap-2 overflow-x-auto sb-x-scroll sm:overflow-visible sm:flex-wrap pb-0.5 sm:pb-0">
-          {/* Right group: Madar Learning & Subtitle Superpowers */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleCC}
-              title="روشن/خاموش کردن زیرنویس هوشمند فارسی (کلید C)"
-              className={clsx(
-                "h-8 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition",
-                ccAnyActive
-                  ? "bg-accent text-accent-fg border-accent shadow-xs"
-                  : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-1"
-              )}
-            >
-              {loadingCaptions || loadingSubCues ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Subtitles className="w-3.5 h-3.5" />
-              )}
-              <span>زیرنویس {activeTranslateMeta.nativeName}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setSettingsPanel("subtitles");
-                ensureCaptionsLoaded();
-                setSettingsOpen((o) => !o);
-                setQuickNoteOpen(false);
-              }}
-              title="رنگ، اندازه، پس‌زمینه و زبان زیرنویس"
-              className={clsx(
-                "h-8 px-2.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition",
-                settingsOpen
-                  ? "bg-accent-soft border-accent-border text-accent"
-                  : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
-              )}
-            >
-              <Settings className="w-3.5 h-3.5" />
-              <span>ظاهر زیرنویس</span>
-            </button>
-
-            {(onCaptureTimestamp || onQuickSaveNote) && (
-              <button
-                type="button"
-                onClick={handleQuickNoteClick}
-                title="ثبت یادداشت در همین ثانیه از ویدیو"
-                className={clsx(
-                  "h-8 px-2.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition",
-                  quickNoteOpen
-                    ? "bg-accent-soft border-accent-border text-accent"
-                    : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
-                )}
-              >
-                <BookmarkPlus className="w-3.5 h-3.5" />
-                <span>یادداشت</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleToggleLoopAB}
-              title="تکرار بازه دلخواه A تا B"
-              className={clsx(
-                "h-8 px-2.5 rounded-xl border text-[11px] font-bold font-en tabular-nums inline-flex items-center whitespace-nowrap transition",
-                loopA !== null && loopB !== null
-                  ? "bg-accent text-accent-fg border-accent"
-                  : loopA !== null
-                  ? "bg-accent-soft border-accent-border text-accent"
-                  : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
-              )}
-            >
-              {loopA === null
-                ? "A↔B"
-                : loopB === null
-                ? `A ${formatDuration(loopA) || "0:00"}`
-                : `${formatDuration(loopA) || "0:00"}↔${formatDuration(loopB)}`}
-            </button>
-          </div>
-
-          {/* Left group: Navigation, PiP, Theater, Focus & Landscape Fullscreen with Persian CC */}
-          <div className="flex items-center gap-1 shrink-0" dir="ltr">
-            <button
-              type="button"
-              title={prevItemTitle ? `قبلی: ${prevItemTitle}` : "ویدیوی قبلی"}
-              onClick={() => (onPrevOverride ? onPrevOverride() : playPrevMedia())}
-              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line/70 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
-            >
-              <SkipBack className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title={nextItemTitle ? `بعدی: ${nextItemTitle}` : "ویدیوی بعدی"}
-              onClick={() => (onNextOverride ? onNextOverride() : playNextMedia())}
-              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line/70 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
-            >
-              <SkipForward className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleInstantPiP}
-              title="پنجره شناور فوری (PiP)"
-              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line/70 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
-            >
-              <PictureInPicture2 className="w-3.5 h-3.5" />
-            </button>
-            {onToggleFocusCinema && (
-              <button
-                type="button"
-                onClick={onToggleFocusCinema}
-                title={focusCinema ? "نمایش حاشیه و نظرات" : "حالت تمرکز (مخفی کردن حاشیه)"}
-                className={clsx(
-                  "hidden sm:inline-flex w-8 h-8 rounded-xl border items-center justify-center transition",
-                  focusCinema
-                    ? "bg-accent-soft border-accent-border text-accent"
-                    : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
-                )}
-              >
-                <EyeOff className="w-3.5 h-3.5" />
-              </button>
-            )}
-            {onToggleTheater && (
-              <button
-                type="button"
-                onClick={onToggleTheater}
-                title={theaterMode ? "خروج از حالت تئاتر" : "حالت تئاتر"}
-                className={clsx(
-                  "hidden md:inline-flex w-8 h-8 rounded-xl border items-center justify-center transition",
-                  theaterMode
-                    ? "bg-accent-soft border-accent-border text-accent"
-                    : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
-                )}
-              >
-                {theaterMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={toggleContainerFullscreen}
-              title="تمام‌صفحه افقی با زیرنویس فارسی مدار"
-              className="h-8 px-2.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line/70 text-ink-1 text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition"
-              dir="rtl"
-            >
-              <Maximize className="w-3.5 h-3.5 text-accent" />
-              <span className="hidden sm:inline">تمام‌صفحه مدار</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    )}
-    </div>
   );
 };
 
@@ -4310,6 +4150,167 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         </div>
       )}
+    </div>
+
+    {/* =========================================================
+        MADAR COMPANION PRO BAR (Attached seamlessly under Native YouTube Player!)
+        Gives 1-tap Persian Subtitles + Color/Style, Timestamp Notes, A↔B Loop, Prev/Next, PiP, Focus, Theater & Landscape Fullscreen
+       ========================================================= */}
+    {useOfficialEmbed && !compact && !effectiveFullscreen && !pipActive && !embedErrorCode && (
+      <div
+        dir="rtl"
+        className="rounded-2xl surface-card border border-line/80 px-2.5 sm:px-3 py-2 flex flex-col gap-2"
+      >
+        <div className="flex items-center justify-between gap-2 overflow-x-auto sb-x-scroll sm:overflow-visible sm:flex-wrap pb-0.5 sm:pb-0">
+          {/* Right group: Madar Learning & Subtitle Superpowers */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleCC}
+              title="روشن/خاموش کردن زیرنویس هوشمند فارسی (کلید C)"
+              className={clsx(
+                "h-8 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition",
+                ccAnyActive
+                  ? "bg-accent text-accent-fg border-accent shadow-xs"
+                  : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-1"
+              )}
+            >
+              {loadingCaptions || loadingSubCues ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Subtitles className="w-3.5 h-3.5" />
+              )}
+              <span>زیرنویس {activeTranslateMeta.nativeName}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsPanel("subtitles");
+                ensureCaptionsLoaded();
+                setSettingsOpen((o) => !o);
+                setQuickNoteOpen(false);
+              }}
+              title="رنگ، اندازه، پس‌زمینه و زبان زیرنویس"
+              className={clsx(
+                "h-8 px-2.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition",
+                settingsOpen
+                  ? "bg-accent-soft border-accent-border text-accent"
+                  : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
+              )}
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>ظاهر زیرنویس</span>
+            </button>
+
+            {(onCaptureTimestamp || onQuickSaveNote) && (
+              <button
+                type="button"
+                onClick={handleQuickNoteClick}
+                title="ثبت یادداشت در همین ثانیه از ویدیو"
+                className={clsx(
+                  "h-8 px-2.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition",
+                  quickNoteOpen
+                    ? "bg-accent-soft border-accent-border text-accent"
+                    : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
+                )}
+              >
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                <span>یادداشت</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleToggleLoopAB}
+              title="تکرار بازه دلخواه A تا B"
+              className={clsx(
+                "h-8 px-2.5 rounded-xl border text-[11px] font-bold font-en tabular-nums inline-flex items-center whitespace-nowrap transition",
+                loopA !== null && loopB !== null
+                  ? "bg-accent text-accent-fg border-accent"
+                  : loopA !== null
+                  ? "bg-accent-soft border-accent-border text-accent"
+                  : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
+              )}
+            >
+              {loopA === null
+                ? "A↔B"
+                : loopB === null
+                ? `A ${formatDuration(loopA) || "0:00"}`
+                : `${formatDuration(loopA) || "0:00"}↔${formatDuration(loopB)}`}
+            </button>
+          </div>
+
+          {/* Left group: Navigation, PiP, Theater, Focus & Landscape Fullscreen with Persian CC */}
+          <div className="flex items-center gap-1 shrink-0" dir="ltr">
+            <button
+              type="button"
+              title={prevItemTitle ? `قبلی: ${prevItemTitle}` : "ویدیوی قبلی"}
+              onClick={() => (onPrevOverride ? onPrevOverride() : playPrevMedia())}
+              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line/70 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
+            >
+              <SkipBack className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title={nextItemTitle ? `بعدی: ${nextItemTitle}` : "ویدیوی بعدی"}
+              onClick={() => (onNextOverride ? onNextOverride() : playNextMedia())}
+              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line/70 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleInstantPiP}
+              title="پنجره شناور فوری (PiP)"
+              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line/70 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
+            >
+              <PictureInPicture2 className="w-3.5 h-3.5" />
+            </button>
+            {onToggleFocusCinema && (
+              <button
+                type="button"
+                onClick={onToggleFocusCinema}
+                title={focusCinema ? "نمایش حاشیه و نظرات" : "حالت تمرکز (مخفی کردن حاشیه)"}
+                className={clsx(
+                  "hidden sm:inline-flex w-8 h-8 rounded-xl border items-center justify-center transition",
+                  focusCinema
+                    ? "bg-accent-soft border-accent-border text-accent"
+                    : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
+                )}
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onToggleTheater && (
+              <button
+                type="button"
+                onClick={onToggleTheater}
+                title={theaterMode ? "خروج از حالت تئاتر" : "حالت تئاتر"}
+                className={clsx(
+                  "hidden md:inline-flex w-8 h-8 rounded-xl border items-center justify-center transition",
+                  theaterMode
+                    ? "bg-accent-soft border-accent-border text-accent"
+                    : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
+                )}
+              >
+                {theaterMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={toggleContainerFullscreen}
+              title="تمام‌صفحه افقی با زیرنویس فارسی مدار"
+              className="h-8 px-2.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line/70 text-ink-1 text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition"
+              dir="rtl"
+            >
+              <Maximize className="w-3.5 h-3.5 text-accent" />
+              <span className="hidden sm:inline">تمام‌صفحه مدار</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
     </div>
   );
 };
