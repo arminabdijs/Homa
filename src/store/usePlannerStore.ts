@@ -1879,6 +1879,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           if (removed) d.deletedIds = { ...(d.deletedIds || {}), [removed.id]: now };
         } else {
           d.youtubeWatchLater = [{ ...item, updatedAt: now }, ...d.youtubeWatchLater];
+          if (d.deletedIds) delete d.deletedIds[item.id];
         }
       });
       get().addToast(
@@ -1925,6 +1926,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             }
           } else if (!currentlyLiked) {
             d.youtubeLikedVideos = [{ ...item, updatedAt: now }, ...d.youtubeLikedVideos];
+            if (d.deletedIds) delete d.deletedIds[item.id];
           }
         });
         get().addToast(wasLiked ? "لایک ویدیو از حساب یوتیوب برداشته شد." : "ویدیو در حساب یوتیوب لایک شد.");
@@ -1971,6 +1973,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             updatedAt: now,
           };
           d.youtubeSavedPlaylists = [entry, ...d.youtubeSavedPlaylists];
+          if (d.deletedIds) delete d.deletedIds[entry.id];
         }
       });
       get().addToast(exists ? "پلی‌لیست از کتابخانه شما حذف شد." : "پلی‌لیست در بخش پلی‌لیست‌های شما ذخیره شد.");
@@ -2367,7 +2370,16 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         }
 
         if (completeSnapshot) {
-          // A complete OAuth response is authoritative: reflect unsubscribes made on YouTube too.
+          // Propagate external unsubscriptions to other devices instead of letting stale copies revive them.
+          const incomingSubIds = new Set(syncedSubs.map((sub) => sub.id));
+          for (const previous of previousSubs.values()) {
+            if (!incomingSubIds.has(previous.id)) {
+              d.deletedIds = { ...(d.deletedIds || {}), [previous.id]: now };
+            }
+          }
+          for (const sub of syncedSubs) {
+            if (d.deletedIds) delete d.deletedIds[sub.id];
+          }
           d.youtubeSubscriptions = syncedSubs;
         } else {
           const mergedSubs = new Map(previousSubs);
@@ -2400,6 +2412,16 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         }
 
         if (completeSnapshot) {
+          // Propagate deletion of account-owned playlists across devices.
+          for (const previous of previousPlaylists.values()) {
+            if (previous.syncedFromAccount && !syncedPlaylistIds.has(previous.playlistId)) {
+              d.deletedIds = { ...(d.deletedIds || {}), [previous.id]: now };
+            }
+          }
+          for (const playlist of syncedPlaylists) {
+            if (d.deletedIds) delete d.deletedIds[playlist.id];
+          }
+
           // Keep playlists explicitly saved from elsewhere, but remove stale account-owned playlists.
           const locallySaved = (d.youtubeSavedPlaylists || []).filter(
             (p) => !p.syncedFromAccount && !syncedPlaylistIds.has(p.playlistId)
@@ -2441,7 +2463,16 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         }
 
         if (completeSnapshot) {
-          // Likes are separate from watch history; preserve notes but remove likes deleted on YouTube.
+          // Likes are separate from watch history; preserve notes and propagate unlikes to other devices.
+          const incomingLikeIds = new Set(incomingLikes.map((item) => item.id));
+          for (const previous of previousLikes.values()) {
+            if (!incomingLikeIds.has(previous.id)) {
+              d.deletedIds = { ...(d.deletedIds || {}), [previous.id]: now };
+            }
+          }
+          for (const item of incomingLikes) {
+            if (d.deletedIds) delete d.deletedIds[item.id];
+          }
           d.youtubeLikedVideos = incomingLikes;
         } else {
           const mergedLikes = new Map(previousLikes);
