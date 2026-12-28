@@ -7,3 +7,6 @@ dist
 .env
 .env.*
 !.env.example
+
+# Never commit personal planner exports or backups
+google_m3_second_brain_*.json
