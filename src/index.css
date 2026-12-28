@@ -482,6 +482,24 @@ input[type="range"].sb-range::-webkit-slider-thumb {
   overflow: hidden !important;
   background: #000 !important;
   overscroll-behavior: none;
+  transform: none;
+  transform-origin: center center;
+}
+
+/* Rotate the entire player UI into a true landscape canvas on portrait phones. */
+@media (orientation: portrait) {
+  .sb-player-shell.sb-player-pseudo-fullscreen {
+    width: 100dvh !important;
+    height: 100vw !important;
+    min-height: 100vw !important;
+    max-height: 100vw !important;
+    left: 50% !important;
+    top: 50% !important;
+    right: auto !important;
+    bottom: auto !important;
+    inset: auto !important;
+    transform: translate(-50%, -50%) rotate(90deg) !important;
+  }
 }
 
 @supports (height: 100dvh) {
