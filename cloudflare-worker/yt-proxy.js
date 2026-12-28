@@ -2428,8 +2428,8 @@ export default {
         if (!identifier || identifier.length < 3 || identifier.length > 100) {
           return jsonResponse({ error: "INVALID_ID", message: "نام کاربری یا ایمیل باید حداقل ۳ کاراکتر باشد." }, request, 400, 0);
         }
-        if (password.length < 8) {
-          return jsonResponse({ error: "WEAK_PASSWORD", message: "رمز عبور باید حداقل ۸ کاراکتر باشد." }, request, 400, 0);
+        if (password.length < 8 || password.length > 1024) {
+          return jsonResponse({ error: "WEAK_PASSWORD", message: "رمز عبور باید بین ۸ تا ۱۰۲۴ کاراکتر باشد." }, request, 400, 0);
         }
         if (!(await consumeAuthRateLimit(env, request, "register-id", 3, 86400, identifier))) {
           return authRateLimitResponse(request, 86400);
@@ -2441,6 +2441,9 @@ export default {
           return jsonResponse({ error: "USER_EXISTS", message: "این نام کاربری یا ایمیل قبلاً ثبت شده است. لطفاً وارد شوید." }, request, 409, 0);
         }
 
+        // Resolve the signing key before persisting the account. A bad/missing secret
+        // must not leave an account that cannot receive its first session token.
+        const secret = await getJwtSecret(env);
         const { salt, hash } = await hashPasswordPBKDF2(password);
         const uidVal = `u_${b64urlEncode(crypto.getRandomValues(new Uint8Array(9)))}`;
         const userRecord = {
@@ -2453,7 +2456,6 @@ export default {
         };
         await env.SB_KV.put(userKey, JSON.stringify(userRecord));
 
-        const secret = await getJwtSecret(env);
         const token = await signJwt(
           { uid: uidVal, identifier, displayName, exp: Math.floor(Date.now() / 1000) + 90 * 86400 },
           secret
