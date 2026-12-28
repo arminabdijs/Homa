@@ -95,7 +95,7 @@ async function signTicket(uid: string, secret: string): Promise<string> {
   return input + "." + b64urlEncode(signature);
 }
 
-function validateProgress(body: Record<string, unknown>) {
+export function validateProgress(body: Record<string, unknown>) {
   const videoId = String(body.videoId || "");
   const deviceId = String(body.deviceId || "");
   const eventId = String(body.eventId || "");
@@ -296,6 +296,39 @@ export default {
         };
         await broadcast(env, session.uid, { type: "PLAYBACK_UPDATED", state });
         return json({ ok: true, state, revision: nextRevision }, 200, headers);
+      }
+
+      if (path === "/api/v1/import" && request.method === "POST") {
+        const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+        const deviceId = String(body.deviceId || "");
+        const items = Array.isArray(body.items) ? body.items.slice(0, 100) as Array<Record<string, unknown>> : [];
+        if (!DEVICE_ID_RE.test(deviceId) || !items.length) return json({ error: "INVALID_IMPORT" }, 400, headers);
+        const device = await env.DB.prepare(
+          "SELECT device_id FROM playback_devices WHERE uid = ? AND device_id = ? AND revoked_at IS NULL"
+        ).bind(session.uid, deviceId).first();
+        if (!device) return json({ error: "DEVICE_NOT_REGISTERED" }, 403, headers);
+
+        const now = Date.now();
+        const statements = items.flatMap((item) => {
+          const videoId = String(item.videoId || "");
+          const duration = Number(item.durationSec) || 0;
+          const position = Number(item.progressSec) || 0;
+          if (!VIDEO_ID_RE.test(videoId) || !Number.isFinite(duration) || duration < 0 || duration > 86400 || !Number.isFinite(position) || position < 0) return [];
+          const completed = Boolean(item.completed);
+          const safeDuration = Math.floor(duration);
+          const safePosition = completed && safeDuration > 0 ? safeDuration : Math.min(Math.floor(position), safeDuration || 86400);
+          const percent = completed ? 100 : safeDuration > 0 ? Math.min(100, Math.round((safePosition / safeDuration) * 100)) : 0;
+          const eventId = `legacy_${deviceId}_${videoId}`.slice(0, 120);
+          return [env.DB.prepare(
+            `INSERT OR IGNORE INTO playback_progress
+              (uid, video_id, position_sec, duration_sec, percent_watched, completed, status, revision, last_event_id, last_device_id, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+          ).bind(session.uid, videoId, safePosition, safeDuration, percent, completed ? 1 : 0, completed ? "ended" : "paused", eventId, deviceId, now)];
+        });
+        if (statements.length) await env.DB.batch(statements);
+        await env.DB.prepare("UPDATE playback_devices SET last_seen_at = ? WHERE uid = ? AND device_id = ?")
+          .bind(now, session.uid, deviceId).run();
+        return json({ ok: true, received: items.length, importedCandidates: statements.length }, 200, headers);
       }
 
       if (path === "/api/v1/history" && request.method === "GET") {
