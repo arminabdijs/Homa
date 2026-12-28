@@ -1533,7 +1533,7 @@ export const YouTubeView: React.FC = () => {
           if (showToast && oauthRes.error) {
             addToast(`همگام‌سازی ناقص بود: ${oauthRes.error}`, { type: "warn" });
           } else if (showToast) {
-            addToast(`همگام‌سازی یوتیوب انجام شد: ${toFaDigits(oauthRes.subscriptions.length)} اشتراک · ${toFaDigits(oauthRes.playlists.length)} پلی‌لیست · ${toFaDigits(oauthRes.likedVideos.length)} لایک`);
+            addToast(`همگام‌سازی یوتیوب انجام شد: ${toFaDigits(oauthRes.subscriptions.length)} اشتراک · ${toFaDigits(oauthRes.playlists.length)} پلی‌لیست · ${toFaDigits(oauthRes.likedVideos.length)} لایک · ${toFaDigits(oauthRes.uploads.length)} آپلود`);
           }
           return { ok: true };
         }
@@ -5662,7 +5662,7 @@ export const YouTubeView: React.FC = () => {
                         channel: item.channel || "کانال شما",
                         durationSec: item.durationSec || 0,
                         thumbnail: item.thumbnail || getFastThumbnailUrl(item.videoId || "", ytMode, data.settings.ytProxyUrl),
-                        uploadedText: item.updatedAt ? new Date(item.updatedAt).toISOString().slice(0, 10) : "",
+                        uploadedText: item.publishedAt || "",
                       })
                     )}
                   </div>
