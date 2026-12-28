@@ -1707,6 +1707,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     pipActive,
     item.videoId,
     reloadTick,
+    mpPlaying,
   ]);
 
   // Keep instant PiP window synced when switching videos while PiP is open
