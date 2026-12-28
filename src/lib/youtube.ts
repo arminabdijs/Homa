@@ -394,7 +394,9 @@ async function ytOAuthFetch<T>(
     : [`https://www.googleapis.com/youtube/v3/${subPath}`];
 
   let lastNetworkError: unknown = null;
-  for (const targetUrl of urls) {
+  const method = String(init.method || "GET").toUpperCase();
+  const canRetryAgainstDirectApi = method === "GET" || method === "HEAD";
+  for (const [index, targetUrl] of urls.entries()) {
     const ctrl = new AbortController();
     const tid = window.setTimeout(() => ctrl.abort(), 8000);
     let receivedResponse = false;
@@ -426,6 +428,8 @@ async function ytOAuthFetch<T>(
     } catch (error) {
       if (receivedResponse) throw error;
       lastNetworkError = error;
+      // A timed-out POST/DELETE may already have succeeded upstream. Do not replay writes.
+      if (index < urls.length - 1 && !canRetryAgainstDirectApi) throw error;
     } finally {
       window.clearTimeout(tid);
     }
