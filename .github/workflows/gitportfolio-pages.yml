@@ -42,6 +42,7 @@ jobs:
         env:
           VITE_GOOGLE_CLIENT_ID: ${{ secrets.VITE_GOOGLE_CLIENT_ID }}
           VITE_YT_PROXY_URL: ${{ secrets.VITE_YT_PROXY_URL }}
+          VITE_SYNC_ENGINE_URL: ${{ secrets.VITE_SYNC_ENGINE_URL }}
         run: |
           set -euo pipefail
           npm run build
