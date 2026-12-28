@@ -2397,7 +2397,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
               videoId: vid,
               progressSec: bestSec,
               durationSec: dur,
-              percentWatched: bestDone ? 100 : bestPct,
+              percentWatched: bestPct,
               watchedAt: prev?.watchedAt || now,
               completed: bestDone,
               fromYouTubeImport: true,
@@ -2553,6 +2553,8 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           incomingLikes.push({
             ...(previous || {}),
             ...fresh,
+            // Stable IDs are required for deletion markers and cross-device merge.
+            id: previous?.id || `yt_${video.videoId}`,
             notes: previous?.notes ?? fresh.notes,
             addedAt: previous?.addedAt || fresh.addedAt,
             updatedAt: now,
