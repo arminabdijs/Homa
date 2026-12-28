@@ -1843,7 +1843,7 @@ async function probeStreamUrl(rawUrl, isHls = false) {
       hdrs["Referer"] = "https://www.youtube.com/";
     }
     if (!isHls) hdrs["Range"] = "bytes=0-1023";
-    const res = await fetchWithTimeout(rawUrl, { method: "GET", headers: hdrs, redirect: "follow" }, 2800);
+    const res = await fetchWithTimeout(rawUrl, { method: "GET", headers: hdrs, redirect: "follow" }, 1800);
     // Cancel body immediately so we don't buffer bytes
     try { res.body?.cancel(); } catch {}
     return { ok: res.status === 200 || res.status === 206, status: res.status };
@@ -1864,8 +1864,15 @@ async function verifyAndRefineStream(stream) {
 
   let aProbe = { ok: false, status: 0 };
   if (rawAudio) {
-    if (rawAudio === rawVideo) aProbe = vProbe;
-    else aProbe = await probeStreamUrl(rawAudio, false);
+    if (rawAudio === rawVideo) {
+      aProbe = vProbe;
+    } else if (!rawVideo && !rawHls) {
+      // Audio-only items still need an audio probe. For video playback, do not
+      // make a second sequential network request after video/HLS is already verified.
+      aProbe = await probeStreamUrl(rawAudio, false);
+    } else {
+      aProbe = { ok: true, status: 200 };
+    }
   }
 
   const refined = {
