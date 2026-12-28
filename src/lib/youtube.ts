@@ -497,6 +497,9 @@ export async function fetchYouTubeOAuthSync(
       if (!d.nextPageToken || seenPageTokens.has(d.nextPageToken)) break;
       seenPageTokens.add(d.nextPageToken);
       pageToken = d.nextPageToken;
+      if (page === 999) {
+        throw new Error("YouTube pagination safety limit reached; this account snapshot is incomplete.");
+      }
     }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
@@ -542,6 +545,9 @@ export async function fetchYouTubeOAuthSync(
       if (!d.nextPageToken || seenPageTokens.has(d.nextPageToken)) break;
       seenPageTokens.add(d.nextPageToken);
       pageToken = d.nextPageToken;
+      if (page === 999) {
+        throw new Error("YouTube pagination safety limit reached; this account snapshot is incomplete.");
+      }
     }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
@@ -589,6 +595,9 @@ export async function fetchYouTubeOAuthSync(
       if (!d.nextPageToken || seenPageTokens.has(d.nextPageToken)) break;
       seenPageTokens.add(d.nextPageToken);
       pageToken = d.nextPageToken;
+      if (page === 999) {
+        throw new Error("YouTube pagination safety limit reached; this account snapshot is incomplete.");
+      }
     }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
