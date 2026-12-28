@@ -3,6 +3,7 @@ import { todayKey } from "./jalali";
 import { mergeStates, normalizeState } from "./storage";
 import { decryptPayload, encryptPayload, isEncryptedEnvelope, safeJsonParse, sha256Hex } from "./security";
 import { getEffectiveProxyUrl } from "./youtube";
+import { connectPlaybackRealtime, fetchRemotePlaybackHistory, importLegacyPlaybackProgress, type RemotePlaybackState } from "./playbackSync";
 
 const SESSION_KEY = "sb_universal_session_v1";
 const LOCAL_USERS_KEY = "sb_local_accounts_v1";
@@ -32,6 +33,59 @@ let cbs: UniversalSyncCallbacks | null = null;
 let pushTimer: number | null = null;
 let lastUploadedHash = "";
 let cloudPassphrase = "";
+let stopPlaybackRealtime: (() => void) | null = null;
+
+function mergeRemotePlaybackState(remote: RemotePlaybackState) {
+  if (!cbs || !remote.videoId) return;
+  const current = cbs.getState();
+  const previous = current.youtubeWatchProgress?.[remote.videoId];
+  if (previous && Number(previous.watchedAt) >= Number(remote.updatedAt)) return;
+  const nextProgress = { ...(current.youtubeWatchProgress || {}) };
+  nextProgress[remote.videoId] = {
+    videoId: remote.videoId,
+    progressSec: Math.max(0, Math.floor(Number(remote.positionSec) || 0)),
+    durationSec: Math.max(0, Math.floor(Number(remote.durationSec) || 0)),
+    percentWatched: remote.completed ? 100 : Math.max(0, Math.min(100, Number(remote.percentWatched) || 0)),
+    watchedAt: Number(remote.updatedAt) || Date.now(),
+    completed: Boolean(remote.completed),
+  };
+  cbs.replaceState({ ...current, youtubeWatchProgress: nextProgress }, false);
+}
+
+async function syncDedicatedPlayback() {
+  const currentSession = getUniversalSession();
+  if (!cbs || !currentSession || currentSession.user.mode !== "cloud" || !currentSession.token || !navigator.onLine) return;
+  try {
+    const localState = cbs.getState();
+    const legacyItems = Object.values(localState.youtubeWatchProgress || {})
+      .filter((item) => item && /^[a-zA-Z0-9_-]{11}$/.test(item.videoId))
+      .sort((a, b) => (b.watchedAt || 0) - (a.watchedAt || 0))
+      .slice(0, 500)
+      .map((item) => ({
+        videoId: item.videoId,
+        progressSec: item.progressSec,
+        durationSec: item.durationSec,
+        completed: item.completed,
+        watchedAt: item.watchedAt,
+      }));
+    if (legacyItems.length) await importLegacyPlaybackProgress(legacyItems);
+    const remoteItems = await fetchRemotePlaybackHistory();
+    if (!remoteItems.length) return;
+    const latest = cbs.getState();
+    for (const item of remoteItems) mergeRemotePlaybackState(item);
+  } catch {
+    // Dedicated sync is additive; existing cloud sync remains available if this service is offline.
+  }
+}
+
+function startPlaybackRealtime() {
+  stopPlaybackRealtime?.();
+  stopPlaybackRealtime = null;
+  const currentSession = getUniversalSession();
+  if (!currentSession || currentSession.user.mode !== "cloud" || !currentSession.token) return;
+  stopPlaybackRealtime = connectPlaybackRealtime(mergeRemotePlaybackState);
+}
+
 
 export function setUniversalPassphrase(pass: string) {
   cloudPassphrase = pass.trim();
@@ -149,6 +203,8 @@ export async function registerUniversalAccount(input: {
         saveSession({ user, token: data.token });
         emit("synced", "همگام‌سازی ابری سراسری فعال");
         await pushUniversalCloudNow(true);
+        await syncDedicatedPlayback();
+        startPlaybackRealtime();
         cbs?.onToast(`خوش آمدید ${user.displayName}! حساب ابری شما ساخته شد.`);
         return { ok: true, user, message: "حساب ابری شما با موفقیت ساخته شد." };
       }
@@ -201,6 +257,8 @@ export async function loginUniversalAccount(input: {
         const user: UniversalUser = { ...data.user, mode: "cloud" };
         saveSession({ user, token: data.token });
         await pullUniversalCloud(true, true);
+        await syncDedicatedPlayback();
+        startPlaybackRealtime();
         cbs?.onToast(`خوش آمدید ${user.displayName}! اطلاعات شما همگام‌سازی شد.`);
         return { ok: true, user, message: "ورود با موفقیت انجام شد." };
       }
@@ -255,6 +313,8 @@ export async function bridgeGoogleIdTokenToCloud(
       };
       saveSession({ user, token: data.token });
       await pullUniversalCloud(true, false);
+      await syncDedicatedPlayback();
+      startPlaybackRealtime();
       return { ok: true, user, profile };
     }
   } catch {}
@@ -282,6 +342,8 @@ export async function bridgeGoogleToUniversalCloud(
       };
       saveSession({ user, token: data.token });
       await pullUniversalCloud(true, false);
+      await syncDedicatedPlayback();
+      startPlaybackRealtime();
       return { ok: true, user };
     }
   } catch {}
@@ -289,6 +351,8 @@ export async function bridgeGoogleToUniversalCloud(
 }
 
 export function logoutUniversalAccount(silent = false) {
+  stopPlaybackRealtime?.();
+  stopPlaybackRealtime = null;
   saveSession(null);
   lastUploadedHash = "";
   emit("disconnected", "ذخیره روی این دستگاه");
@@ -475,12 +539,16 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
         : "حساب فعال (ذخیره روی دستگاه)"
     );
     if (user.mode === "cloud" && navigator.onLine) {
-      pullUniversalCloud(false, false);
+      startPlaybackRealtime();
+      pullUniversalCloud(false, false).then(() => syncDedicatedPlayback());
     }
   }
   let lastVisPullAt = 0;
   window.addEventListener("online", () => {
-    if (getUniversalUser()?.mode === "cloud") pullUniversalCloud(false, false);
+    if (getUniversalUser()?.mode === "cloud") {
+      startPlaybackRealtime();
+      pullUniversalCloud(false, false).then(() => syncDedicatedPlayback());
+    }
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
