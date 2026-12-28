@@ -1601,11 +1601,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setReloadTick((t) => t + 1);
   }, [reloadNonce]);
 
-  // Automatic Black-Screen Stall Guard:
-  // If official embed loads but stays frozen at 0:00 (e.g. stalled pre-roll ad or network hang),
-  // nudges playVideo at 3s and reveals a 1-click Rescue/Relay pill at 5.5s so you're NEVER stuck on black!
+  // Automatic no-progress recovery:
+  // Keep instant YouTube Embed as the first attempt, but switch to the relay automatically
+  // when the iframe remains at 0:00. Never interrupt an ad that is actually playing.
   useEffect(() => {
-    if (!useOfficialEmbed || !ytIframeLoaded || hasRealVideoStarted || isAdPlaying || embedErrorCode !== null || pipActive) {
+    if (!useOfficialEmbed || hasRealVideoStarted || isAdPlaying || embedErrorCode !== null || pipActive) {
       setStalledBlackScreen(false);
       if (stallTimerRef.current) {
         window.clearTimeout(stallTimerRef.current);
@@ -1613,16 +1613,30 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
       return;
     }
+
     const nudgeId = window.setTimeout(() => {
-      if (curTimeRef.current <= 0.15 && stateRef.current !== 1 && stateRef.current !== 2) {
+      if (
+        ytIframeLoaded &&
+        curTimeRef.current <= 0.15 &&
+        stateRef.current !== 1 &&
+        stateRef.current !== 2
+      ) {
         sendYtCommand("playVideo");
       }
-    }, 2800);
+    }, 2600);
+
     stallTimerRef.current = window.setTimeout(() => {
-      if (curTimeRef.current <= 0.15 && stateRef.current !== 1) {
-        setStalledBlackScreen(true);
+      if (curTimeRef.current > 0.15 || stateRef.current === 1 || adActiveRef.current) return;
+
+      if (!autoRelayAttemptedRef.current && item.videoId) {
+        triggerRelayBypass("پخش یوتیوب پیشرفت نکرد؛ در حال تلاش خودکار برای مسیر جایگزین...");
+        return;
       }
-    }, 5200);
+
+      // The automatic relay has already been tried; show manual recovery without retry loops.
+      setStalledBlackScreen(true);
+    }, 5600);
+
     return () => {
       window.clearTimeout(nudgeId);
       if (stallTimerRef.current) {
@@ -1630,7 +1644,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         stallTimerRef.current = null;
       }
     };
-  }, [useOfficialEmbed, ytIframeLoaded, hasRealVideoStarted, isAdPlaying, embedErrorCode, pipActive, item.videoId, reloadTick]);
+  }, [
+    useOfficialEmbed,
+    ytIframeLoaded,
+    hasRealVideoStarted,
+    isAdPlaying,
+    embedErrorCode,
+    pipActive,
+    item.videoId,
+    reloadTick,
+  ]);
 
   // Keep instant PiP window synced when switching videos while PiP is open
   useEffect(() => {
