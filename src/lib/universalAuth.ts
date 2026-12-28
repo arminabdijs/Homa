@@ -18,6 +18,8 @@ interface LocalAccountRecord {
   identifier: string;
   displayName: string;
   passwordHash: string;
+  passwordSalt?: string;
+  passwordIterations?: number;
   createdAt: number;
 }
 
@@ -92,6 +94,61 @@ function saveLocalAccounts(map: Record<string, LocalAccountRecord>) {
   } catch {}
 }
 
+function encodeBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function decodeBase64Url(value: string): Uint8Array {
+  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+  const binary = atob(padded);
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+async function hashLocalPassword(
+  password: string,
+  existingSalt?: string,
+  iterations = 150_000
+): Promise<{ passwordHash: string; passwordSalt: string; passwordIterations: number }> {
+  if (!Number.isInteger(iterations) || iterations < 100_000 || iterations > 1_000_000) {
+    throw new Error("پارامتر امنیتی حساب محلی معتبر نیست.");
+  }
+  const salt = existingSalt
+    ? decodeBase64Url(existingSalt)
+    : crypto.getRandomValues(new Uint8Array(16));
+  if (salt.byteLength !== 16) {
+    throw new Error("نمک رمزنگاری حساب محلی معتبر نیست.");
+  }
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const saltForCrypto = new Uint8Array(salt.byteLength);
+  saltForCrypto.set(salt);
+  const derived = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: saltForCrypto.buffer, iterations },
+    keyMaterial,
+    256
+  );
+  return {
+    passwordHash: encodeBase64Url(new Uint8Array(derived)),
+    passwordSalt: encodeBase64Url(salt),
+    passwordIterations: iterations,
+  };
+}
+
+function constantTimeStringEquals(left: string, right: string): boolean {
+  if (left.length !== right.length) return false;
+  let difference = 0;
+  for (let i = 0; i < left.length; i++) difference |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  return difference === 0;
+}
+
 async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 6000) {
   const ctrl = new AbortController();
   const id = window.setTimeout(() => ctrl.abort(), timeoutMs);
@@ -116,8 +173,8 @@ export async function checkUniversalCloudReady(): Promise<boolean> {
 }
 
 /**
- * Registers a universal account accessible from ANY country & ANY IP without VPN.
- * Uses Cloudflare Worker KV Cloud Sync if `SB_KV` is bound, or seamlessly falls back to instant local account!
+ * Registers a cloud account when the Cloudflare Worker and its SB_KV binding are configured.
+ * If cloud registration is unavailable, the fallback account is explicitly local-only and does not sync across devices.
  */
 export async function registerUniversalAccount(input: {
   identifier: string;
@@ -128,11 +185,11 @@ export async function registerUniversalAccount(input: {
   const password = input.password;
   const displayName = (input.displayName || "").trim() || identifier.split("@")[0];
 
-  if (identifier.length < 3) {
-    return { ok: false, message: "نام کاربری یا ایمیل باید حداقل ۳ کاراکتر باشد." };
+  if (identifier.length < 3 || identifier.length > 100) {
+    return { ok: false, message: "نام کاربری یا ایمیل باید بین ۳ تا ۱۰۰ کاراکتر باشد." };
   }
-  if (password.length < 6) {
-    return { ok: false, message: "رمز عبور باید حداقل ۶ کاراکتر باشد." };
+  if (password.length < 8 || password.length > 1024) {
+    return { ok: false, message: "رمز عبور باید بین ۸ تا ۱۰۲۴ کاراکتر باشد." };
   }
 
   const base = getApiBase();
@@ -166,16 +223,29 @@ export async function registerUniversalAccount(input: {
   if (accounts[identifier]) {
     return { ok: false, message: "این نام کاربری روی این دستگاه قبلاً ثبت شده است؛ از تب «ورود» وارد شوید." };
   }
-  const passwordHash = await sha256Hex(`sb_local_v1:${identifier}:${password}`);
+  const passwordMaterial = await hashLocalPassword(password);
   const uid = `loc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-  accounts[identifier] = { uid, identifier, displayName, passwordHash, createdAt: Date.now() };
+  accounts[identifier] = {
+    uid,
+    identifier,
+    displayName,
+    ...passwordMaterial,
+    createdAt: Date.now(),
+  };
   saveLocalAccounts(accounts);
 
   const user: UniversalUser = { uid, identifier, displayName, mode: "local" };
   saveSession({ user, token: "" });
-  emit("synced", "حساب فعال (ذخیره روی دستگاه)");
-  cbs?.onToast(`خوش آمدید ${displayName}! تمام امکانات برای شما فعال شد.`);
-  return { ok: true, user, message: "حساب شما ساخته شد." };
+  emit("disconnected", "حساب محلی — فقط روی همین دستگاه؛ همگام‌سازی ابری فعال نیست");
+  cbs?.onToast(
+    `حساب محلی «${displayName}» روی این دستگاه ساخته شد. این حساب بین دستگاه‌ها همگام نمی‌شود؛ برای همگام‌سازی سراسری باید سرویس ابری فعال باشد.`,
+    "warn"
+  );
+  return {
+    ok: true,
+    user,
+    message: "حساب محلی فقط روی همین دستگاه ساخته شد؛ همگام‌سازی بین دستگاه‌ها فعال نیست.",
+  };
 }
 
 export async function loginUniversalAccount(input: {
@@ -186,6 +256,9 @@ export async function loginUniversalAccount(input: {
   const password = input.password;
   if (!identifier || !password) {
     return { ok: false, message: "نام کاربری/ایمیل و رمز عبور را وارد کنید." };
+  }
+  if (identifier.length > 100 || password.length > 1024) {
+    return { ok: false, message: "طول نام کاربری یا رمز عبور بیش از حد مجاز است." };
   }
 
   const base = getApiBase();
@@ -217,16 +290,55 @@ export async function loginUniversalAccount(input: {
   if (!rec) {
     return { ok: false, message: "حسابی با این مشخصات پیدا نشد. لطفاً ابتدا ثبت‌نام کنید." };
   }
-  const passwordHash = await sha256Hex(`sb_local_v1:${identifier}:${password}`);
-  if (passwordHash !== rec.passwordHash) {
-    return { ok: false, message: "رمز عبور اشتباه است." };
+  if (rec.passwordSalt || rec.passwordIterations) {
+    const storedIterations = Number(rec.passwordIterations);
+    if (
+      !rec.passwordSalt ||
+      !Number.isInteger(storedIterations) ||
+      storedIterations < 100_000 ||
+      storedIterations > 1_000_000 ||
+      !/^[A-Za-z0-9_-]{22}$/.test(rec.passwordSalt)
+    ) {
+      return { ok: false, message: "اطلاعات رمزنگاری این حساب محلی خراب است؛ از نسخهٔ پشتیبان استفاده کنید." };
+    }
+
+    let verified: Awaited<ReturnType<typeof hashLocalPassword>>;
+    try {
+      verified = await hashLocalPassword(password, rec.passwordSalt, storedIterations);
+    } catch {
+      return { ok: false, message: "اعتبارسنجی رمز عبور این حساب محلی ممکن نشد." };
+    }
+    if (!constantTimeStringEquals(verified.passwordHash, rec.passwordHash)) {
+      return { ok: false, message: "رمز عبور اشتباه است." };
+    }
+
+    // Upgrade older valid local hashes to the current work factor after a successful login.
+    if (storedIterations < 150_000) {
+      accounts[identifier] = { ...rec, ...(await hashLocalPassword(password)) };
+      saveLocalAccounts(accounts);
+    }
+  } else {
+    // Migrate legacy unsalted SHA-256 local accounts without forcing users to register again.
+    const legacyHash = await sha256Hex(`sb_local_v1:${identifier}:${password}`);
+    if (!constantTimeStringEquals(legacyHash, rec.passwordHash)) {
+      return { ok: false, message: "رمز عبور اشتباه است." };
+    }
+    accounts[identifier] = { ...rec, ...(await hashLocalPassword(password)) };
+    saveLocalAccounts(accounts);
   }
 
   const user: UniversalUser = { uid: rec.uid, identifier: rec.identifier, displayName: rec.displayName, mode: "local" };
   saveSession({ user, token: "" });
-  emit("synced", "حساب فعال (ذخیره روی دستگاه)");
-  cbs?.onToast(`خوش آمدید ${user.displayName}!`);
-  return { ok: true, user, message: "ورود انجام شد." };
+  emit("disconnected", "حساب محلی — فقط روی همین دستگاه؛ همگام‌سازی ابری فعال نیست");
+  cbs?.onToast(
+    `وارد حساب محلی «${user.displayName}» شدید. داده‌ها فقط روی همین دستگاه ذخیره می‌شوند.`,
+    "warn"
+  );
+  return {
+    ok: true,
+    user,
+    message: "ورود به حساب محلی انجام شد؛ همگام‌سازی بین دستگاه‌ها فعال نیست.",
+  };
 }
 
 export async function bridgeGoogleIdTokenToCloud(
@@ -297,7 +409,7 @@ export function logoutUniversalAccount(silent = false) {
   }
 }
 
-export async function pushUniversalCloudNow(force = false) {
+export async function pushUniversalCloudNow(force = false, keepalive = false) {
   const session = getUniversalSession();
   if (!cbs || !session || session.user.mode !== "cloud" || !session.token) return;
   const base = getApiBase();
@@ -318,28 +430,59 @@ export async function pushUniversalCloudNow(force = false) {
     const statePayload = cloudPassphrase
       ? await encryptPayload(JSON.stringify(state), cloudPassphrase)
       : state;
-
-    const { res, data } = await fetchJsonWithTimeout(`${base}/api/cloud/state`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.token}`,
-      },
-      body: JSON.stringify({ state: statePayload, dayTag: todayKey().replaceAll("/", "-") }),
+    const body = JSON.stringify({
+      state: statePayload,
+      dayTag: todayKey().replaceAll("/", "-"),
     });
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.token}`,
+    };
+
+    let res: Response;
+    let data: Record<string, unknown> = {};
+    if (keepalive) {
+      // On mobile, pagehide/visibilitychange may freeze the page before a debounce fires.
+      // Keepalive requests are limited in size by browsers, so use them for compact snapshots.
+      const bodyBytes = new TextEncoder().encode(body).byteLength;
+      res = await fetch(`${base}/api/cloud/state`, {
+        method: "PUT",
+        headers,
+        body,
+        keepalive: bodyBytes <= 60 * 1024,
+      });
+      data = await res.clone().json().catch(() => ({}));
+    } else {
+      const response = await fetchJsonWithTimeout(`${base}/api/cloud/state`, {
+        method: "PUT",
+        headers,
+        body,
+      });
+      res = response.res;
+      data = response.data || {};
+    }
 
     if (res.status === 401) {
       emit("disconnected", "نشست منقضی شد؛ مجدداً وارد شوید");
       return;
     }
-    if (!res.ok) throw new Error(data?.message || "خطا در ذخیره ابری");
+    if (!res.ok) throw new Error(String(data?.message || "خطا در ذخیره ابری"));
 
     lastUploadedHash = contentHash;
     localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
     emit("synced", "همگام‌سازی ابری سراسری فعال");
   } catch (err) {
-    emit("error", err instanceof Error ? err.message : "خطا در همگام‌سازی ابری");
+    emit("error", err instanceof Error ? err.message : "خطا در ذخیره ابری");
   }
+}
+
+/** Cancel a queued debounce and start the latest cloud-state write immediately. */
+export async function flushUniversalCloudNow(keepalive = false) {
+  if (pushTimer !== null) {
+    window.clearTimeout(pushTimer);
+    pushTimer = null;
+  }
+  await pushUniversalCloudNow(false, keepalive);
 }
 
 export function scheduleUniversalPush() {
@@ -467,12 +610,16 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
   const user = getUniversalUser();
   if (user) {
     emit(
-      navigator.onLine ? "synced" : "offline",
+      user.mode === "cloud"
+        ? navigator.onLine
+          ? "synced"
+          : "offline"
+        : "disconnected",
       user.mode === "cloud"
         ? navigator.onLine
           ? "همگام‌سازی ابری سراسری فعال"
           : "آفلاین — ذخیره محلی"
-        : "حساب فعال (ذخیره روی دستگاه)"
+        : "حساب محلی — فقط روی همین دستگاه؛ همگام‌سازی ابری فعال نیست"
     );
     if (user.mode === "cloud" && navigator.onLine) {
       pullUniversalCloud(false, false);

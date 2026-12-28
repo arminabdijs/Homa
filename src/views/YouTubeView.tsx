@@ -1010,7 +1010,7 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
 
             <button
               type="button"
-              title={savedWL ? "حذف از تماشای بعدی" : "تماشای بعدی"}
+              title={savedWL ? "حذف از تماشای بعدی مدار" : "ذخیره برای تماشای بعدی در مدار"}
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleWatchLater(v);
@@ -1154,7 +1154,7 @@ function parseYouTubeHash(): { page: YtPage; videoId?: string; channelId?: strin
   return { page: "home" };
 }
 
-function buildYouTubeHash(p: YtPage, videoId?: string, channelId?: string): string {
+function buildYouTubeHash(p: YtPage, videoId?: string | null, channelId?: string | null): string {
   if (p === "watch" && videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
     return `#youtube/watch/${videoId}`;
   }
@@ -1218,6 +1218,8 @@ export const YouTubeView: React.FC = () => {
       url: `https://www.youtube.com/watch?v=${h.videoId}`,
       thumbnail: getFastThumbnailUrl(h.videoId, "direct", data.settings.ytProxyUrl, true),
       channel: "YouTube",
+      addedAt: Date.now(),
+      updatedAt: Date.now(),
     };
   }, []);
 
@@ -1339,6 +1341,7 @@ export const YouTubeView: React.FC = () => {
   const [savingSmartPlId, setSavingSmartPlId] = useState<string | null>(null);
   const [showManualCreatePl, setShowManualCreatePl] = useState(false);
   const [showPersonalPlaylists, setShowPersonalPlaylists] = useState(false);
+  const [uploadsDisplayLimit, setUploadsDisplayLimit] = useState(24);
   const [showSaveToYtPl, setShowSaveToYtPl] = useState(false);
   const [newPlTitle, setNewPlTitle] = useState("");
   const [newPlPrivacy, setNewPlPrivacy] = useState<"PRIVATE" | "UNLISTED" | "PUBLIC">("PRIVATE");
@@ -1487,18 +1490,12 @@ export const YouTubeView: React.FC = () => {
             localPct = Math.min(100, Math.max(1, Math.round((prog.progressSec / dur) * 100)));
           } else if (prog.percentWatched && prog.percentWatched > 0) {
             localPct = Math.min(100, Math.round(prog.percentWatched));
-          } else if (prog.fromYouTubeImport) {
-            localPct = 100;
-          } else if (prog.progressSec > 0) {
-            localPct = 2;
           }
         }
       }
-      const best = Math.max(localPct, Math.min(100, Math.round(cardYtPct || 0)));
-      if (best > 0) return best;
-      return historyIdSet.has(vid) ? 100 : 0;
+      return Math.max(localPct, Math.min(100, Math.round(cardYtPct || 0)));
     },
-    [watchProgressMap, historyIdSet]
+    [watchProgressMap]
   );
 
   const getWatchedSec = useCallback(
@@ -1533,7 +1530,11 @@ export const YouTubeView: React.FC = () => {
           mergeFullYouTubeAccountSync(oauthRes);
           const freshSeeds = (oauthRes.likedVideos || []).slice(0, 6).map((v) => v.videoId).filter(Boolean);
           if (freshSeeds.length) refreshAutoYouTubeMixes(freshSeeds, false).catch(() => {});
-          if (showToast) addToast(`همگام‌سازی یوتیوب انجام شد: ${toFaDigits(oauthRes.subscriptions.length)} اشتراک · ${toFaDigits(oauthRes.playlists.length)} پلی‌لیست · ${toFaDigits(oauthRes.likedVideos.length)} لایک`);
+          if (showToast && oauthRes.error) {
+            addToast(`همگام‌سازی ناقص بود: ${oauthRes.error}`, { type: "warn" });
+          } else if (showToast) {
+            addToast(`همگام‌سازی یوتیوب انجام شد: ${toFaDigits(oauthRes.subscriptions.length)} اشتراک · ${toFaDigits(oauthRes.playlists.length)} پلی‌لیست · ${toFaDigits(oauthRes.likedVideos.length)} لایک · ${toFaDigits(oauthRes.uploads.length)} آپلود`);
+          }
           return { ok: true };
         }
         if (showToast) {
@@ -3198,7 +3199,7 @@ export const YouTubeView: React.FC = () => {
                   ["subscriptions", "اشتراک‌ها", Tv, unreadSubsCount],
                   ["liked", "لایک‌ها", Heart, 0],
                   ["myPlaylists", "پلی‌لیست‌ها", ListVideo, 0],
-                  ["watchLater", "تماشای بعدی", Clock, 0],
+                  ["watchLater", "بعداً در مدار", Clock, 0],
                   ["history", "تاریخچه", History, 0],
                 ] as Array<[YtPage, string, React.FC<{ className?: string }>, number]>
               ).map(([id, label, Icon, badgeCount]) => (
@@ -3392,7 +3393,7 @@ export const YouTubeView: React.FC = () => {
                         : `کشف تصادفی${randomTopics.length ? ` · ${randomTopics.join(" · ")}` : ""}`}
                     </span>
                     <span className="px-2 py-0.5 rounded-full bg-ok-soft text-ok text-[10px] font-bold">
-                      {ytMode === "direct" ? "همگام آنی با تاریخچه یوتیوب" : "ریلی بدون تبلیغ"}
+                      {ytMode === "direct" ? "پخش یوتیوب · ثبت پیشرفت در مدار" : "ریلی بدون تبلیغ"}
                     </span>
                     {unreadSubsCount > 0 && (
                       <button
@@ -5628,6 +5629,61 @@ export const YouTubeView: React.FC = () => {
          ========================================================= */}
       {page === "myPlaylists" && (
         <section className="flex flex-col gap-6">
+          {oauthConnected && (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center">
+                    <Video className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-ink-1">
+                      ویدئوهای آپلودشدهٔ کانال شما ({toFaDigits(data.youtubeUploads.length)})
+                    </h3>
+                    <p className="text-[11px] text-ink-3">
+                      از فهرست رسمی Uploads کانال متصل دریافت می‌شوند؛ این فهرست تاریخچهٔ تماشا نیست.
+                    </p>
+                  </div>
+                </div>
+                {data.youtubeUploads.length > 0 && (
+                  <span className="text-[11px] text-ink-3">
+                    نمایش {toFaDigits(Math.min(uploadsDisplayLimit, data.youtubeUploads.length))} از {toFaDigits(data.youtubeUploads.length)}
+                  </span>
+                )}
+              </div>
+
+              {data.youtubeUploads.length > 0 ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
+                    {data.youtubeUploads.slice(0, uploadsDisplayLimit).map((item) =>
+                      renderCard({
+                        videoId: item.videoId || item.id,
+                        title: item.title,
+                        channel: item.channel || "کانال شما",
+                        durationSec: item.durationSec || 0,
+                        thumbnail: item.thumbnail || getFastThumbnailUrl(item.videoId || "", ytMode, data.settings.ytProxyUrl),
+                        uploadedText: item.publishedAt || "",
+                      })
+                    )}
+                  </div>
+                  {uploadsDisplayLimit < data.youtubeUploads.length && (
+                    <button
+                      type="button"
+                      onClick={() => setUploadsDisplayLimit((current) => Math.min(current + 24, data.youtubeUploads.length))}
+                      className="self-center h-9 px-4 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
+                    >
+                      نمایش ویدئوهای بیشتر
+                    </button>
+                  )}
+                </>
+              ) : (
+                <div className="rounded-2xl surface-card p-5 text-xs text-ink-3">
+                  هنوز ویدئویی در فهرست Uploads کانال متصل پیدا نشده است. دکمهٔ «تازه‌سازی» را برای دریافت دوباره امتحان کنید.
+                </div>
+              )}
+            </div>
+          )}
+
           {/* 1. Smart Playlist Studio Header & On-Demand Generator */}
           <div className="rounded-2xl surface-card p-4 sm:p-5 flex flex-col gap-4">
             <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -6181,6 +6237,9 @@ export const YouTubeView: React.FC = () => {
          ========================================================= */}
       {page === "watchLater" && (
         <section className="flex flex-col gap-4">
+          <p className="text-xs text-ink-3 leading-6">
+            این فهرست «تماشای بعدی مدار» است و با Watch Later رسمی یوتیوب همگام نمی‌شود؛ API رسمی یوتیوب دسترسی به آن فهرست سیستمی را نمی‌دهد.
+          </p>
           {data.youtubeWatchLater.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
               {data.youtubeWatchLater.map((it) =>
@@ -6215,8 +6274,24 @@ export const YouTubeView: React.FC = () => {
                 <span>وارد کردن تاریخچه واقعی گذشته از اکانت یوتیوب (Google Takeout)</span>
               </h3>
               <p className="text-xs text-ink-2 leading-6 mt-1">
-                تمام ویدیوهایی که در مدار می‌بینید به‌صورت خودکار با درصد دقیق و ثانیه توقف روی حساب ابری شما بین همه دستگاه‌ها همگام می‌شوند. برای آوردن تاریخچه سال‌های گذشته از یوتیوب، فایل <code className="px-1.5 py-0.5 rounded bg-surface-2 font-en" dir="ltr">watch-history.json</code> را از <span className="font-en" dir="ltr">takeout.google.com</span> اینجا آپلود کنید.
+                درصد پیشرفت و آخرین موقعیت پخش ویدیوهایی که داخل پلیر مدار اجرا می‌کنید، در خود مدار ذخیره می‌شود. برای همگام‌سازی این داده‌ها بین لپ‌تاپ و گوشی باید با «حساب ابری مدار» وارد شوید؛ حساب محلی فقط روی همین دستگاه ذخیره می‌شود. مجوز OAuth یوتیوب به هر دستگاه منتقل نمی‌شود؛ هر دستگاه برای خواندن اطلاعات یا انجام عملیات مستقیم روی حساب YouTube باید جداگانه به گوگل متصل و مجوزهای لازم را دریافت کند. API رسمی یوتیوب امکان خواندن تاریخچهٔ خصوصی حساب یا ثبت درصد و موقعیت دلخواه تماشا در آن تاریخچه را نمی‌دهد. برای واردکردن سابقهٔ قدیمی، فایل <code className="px-1.5 py-0.5 rounded bg-surface-2 font-en" dir="ltr">watch-history.json</code> را از <span className="font-en" dir="ltr">takeout.google.com</span> دریافت و اینجا بارگذاری کنید؛ این فایل سابقهٔ ثبت‌شده را می‌آورد، نه درصد تماشا.
               </p>
+
+              <div className="mt-2 rounded-xl border border-line bg-app/70 px-3 py-2 text-[11px] leading-5 text-ink-2">
+                {universalUser?.mode === "cloud" ? (
+                  <>
+                    <span className="font-bold text-ok">حساب ابری فعال:</span>{" "}
+                    <span dir="ltr" className="font-en">{universalUser.identifier}</span>
+                    {" — "}
+                    پیشرفت پخش در این حساب ذخیره و روی دستگاه‌های دیگری که با همین حساب ابری وارد شوند بازیابی می‌شود.
+                  </>
+                ) : (
+                  <>
+                    <span className="font-bold text-warn">همگام‌سازی بین دستگاه‌ها فعال نیست.</span>{" "}
+                    حساب فعلی محلی است یا هنوز به حساب ابری متصل نشده‌اید. برای دیدن پیشرفت لپ‌تاپ در گوشی، در هر دو دستگاه با یک حساب ابری مدار وارد شوید.
+                  </>
+                )}
+              </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0 flex-wrap">

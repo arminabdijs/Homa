@@ -2,3 +2,14 @@ node_modules
 dist
 .DS_Store
 *.local
+
+# Local environment variables (never commit secrets)
+.env
+.env.*
+!.env.example
+
+# Never commit personal planner exports or backups
+google_m3_second_brain_*.json
+
+# Local planner exports/backups (personal data)
+*_second_brain_*.json

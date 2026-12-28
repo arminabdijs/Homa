@@ -41,6 +41,8 @@ export interface MediaItem {
   mimeType?: string;
   thumbnail?: string;
   notes?: string;
+  /** YouTube publication date, when the item comes from an API video/playlist resource. */
+  publishedAt?: string;
   addedAt: number;
   updatedAt: number;
 }
@@ -82,6 +84,8 @@ export interface SavedYouTubePlaylist {
   videosCount?: number;
   isMix?: boolean;
   startVideoId?: string;
+  /** True when this playlist came from the authenticated user's YouTube account. */
+  syncedFromAccount?: boolean;
   addedAt: number;
   updatedAt: number;
 }
@@ -298,6 +302,8 @@ export interface PlannerState {
   youtubeWatchLater: MediaItem[];
   youtubeSubscriptions: YouTubeSubscription[];
   youtubeLikedVideos: MediaItem[];
+  /** Videos from the authenticated channel's system Uploads playlist(s). */
+  youtubeUploads: MediaItem[];
   youtubeInterests: string[];
   youtubeSavedPlaylists: SavedYouTubePlaylist[];
   youtubeWatchProgress: Record<string, VideoWatchProgress>;

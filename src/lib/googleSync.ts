@@ -92,6 +92,7 @@ export interface SyncCallbacks {
 let callbacks: SyncCallbacks | null = null;
 let tokenClient: TokenClient | null = null;
 let activeAuthPromise: Promise<string> | null = null;
+let activeAuthScope = "";
 const SESSION_TOKEN_KEY = "sb_google_access_session_v1";
 
 function loadSessionToken(): { token: string; exp: number; drive: boolean; yt: boolean } | null {
@@ -150,6 +151,7 @@ export function wasYouTubeScopeGranted(): boolean {
   }
 }
 let gisLoaded = false;
+let gisLoadPromise: Promise<boolean> | null = null;
 let pushTimer: number | null = null;
 let lastPullAt = 0;
 let lastUploadedHash = "";
@@ -212,24 +214,47 @@ function emitStatus(status: SyncStatus, message: string) {
 }
 
 function loadGisScript(): Promise<boolean> {
-  if (gisLoaded && window.google?.accounts?.oauth2) return Promise.resolve(true);
-  return new Promise((resolve) => {
-    if (!navigator.onLine) return resolve(false);
-    const existing = document.querySelector<HTMLScriptElement>(`script[src="${GIS_SCRIPT_URL}"]`);
-    if (existing) {
-      if (window.google?.accounts?.oauth2) { gisLoaded = true; return resolve(true); }
-      existing.addEventListener("load", () => { gisLoaded = true; resolve(true); }, { once: true });
-      existing.addEventListener("error", () => resolve(false), { once: true });
-      return;
+  if (window.google?.accounts?.oauth2) {
+    gisLoaded = true;
+    return Promise.resolve(true);
+  }
+  if (!navigator.onLine) return Promise.resolve(false);
+  if (gisLoadPromise) return gisLoadPromise;
+
+  gisLoadPromise = new Promise<boolean>((resolve) => {
+    let settled = false;
+    let timeoutId: number | null = null;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      gisLoaded = ok && Boolean(window.google?.accounts?.oauth2);
+      resolve(gisLoaded);
+    };
+
+    let script = document.querySelector<HTMLScriptElement>(`script[src="${GIS_SCRIPT_URL}"]`);
+    const created = !script;
+    if (!script) {
+      script = document.createElement("script");
+      script.src = GIS_SCRIPT_URL;
+      script.async = true;
+      script.defer = true;
     }
-    const s = document.createElement("script");
-    s.src = GIS_SCRIPT_URL;
-    s.async = true;
-    s.defer = true;
-    s.onload = () => { gisLoaded = true; resolve(true); };
-    s.onerror = () => resolve(false);
-    document.head.appendChild(s);
+
+    script.addEventListener("load", () => finish(true), { once: true });
+    script.addEventListener("error", () => finish(false), { once: true });
+    timeoutId = window.setTimeout(
+      () => finish(Boolean(window.google?.accounts?.oauth2)),
+      12000
+    );
+
+    if (created) document.head.appendChild(script);
+    else if (window.google?.accounts?.oauth2) finish(true);
+  }).finally(() => {
+    gisLoadPromise = null;
   });
+
+  return gisLoadPromise;
 }
 
 let tokenClientScope = "";
@@ -251,43 +276,95 @@ async function ensureTokenClient(scopeStr = GOOGLE_BASIC_SCOPES): Promise<TokenC
 }
 
 function requestToken(promptMode = "", scopeStr = GOOGLE_BASIC_SCOPES): Promise<string> {
-  if (activeAuthPromise) return activeAuthPromise;
-  activeAuthPromise = new Promise<string>(async (resolve, reject) => {
-    const client = await ensureTokenClient(scopeStr);
-    if (!client) {
-      activeAuthPromise = null;
-      return reject(new Error("دسترسی به accounts.google.com از این شبکه ممکن نیست. از «حساب کاربری مدار» استفاده کنید که از هر کشوری بدون VPN کار می‌کند."));
-    }
-    client.callback = (resp) => {
-      activeAuthPromise = null;
-      if (resp.error || !resp.access_token) {
-        return reject(new Error(resp.error_description || resp.error || "ورود با گوگل تکمیل نشد."));
+  const requestKey = `${scopeStr}\u0000${promptMode}`;
+  if (activeAuthPromise) {
+    if (activeAuthScope === requestKey) return activeAuthPromise;
+    // Serialize GIS popup requests: a weaker scope or non-consent request must not satisfy a stronger one.
+    return activeAuthPromise.catch(() => "").then(() => requestToken(promptMode, scopeStr));
+  }
+
+  let requestPromise: Promise<string> | null = null;
+  const pendingRequest = (async () => {
+    try {
+      const client = await ensureTokenClient(scopeStr);
+      if (!client) {
+        throw new Error(
+          "دسترسی به accounts.google.com از این شبکه ممکن نیست. اتصال گوگل را دوباره بررسی کنید یا از حساب ابری مدار استفاده کنید."
+        );
       }
-      accessToken = resp.access_token;
-      tokenExpiresAt = Date.now() + (Number(resp.expires_in) || 3500) * 1000 - 60000;
-      grantedDriveScope = typeof resp.scope === "string"
-        ? resp.scope.includes("drive.appdata")
-        : true;
-      const ytOk = typeof resp.scope === "string"
-        ? resp.scope.includes("youtube.readonly") || resp.scope.includes("/auth/youtube")
-        : false;
-      if (ytOk) setYouTubeScopeState(true);
-      else grantedYouTubeScope = false;
-      saveSessionToken(accessToken, tokenExpiresAt, grantedDriveScope, grantedYouTubeScope);
-      resolve(accessToken);
-    };
-    client.error_callback = (err) => {
-      activeAuthPromise = null;
-      reject(new Error(err?.message || "پنجره ورود گوگل بسته شد."));
-    };
-    const storedEmail = getStoredProfile()?.email;
-    const opts: { prompt?: string; hint?: string } = { prompt: promptMode };
-    if (storedEmail && !promptMode.includes("select_account")) {
-      opts.hint = storedEmail;
+
+      return await new Promise<string>((resolve, reject) => {
+        let settled = false;
+        let authTimeoutId: number | null = null;
+        const finish = (error?: Error, token?: string) => {
+          if (settled) return;
+          settled = true;
+          if (authTimeoutId !== null) window.clearTimeout(authTimeoutId);
+          if (error) reject(error);
+          else resolve(token || "");
+        };
+
+        authTimeoutId = window.setTimeout(
+          () => finish(new Error("درخواست مجوز گوگل بیش از حد طول کشید. پنجره ورود را ببندید و دوباره تلاش کنید.")),
+          120_000
+        );
+
+        client.callback = (resp) => {
+          if (settled) return;
+          if (resp.error || !resp.access_token) {
+            finish(new Error(resp.error_description || resp.error || "ورود با گوگل تکمیل نشد."));
+            return;
+          }
+
+          accessToken = resp.access_token;
+          tokenExpiresAt = Date.now() + (Number(resp.expires_in) || 3500) * 1000 - 60000;
+
+          const returnedScopes = typeof resp.scope === "string"
+            ? resp.scope.split(/\s+/).filter(Boolean)
+            : [];
+          // Treat an omitted scope list conservatively; never claim an unverified permission.
+          grantedDriveScope = returnedScopes.includes(DRIVE_APPDATA_SCOPE);
+          const ytScopes = [
+            YOUTUBE_FULL_SCOPE,
+            "https://www.googleapis.com/auth/youtube.readonly",
+            "https://www.googleapis.com/auth/youtube.force-ssl",
+          ];
+          grantedYouTubeScope = returnedScopes.some((scope) => ytScopes.includes(scope));
+          setYouTubeScopeState(grantedYouTubeScope);
+          saveSessionToken(accessToken, tokenExpiresAt, grantedDriveScope, grantedYouTubeScope);
+          finish(undefined, accessToken);
+        };
+
+        client.error_callback = (err) => {
+          if (settled) return;
+          finish(new Error(err?.message || "پنجره ورود گوگل بسته شد."));
+        };
+
+        const storedEmail = getStoredProfile()?.email;
+        const opts: { prompt?: string; hint?: string } = {};
+        if (promptMode) opts.prompt = promptMode;
+        if (storedEmail && !promptMode.includes("select_account")) {
+          opts.hint = storedEmail;
+        }
+
+        try {
+          client.requestAccessToken(opts);
+        } catch (error) {
+          finish(error instanceof Error ? error : new Error("درخواست مجوز گوگل ناموفق بود."));
+        }
+      });
+    } finally {
+      if (requestPromise && activeAuthPromise === requestPromise) {
+        activeAuthPromise = null;
+        activeAuthScope = "";
+      }
     }
-    client.requestAccessToken(opts);
-  });
-  return activeAuthPromise;
+  })();
+
+  requestPromise = pendingRequest;
+  activeAuthScope = requestKey;
+  activeAuthPromise = pendingRequest;
+  return pendingRequest;
 }
 
 async function getValidToken(interactive = false, forceConsent = false): Promise<string | null> {
@@ -295,7 +372,7 @@ async function getValidToken(interactive = false, forceConsent = false): Promise
   // NEVER open Google's OAuth popup in background! Only explicit user clicks (interactive/forceConsent) may open GIS popup.
   if (!interactive && !forceConsent) {
     if (getStoredProfile()) {
-      emitStatus("synced", "ذخیره محلی فعال (برای همگام‌سازی گوگل کلیک کنید)");
+      emitStatus("disconnected", "حساب گوگل ذخیره شده؛ همگام‌سازی ابری تا دریافت مجوز معتبر فعال نیست.");
     }
     return null;
   }
@@ -634,10 +711,10 @@ export async function completeGoogleIdTokenSignIn(credential: string): Promise<G
 
     if (bridged.ok) {
       emitStatus("synced", "همگام‌سازی ابری فعال");
-      callbacks?.onToast(`خوش آمدید ${profile.name}! حساب و ویدیوهای شما روی همه دستگاه‌ها همگام شدند.`);
+      callbacks?.onToast(`خوش آمدید ${profile.name}! حساب ابری مدار فعال شد. برای دریافت اطلاعات کانال‌ها و پلی‌لیست‌های یوتیوب، مجوز YouTube را هم جداگانه تأیید کنید.`);
     } else {
-      emitStatus("synced", "ورود با گوگل انجام شد");
-      callbacks?.onToast(`خوش آمدید ${profile.name}!`);
+      emitStatus("disconnected", "ورود گوگل انجام شد؛ اتصال حساب ابری مدار برقرار نشد.");
+      callbacks?.onToast(`خوش آمدید ${profile.name}! برای همگام‌سازی بین دستگاه‌ها باید حساب ابری مدار را متصل کنید.`, "warn");
     }
     return profile;
   } catch (err) {
@@ -710,16 +787,27 @@ export async function signInGoogle(): Promise<GoogleProfile | null> {
       if (grantedDriveScope) {
         await pullAndReconcile(false, false);
       }
-      if (bridged.ok || grantedDriveScope) {
-        emitStatus("synced", "همگام‌سازی ابری و یوتیوب فعال");
+      if (bridged.ok || grantedDriveScope || grantedYouTubeScope) {
+        const connectedCapabilities = [
+          bridged.ok ? "حساب ابری مدار" : "",
+          grantedDriveScope ? "Google Drive" : "",
+          grantedYouTubeScope ? "مجوز YouTube Data API" : "",
+        ].filter(Boolean);
+        emitStatus("synced", connectedCapabilities.join(" · "));
+        const statusText = [
+          bridged.ok ? "حساب ابری مدار" : "",
+          grantedDriveScope ? "همگام‌سازی Google Drive" : "",
+          grantedYouTubeScope ? "دسترسی YouTube API" : "",
+        ].filter(Boolean);
         callbacks?.onToast(
-          grantedYouTubeScope
-            ? `خوش آمدید ${profile.name}! همگام‌سازی ابری، درایو و اکانت یوتیوب هم‌زمان فعال شدند.`
-            : `خوش آمدید ${profile.name}! همگام‌سازی ابری روی همه دستگاه‌ها فعال شد.`
+          `خوش آمدید ${profile.name}! ${statusText.join(" و ")} فعال شد.`
         );
       } else {
-        emitStatus("synced", "ورود با گوگل انجام شد");
-        callbacks?.onToast(`خوش آمدید ${profile.name}!`);
+        emitStatus("synced", "ورود گوگل انجام شد؛ مجوز Drive و YouTube یا سرویس ابری فعال نیست");
+        callbacks?.onToast(
+          `خوش آمدید ${profile.name}! ورود انجام شد، اما هنوز مجوز Drive/YouTube یا حساب ابری فعال نشده است.`,
+          "warn"
+        );
       }
     }
     return profile;

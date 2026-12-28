@@ -144,6 +144,41 @@ function formatYtQualityLabel(code: string): string {
   return YT_QUALITY_LABELS[code] || code;
 }
 
+function chooseInitialProgressiveUrl(stream: ResolvedYouTubeStream): string {
+  const candidates = (stream.qualities || [])
+    .filter((quality) => quality.url && quality.hasAudio)
+    .map((quality) => ({
+      ...quality,
+      height: Number(quality.label.match(/\d+/)?.[0]) || 0,
+    }))
+    .filter((quality) => quality.height > 0)
+    .sort((a, b) => a.height - b.height);
+
+  if (!candidates.length) {
+    return stream.videoUrl || stream.qualities?.[0]?.url || "";
+  }
+
+  const connection = (navigator as Navigator & {
+    connection?: { effectiveType?: string; saveData?: boolean };
+  }).connection;
+  const connectionType = String(connection?.effectiveType || "").toLowerCase();
+  const compactDisplay = window.matchMedia("(max-width: 767px)").matches;
+  const maxHeight = connection?.saveData
+    ? 360
+    : /(^|-)2g/.test(connectionType)
+      ? 360
+      : /(^|-)3g/.test(connectionType)
+        ? 480
+        : /(^|-)4g/.test(connectionType)
+          ? compactDisplay ? 720 : 1080
+          : compactDisplay
+            ? 720
+            : 1080;
+
+  const suitable = candidates.filter((quality) => quality.height <= maxHeight);
+  return (suitable[suitable.length - 1] || candidates[0]).url;
+}
+
 function loadSavedYtQuality(): string {
   try {
     const v = localStorage.getItem(YT_PREF_QUALITY_KEY);
@@ -532,6 +567,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const mpShuffle = usePlannerStore((s) => s.mediaPlayer.shuffle);
   const mpRepeat = usePlannerStore((s) => s.mediaPlayer.repeat);
   const mpAudioOnly = usePlannerStore((s) => s.mediaPlayer.audioOnly);
+  const savedWatchProgress = usePlannerStore((s) =>
+    item.videoId ? s.data.youtubeWatchProgress?.[item.videoId] : undefined
+  );
 
   const recordVideoWatchProgress = usePlannerStore((s) => s.recordVideoWatchProgress);
   const addToast = usePlannerStore((s) => s.addToast);
@@ -591,6 +629,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [embedErrorCode, setEmbedErrorCode] = useState<number | null>(null);
+  const [relayErrorMsg, setRelayErrorMsg] = useState("");
+  const [needsUserPlay, setNeedsUserPlay] = useState(false);
   const [localUrl, setLocalUrl] = useState<string | null>(null);
   const [ytStream, setYtStream] = useState<ResolvedYouTubeStream | null>(null);
   const [selectedQualityUrl, setSelectedQualityUrl] = useState<string>("");
@@ -705,6 +745,33 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         : 0;
   }
 
+  // A first cloud pull may complete after this player has already mounted on a new device.
+  // Apply that newly-arrived resume point only before playback has actually started.
+  useEffect(() => {
+    if (!item.videoId || !savedWatchProgress || savedWatchProgress.completed) return;
+    if (hasRealVideoStarted || curTimeRef.current > 2.5) return;
+    const duration = savedWatchProgress.durationSec || durRef.current || item.durationSec || 0;
+    const progress = Math.floor(savedWatchProgress.progressSec || 0);
+    if (
+      progress <= 5 ||
+      (duration > 0 && progress >= duration - 12) ||
+      progress <= resumeStartRef.current + 2
+    ) return;
+
+    resumeStartRef.current = progress;
+    curTimeRef.current = progress;
+    lastMainTimeRef.current = progress;
+    setReloadTick((tick) => tick + 1);
+  }, [
+    item.videoId,
+    item.durationSec,
+    savedWatchProgress?.watchedAt,
+    savedWatchProgress?.progressSec,
+    savedWatchProgress?.durationSec,
+    savedWatchProgress?.completed,
+    hasRealVideoStarted,
+  ]);
+
   const sendYtCommand = (func: string, args: unknown[] = []) => {
     const win = ytIframeRef.current?.contentWindow;
     if (!win) return;
@@ -758,6 +825,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setManualAdMode(false);
     setEmbedErrorCode(null);
     setErrorMsg("");
+    setRelayErrorMsg("");
     setRelayBypassing(true);
     setForceRelayForVid(item.videoId);
     if (reasonToast) addToast(reasonToast);
@@ -830,6 +898,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     let cancelled = false;
     setErrorMsg("");
     setEmbedErrorCode(null);
+    setRelayErrorMsg("");
+    setNeedsUserPlay(false);
     setShortcutsOpen(false);
     setBoost2xActive(false);
     setStalledBlackScreen(false);
@@ -927,8 +997,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setSubtitleTracks(preResolvedStream.subtitles);
           setCaptionsFetched(true);
         }
-        if (preResolvedStream.hlsUrl && !preResolvedStream.videoUrl) setPreferHls(true);
-        else if (preResolvedStream.videoUrl) setSelectedQualityUrl(preResolvedStream.videoUrl);
+        if (preResolvedStream.hlsUrl) {
+          // Prefer adaptive HLS when available; it can select a suitable bitrate on each device.
+          setPreferHls(true);
+        } else if (preResolvedStream.videoUrl || preResolvedStream.qualities?.length) {
+          setSelectedQualityUrl(chooseInitialProgressiveUrl(preResolvedStream));
+        }
         setLoading(false);
         return;
       }
@@ -940,27 +1014,38 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           const hasPlayable = Boolean(resolved.videoUrl || resolved.audioUrl || resolved.hlsUrl);
           setRelayBypassing(false);
           if (!hasPlayable && forceRelayForVid === vid) {
+            setRelayErrorMsg(
+              resolved.relayError ||
+              "سرور رله نتوانست برای این ویدیو یک استریم قابل پخش پیدا کند."
+            );
             setForceRelayForVid(null);
             setEmbedErrorCode(150);
             return;
           }
+          setRelayErrorMsg("");
           setYtStream(resolved);
           if (resolved.subtitles?.length) {
             setSubtitleTracks(resolved.subtitles);
             setCaptionsFetched(true);
           }
-          if (resolved.hlsUrl && (!resolved.videoUrl || resolved.engine === "auth-web-safari" || resolved.engine === "anon-ios-hls")) {
+          if (resolved.hlsUrl) {
+            // Use HLS first so bitrate adapts to connection and display size.
             setPreferHls(true);
-          } else if (resolved.videoUrl) {
-            setSelectedQualityUrl(resolved.videoUrl);
+          } else if (resolved.videoUrl || resolved.qualities?.length) {
+            setSelectedQualityUrl(chooseInitialProgressiveUrl(resolved));
           }
           onResolvedStream?.(resolved);
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (!cancelled) {
             const wasAutoBypass = forceRelayForVid === vid;
             setRelayBypassing(false);
             if (wasAutoBypass) {
+              setRelayErrorMsg(
+                error instanceof Error
+                  ? error.message.slice(0, 220)
+                  : "اتصال به سرور رله ناموفق بود یا پاسخ در زمان مجاز دریافت نشد."
+              );
               setForceRelayForVid(null);
               setEmbedErrorCode(150);
               return;
@@ -1412,32 +1497,32 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             window.clearTimeout(resumeWatchdogRef.current);
             resumeWatchdogRef.current = null;
           }
-          if (info.currentTime > prevCur + 0.12 && info.playerState !== 2 && info.playerState !== 0) {
+          if (reportedCur > prevCur + 0.12 && info.playerState !== 2 && info.playerState !== 0) {
             stateRef.current = 1;
             if (!mpPlayingRef.current) setMediaPlaying(true);
           }
 
           const a = loopARef.current;
           const b = loopBRef.current;
-          if (a !== null && b !== null && b > a + 0.5 && info.currentTime >= b) {
+          if (a !== null && b !== null && b > a + 0.5 && reportedCur >= b) {
             sendYtCommand("seekTo", [a, true]);
           }
 
-          const intSec = Math.floor(info.currentTime);
+          const intSec = Math.floor(reportedCur);
           if (intSec !== lastUiTickSecRef.current) {
             lastUiTickSecRef.current = intSec;
-            setMediaProgress(info.currentTime, durRef.current || item.durationSec || 0);
+            setMediaProgress(reportedCur, durRef.current || item.durationSec || 0);
           }
 
           const now = Date.now();
           const d = durRef.current || item.durationSec || 0;
-          if (item.videoId && info.currentTime >= 4.5 && lastSaveTs === 0) {
+          if (item.videoId && reportedCur >= 4.5 && lastSaveTs === 0) {
             // Early 5-second confirmation ping so YouTube registers the view & resume % immediately!
             lastSaveTs = now;
-            recordVideoWatchProgress(item.videoId, info.currentTime, d);
-          } else if (item.videoId && info.currentTime > 1.5 && now - lastSaveTs > 12000) {
+            recordVideoWatchProgress(item.videoId, reportedCur, d);
+          } else if (item.videoId && reportedCur > 1.5 && now - lastSaveTs > 12000) {
             lastSaveTs = now;
-            recordVideoWatchProgress(item.videoId, info.currentTime, d);
+            recordVideoWatchProgress(item.videoId, reportedCur, d);
           }
         }
         if (typeof info.playerState === "number") {
@@ -1483,7 +1568,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const { default: Hls } = await import("hls.js");
       if (cancelled) return;
       if (Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: false, lowLatencyMode: false, backBufferLength: 60, maxBufferLength: 30 });
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          startLevel: -1,
+          capLevelToPlayerSize: true,
+          startFragPrefetch: true,
+          abrEwmaDefaultEstimate: 1_200_000,
+          backBufferLength: 30,
+          maxBufferLength: 24,
+          maxMaxBufferLength: 60,
+        });
         hlsRef.current = hls;
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
@@ -1502,7 +1597,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (resumeStartRef.current > 2) {
             try { videoEl.currentTime = resumeStartRef.current; } catch {}
           }
-          videoEl.play().catch(() => {});
+          videoEl.play().then(
+            () => setNeedsUserPlay(false),
+            (error: unknown) => {
+              if (error instanceof DOMException && error.name === "NotAllowedError") {
+                setNeedsUserPlay(true);
+              }
+            }
+          );
         });
 
         hls.on(Hls.Events.ERROR, (_evt, data) => {
@@ -1514,12 +1616,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           hls.destroy();
           hlsRef.current = null;
           if (ytStream?.videoUrl && preferHls) {
+            // HLS failed on this browser/network; make one progressive MP4 attempt.
             setPreferHls(false);
             setSelectedQualityUrl(ytStream.videoUrl);
             return;
           }
-          setYtStream((prev) =>
-            prev ? { ...prev, source: "direct-embed", videoUrl: undefined, audioUrl: undefined, hlsUrl: undefined } : prev
+          setErrorMsg(
+            "استریم تطبیقی روی این دستگاه یا شبکه قابل دریافت نیست. اتصال را بررسی کنید و دوباره تلاش کنید."
           );
         });
 
@@ -1527,7 +1630,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         hls.attachMedia(videoEl);
       } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
         videoEl.src = hlsUrl;
-        videoEl.play().catch(() => {});
+        videoEl.play().then(
+          () => setNeedsUserPlay(false),
+          (error: unknown) => {
+            if (error instanceof DOMException && error.name === "NotAllowedError") {
+              setNeedsUserPlay(true);
+            }
+          }
+        );
       } else if (ytStream?.videoUrl) {
         setPreferHls(false);
         setSelectedQualityUrl(ytStream.videoUrl);
@@ -1545,6 +1655,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   }, [useHlsPlayback, ytStream?.hlsUrl, ytStream?.videoUrl]);
 
   const activeMediaEl = (): HTMLMediaElement | null => videoRef.current || audioRef.current;
+
+  const ensureNativePlayback = (media: HTMLMediaElement) => {
+    if (!mpPlaying || !media.paused || media.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+    media.play().then(
+      () => setNeedsUserPlay(false),
+      (error: unknown) => {
+        if (error instanceof DOMException && error.name === "NotAllowedError") {
+          setNeedsUserPlay(true);
+        }
+      }
+    );
+  };
 
   useEffect(() => {
     const el = activeMediaEl();
@@ -1601,11 +1723,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setReloadTick((t) => t + 1);
   }, [reloadNonce]);
 
-  // Automatic Black-Screen Stall Guard:
-  // If official embed loads but stays frozen at 0:00 (e.g. stalled pre-roll ad or network hang),
-  // nudges playVideo at 3s and reveals a 1-click Rescue/Relay pill at 5.5s so you're NEVER stuck on black!
+  // Automatic no-progress recovery:
+  // Keep the instant official Embed as the first attempt, but do not leave a blank iframe
+  // frozen indefinitely. If it has not advanced after startup, try the relay once by itself.
+  // A real ad (playerState === 1 or the ad detector) is never interrupted.
   useEffect(() => {
-    if (!useOfficialEmbed || !ytIframeLoaded || hasRealVideoStarted || isAdPlaying || embedErrorCode !== null || pipActive) {
+    if (!useOfficialEmbed || hasRealVideoStarted || isAdPlaying || embedErrorCode !== null || pipActive) {
       setStalledBlackScreen(false);
       if (stallTimerRef.current) {
         window.clearTimeout(stallTimerRef.current);
@@ -1613,16 +1736,46 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
       return;
     }
+
     const nudgeId = window.setTimeout(() => {
-      if (curTimeRef.current <= 0.15 && stateRef.current !== 1 && stateRef.current !== 2) {
+      if (
+        ytIframeLoaded &&
+        curTimeRef.current <= 0.15 &&
+        stateRef.current !== 1 &&
+        stateRef.current !== 2
+      ) {
         sendYtCommand("playVideo");
       }
-    }, 2800);
+    }, 2600);
+
     stallTimerRef.current = window.setTimeout(() => {
-      if (curTimeRef.current <= 0.15 && stateRef.current !== 1) {
-        setStalledBlackScreen(true);
+      if (curTimeRef.current > 0.15 || stateRef.current === 1 || adActiveRef.current) return;
+
+      if (!autoRelayAttemptedRef.current && item.videoId) {
+        autoRelayAttemptedRef.current = true;
+        const safeSec = Math.max(
+          0,
+          Math.floor(lastMainTimeRef.current || curTimeRef.current || resumeStartRef.current || 0)
+        );
+        resumeStartRef.current = safeSec;
+        adActiveRef.current = false;
+        setIsAdPlaying(false);
+        setIsAdPaused(false);
+        setManualAdMode(false);
+        setStalledBlackScreen(false);
+        setEmbedErrorCode(null);
+        setErrorMsg("");
+        setRelayErrorMsg("");
+        setRelayBypassing(true);
+        setForceRelayForVid(item.videoId);
+        addToast("پخش یوتیوب پیشرفت نکرد؛ در حال انتقال خودکار به مسیر جایگزین...");
+        return;
       }
-    }, 5200);
+
+      // Relay has already been tried. Expose manual recovery once, without retry loops.
+      setStalledBlackScreen(true);
+    }, 5600);
+
     return () => {
       window.clearTimeout(nudgeId);
       if (stallTimerRef.current) {
@@ -1630,7 +1783,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         stallTimerRef.current = null;
       }
     };
-  }, [useOfficialEmbed, ytIframeLoaded, hasRealVideoStarted, isAdPlaying, embedErrorCode, pipActive, item.videoId, reloadTick]);
+  }, [
+    useOfficialEmbed,
+    ytIframeLoaded,
+    hasRealVideoStarted,
+    isAdPlaying,
+    embedErrorCode,
+    pipActive,
+    item.videoId,
+    reloadTick,
+    addToast,
+  ]);
 
   // Keep instant PiP window synced when switching videos while PiP is open
   useEffect(() => {
@@ -2311,6 +2474,28 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         )}
 
+        {needsUserPlay && !useOfficialEmbed && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/45">
+            <button
+              type="button"
+              onClick={async () => {
+                const media = activeMediaEl();
+                if (!media) return;
+                try {
+                  await media.play();
+                  setNeedsUserPlay(false);
+                } catch {
+                  setNeedsUserPlay(true);
+                }
+              }}
+              className="h-11 px-5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-sm font-bold inline-flex items-center gap-2 shadow-xl"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              شروع پخش
+            </button>
+          </div>
+        )}
+
 
 
         {/* Top Floating 2x Hold-to-Speed Pill (Exact YouTube Experience!) */}
@@ -2448,7 +2633,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   : "در بارگذاری پخش این ویدیو خطا رخ داد"}
               </div>
               <p className="text-xs text-ink-2 leading-6">
-                می‌توانید مجدداً از سرور رله (پخش مستقیم بدون محدودیت) تلاش کنید یا ویدیو را در پنجره شناور یوتیوب باز کنید.
+                {relayErrorMsg
+                  ? `تلاش مسیر جایگزین ناموفق بود: ${relayErrorMsg}`
+                  : "می‌توانید مسیر پخش جایگزین را امتحان کنید یا ویدیو را مستقیماً در یوتیوب باز کنید. بعضی ویدیوها به دلیل محدودیت مالک، منطقه یا سیاست پخش، درون‌برنامه‌ای قابل پخش نیستند."}
               </p>
             </div>
             <div className="relative z-10 flex items-center flex-wrap justify-center gap-2 pt-1">
@@ -2459,7 +2646,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   className="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5 transition"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>تلاش پخش از سرور رله</span>
+                  <span>تلاش مسیر پخش جایگزین</span>
                 </button>
               )}
               {item.videoId && (
@@ -2544,6 +2731,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               src={useHlsPlayback ? undefined : nativeSrc}
               poster={posterThumb}
               crossOrigin="anonymous"
+              preload="auto"
               autoPlay={mpPlaying}
               playsInline
               controls={false}
@@ -2553,7 +2741,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   try { e.currentTarget.currentTime = resumeStartRef.current; } catch {}
                 }
               }}
-              onPlay={() => setMediaPlaying(true)}
+              onCanPlay={(e) => ensureNativePlayback(e.currentTarget)}
+              onPlay={() => {
+                setNeedsUserPlay(false);
+                setMediaPlaying(true);
+              }}
               onPause={(e) => {
                 setMediaPlaying(false);
                 if (item.videoId && e.currentTarget.currentTime > 1.5) {
@@ -2583,8 +2775,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   return;
                 }
                 if (isYouTube) {
-                  setYtStream((prev) =>
-                    prev ? { ...prev, source: "direct-embed", videoUrl: undefined, audioUrl: undefined, hlsUrl: undefined } : prev
+                  setErrorMsg(
+                    "استریم مستقیم ویدیو هم قابل پخش نبود. اتصال را بررسی کنید یا از دکمه تلاش مجدد استفاده کنید."
                   );
                 } else {
                   setErrorMsg("پخش ویدیو با خطا مواجه شد.");
@@ -2629,8 +2821,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               ref={audioRef}
               key={nativeSrc}
               src={nativeSrc}
+              preload="auto"
               autoPlay={mpPlaying}
-              onPlay={() => setMediaPlaying(true)}
+              onCanPlay={(e) => ensureNativePlayback(e.currentTarget)}
+              onPlay={() => {
+                setNeedsUserPlay(false);
+                setMediaPlaying(true);
+              }}
               onPause={() => setMediaPlaying(false)}
               onTimeUpdate={(e) => handleNativeTimeUpdate(e.currentTarget)}
               onEnded={() => triggerNextOrEnd()}
@@ -2964,7 +3161,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   onClick={() => {
                     setSettingsOpen(false);
                     if (useOfficialEmbed) {
-                      triggerRelayBypass("در حال اتصال به پخش مستقیم بدون تبلیغ (سرور رله)...");
+                      triggerRelayBypass("در حال تلاش برای پخش با کیفیت تطبیقی...");
                     } else {
                       const safeSec = Math.max(0, Math.floor(curTimeRef.current || 0));
                       resumeStartRef.current = safeSec;
@@ -2989,7 +3186,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     <span>موتور پخش</span>
                   </span>
                   <span className="text-[11px] text-white/75">
-                    {useOfficialEmbed ? "Embed ← رله بدون تبلیغ" : "سرور رله (فعال)"}
+                    {useOfficialEmbed ? "Embed ← پخش تطبیقی" : "پخش تطبیقی (فعال)"}
                   </span>
                 </button>
               )}

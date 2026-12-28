@@ -2,8 +2,10 @@ import type {
   BlockType,
   DayData,
   Habit,
+  MediaItem,
   MediaPlaylist,
   PlannerState,
+  SavedYouTubePlaylist,
   RecurrenceType,
   RoutineTemplate,
   RoutineTemplateBlock,
@@ -351,6 +353,7 @@ export function createDefaultState(): PlannerState {
     youtubeWatchLater: [],
     youtubeSubscriptions: [],
     youtubeLikedVideos: [],
+    youtubeUploads: [],
     youtubeInterests: [],
     youtubeSavedPlaylists: [],
     youtubeWatchProgress: {},
@@ -604,9 +607,24 @@ export function normalizeState(raw: any): PlannerState {
     youtubeHistory: Array.isArray(raw.youtubeHistory) ? raw.youtubeHistory : [],
     youtubeWatchLater: Array.isArray(raw.youtubeWatchLater) ? raw.youtubeWatchLater : [],
     youtubeSubscriptions: Array.isArray(raw.youtubeSubscriptions) ? raw.youtubeSubscriptions : [],
-    youtubeLikedVideos: Array.isArray(raw.youtubeLikedVideos) ? raw.youtubeLikedVideos : [],
-    youtubeInterests: Array.isArray(raw.youtubeInterests) ? raw.youtubeInterests.filter((x): x is string => typeof x === "string") : [],
-    youtubeSavedPlaylists: Array.isArray(raw.youtubeSavedPlaylists) ? raw.youtubeSavedPlaylists : [],
+    youtubeLikedVideos: Array.isArray(raw.youtubeLikedVideos)
+      ? raw.youtubeLikedVideos.map((item: MediaItem) =>
+          item?.videoId ? { ...item, id: `yt_${item.videoId}` } : item
+        )
+      : [],
+    youtubeUploads: Array.isArray(raw.youtubeUploads)
+      ? raw.youtubeUploads.map((item: MediaItem) =>
+          item?.videoId ? { ...item, id: `yt_${item.videoId}` } : item
+        )
+      : [],
+    youtubeInterests: Array.isArray(raw.youtubeInterests) ? raw.youtubeInterests.filter((x: unknown): x is string => typeof x === "string") : [],
+    youtubeSavedPlaylists: Array.isArray(raw.youtubeSavedPlaylists)
+      ? raw.youtubeSavedPlaylists.map((item: SavedYouTubePlaylist) =>
+          item?.syncedFromAccount && item.playlistId
+            ? { ...item, id: `ytpl_${item.playlistId}` }
+            : item
+        )
+      : [],
     youtubeWatchProgress: raw.youtubeWatchProgress && typeof raw.youtubeWatchProgress === "object" ? raw.youtubeWatchProgress : {},
     youtubeVideoNotes: raw.youtubeVideoNotes && typeof raw.youtubeVideoNotes === "object" ? raw.youtubeVideoNotes : {},
     focusSessions: Array.isArray(raw.focusSessions) ? raw.focusSessions : [],
@@ -704,10 +722,11 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
     notes: mergeArrayById(L.notes, R.notes, deletedIds),
     templates: mergeArrayById(L.templates, R.templates, deletedIds),
     playlists: mergeArrayById(L.playlists, R.playlists, deletedIds),
-    youtubeHistory: mergeArrayById(L.youtubeHistory, R.youtubeHistory, deletedIds).slice(0, 200),
+    youtubeHistory: mergeArrayById(L.youtubeHistory, R.youtubeHistory, deletedIds).slice(0, 2500),
     youtubeWatchLater: mergeArrayById(L.youtubeWatchLater, R.youtubeWatchLater, deletedIds),
     youtubeSubscriptions: mergeArrayById(L.youtubeSubscriptions, R.youtubeSubscriptions, deletedIds),
     youtubeLikedVideos: mergeArrayById(L.youtubeLikedVideos, R.youtubeLikedVideos, deletedIds),
+    youtubeUploads: mergeArrayById(L.youtubeUploads, R.youtubeUploads, deletedIds),
     youtubeInterests: Array.from(new Set([...(L.youtubeInterests || []), ...(R.youtubeInterests || [])])),
     youtubeSavedPlaylists: mergeArrayById(L.youtubeSavedPlaylists, R.youtubeSavedPlaylists, deletedIds),
     youtubeWatchProgress: (() => {
@@ -716,24 +735,24 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
         const lVal = L.youtubeWatchProgress?.[vid];
         if (!lVal) {
           merged[vid] = rVal;
-        } else {
-          const newer = (rVal.watchedAt || 0) >= (lVal.watchedAt || 0) ? rVal : lVal;
-          const completed = Boolean(lVal.completed || rVal.completed);
-          const durationSec = Math.max(Number(lVal.durationSec) || 0, Number(rVal.durationSec) || 0);
-          const progressSec = Math.max(Number(newer.progressSec) || 0, completed ? Math.max(Number(lVal.progressSec) || 0, Number(rVal.progressSec) || 0) : 0);
-          const percentWatched = completed
-            ? 100
-            : Math.max(Number(lVal.percentWatched) || 0, Number(rVal.percentWatched) || 0);
-          merged[vid] = {
-            ...newer,
-            videoId: vid,
-            durationSec,
-            progressSec,
-            percentWatched,
-            completed,
-            watchedAt: Math.max(Number(lVal.watchedAt) || 0, Number(rVal.watchedAt) || 0),
-          };
+          continue;
         }
+
+        // A newer playback session supersedes an older completion state (for example, replaying
+        // a previously completed video from the beginning). Do not merge completion with OR.
+        const newer = (rVal.watchedAt || 0) >= (lVal.watchedAt || 0) ? rVal : lVal;
+        const older = newer === rVal ? lVal : rVal;
+        merged[vid] = {
+          ...older,
+          ...newer,
+          videoId: vid,
+          durationSec: Number(newer.durationSec) || Number(older.durationSec) || 0,
+          progressSec: Math.max(0, Number(newer.progressSec) || 0),
+          percentWatched: Math.min(100, Math.max(0, Number(newer.percentWatched) || 0)),
+          completed: Boolean(newer.completed),
+          fromYouTubeImport: Boolean(lVal.fromYouTubeImport || rVal.fromYouTubeImport),
+          watchedAt: Number(newer.watchedAt) || 0,
+        };
       }
       return merged;
     })(),

@@ -12,6 +12,7 @@ export interface ParsedYouTubeInput {
 }
 
 export interface YouTubeVideoCard {
+  type?: "video";
   videoId: string;
   title: string;
   channel: string;
@@ -23,6 +24,8 @@ export interface YouTubeVideoCard {
   thumbnail: string;
   views?: number;
   uploadedText?: string;
+  watchedPercent?: number;
+  watchedSec?: number;
   shortDescription?: string;
 }
 
@@ -133,6 +136,8 @@ export interface ResolvedYouTubeStream {
   subtitles?: Array<{ label: string; code: string; url: string }>;
   related?: YouTubeVideoCard[];
   embedUrl: string;
+  /** A concise explanation when the relay could not resolve a playable stream. */
+  relayError?: string;
 }
 
 // =========================================================================
@@ -390,10 +395,13 @@ async function ytOAuthFetch<T>(
     ? [`${proxy}/api/yt-oauth/${subPath}`, `https://www.googleapis.com/youtube/v3/${subPath}`]
     : [`https://www.googleapis.com/youtube/v3/${subPath}`];
 
-  let lastErr: unknown = null;
-  for (const targetUrl of urls) {
+  let lastNetworkError: unknown = null;
+  const method = String(init.method || "GET").toUpperCase();
+  const canRetryAgainstDirectApi = method === "GET" || method === "HEAD";
+  for (const [index, targetUrl] of urls.entries()) {
     const ctrl = new AbortController();
     const tid = window.setTimeout(() => ctrl.abort(), 8000);
+    let receivedResponse = false;
     try {
       const res = await fetch(targetUrl, {
         ...init,
@@ -404,25 +412,40 @@ async function ytOAuthFetch<T>(
         },
         signal: ctrl.signal,
       });
+      receivedResponse = true;
+
       if (res.status === 204) return {} as T;
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const msg = body?.error?.message || `HTTP ${res.status}`;
-        throw new Error(msg);
+        const message =
+          body?.error?.message ||
+          body?.message ||
+          (typeof body?.error === "string" ? body.error : "") ||
+          `HTTP ${res.status}`;
+        // An HTTP response is authoritative. Never replay a POST/DELETE against Google
+        // after the proxy has already returned an API error or quota response.
+        throw new Error(`YouTube API ${res.status}: ${message}`);
       }
       return body as T;
-    } catch (e) {
-      lastErr = e;
+    } catch (error) {
+      if (receivedResponse) throw error;
+      lastNetworkError = error;
+      // A timed-out POST/DELETE may already have succeeded upstream. Do not replay writes.
+      if (index < urls.length - 1 && !canRetryAgainstDirectApi) throw error;
     } finally {
       window.clearTimeout(tid);
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error("YouTube OAuth request failed");
+
+  throw lastNetworkError instanceof Error
+    ? lastNetworkError
+    : new Error("YouTube OAuth request failed");
 }
 
 /**
- * Official 1-Click Google OAuth YouTube Sync (YouTube Data API v3):
- * Pulls ALL Subscriptions (up to 150), ALL User Playlists (public, unlisted & private), and Liked Videos!
+ * Official Google OAuth YouTube sync (YouTube Data API v3).
+ * Reads all pages exposed by the API for subscriptions, user-created playlists, liked videos, and channel uploads.
+ * The API does not expose a user's private watch history or exact playback progress.
  */
 export async function fetchYouTubeOAuthSync(
   accessToken: string,
@@ -432,12 +455,15 @@ export async function fetchYouTubeOAuthSync(
   const subscriptions: YouTubeChannelCard[] = [];
   const playlists: YouTubePlaylistCard[] = [];
   const likedVideos: YouTubeVideoCard[] = [];
+  const uploads: YouTubeVideoCard[] = [];
   let apiError = "";
 
-  // 1. Fetch ALL Subscriptions (up to 3 pages = 150 channels)
+  // 1. Fetch every page of the authenticated user's subscriptions.
+  let subscriptionTotal = 0;
   try {
     let pageToken = "";
-    for (let page = 0; page < 3; page++) {
+    const seenPageTokens = new Set<string>();
+    for (let page = 0; page < 1000; page++) {
       const qs = new URLSearchParams({
         part: "snippet",
         mine: "true",
@@ -447,6 +473,7 @@ export async function fetchYouTubeOAuthSync(
       });
       const d = await ytOAuthFetch<{
         nextPageToken?: string;
+        pageInfo?: { totalResults?: number };
         items?: Array<{
           snippet?: {
             title?: string;
@@ -457,6 +484,7 @@ export async function fetchYouTubeOAuthSync(
         }>;
       }>(`subscriptions?${qs.toString()}`, accessToken, userProxyUrl);
 
+      subscriptionTotal = Math.max(subscriptionTotal, Number(d.pageInfo?.totalResults) || 0);
       for (const it of d.items || []) {
         const cid = it.snippet?.resourceId?.channelId;
         if (!cid) continue;
@@ -472,15 +500,24 @@ export async function fetchYouTubeOAuthSync(
           description: it.snippet?.description || "",
         });
       }
-      if (!d.nextPageToken) break;
+      if (!d.nextPageToken || seenPageTokens.has(d.nextPageToken)) break;
+      seenPageTokens.add(d.nextPageToken);
       pageToken = d.nextPageToken;
+      if (page === 999) {
+        throw new Error("YouTube pagination safety limit reached; this account snapshot is incomplete.");
+      }
+    }
+    if (subscriptionTotal > subscriptions.length) {
+      throw new Error(`YouTube reports ${subscriptionTotal} subscriptions but only ${subscriptions.length} were returned; account snapshot is incomplete.`);
     }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
-  // 2. Fetch ALL User Playlists (public, unlisted & private — up to 2 pages = 100 playlists!)
+  // 2. Fetch every page of user-created playlists (including private and unlisted).
+  let playlistTotal = 0;
   try {
     let pageToken = "";
-    for (let page = 0; page < 2; page++) {
+    const seenPageTokens = new Set<string>();
+    for (let page = 0; page < 1000; page++) {
       const qs = new URLSearchParams({
         part: "snippet,contentDetails",
         mine: "true",
@@ -489,6 +526,7 @@ export async function fetchYouTubeOAuthSync(
       });
       const d = await ytOAuthFetch<{
         nextPageToken?: string;
+        pageInfo?: { totalResults?: number };
         items?: Array<{
           id?: string;
           snippet?: {
@@ -500,6 +538,7 @@ export async function fetchYouTubeOAuthSync(
         }>;
       }>(`playlists?${qs.toString()}`, accessToken, userProxyUrl);
 
+      playlistTotal = Math.max(playlistTotal, Number(d.pageInfo?.totalResults) || 0);
       for (const it of d.items || []) {
         if (!it.id) continue;
         const rawThumb =
@@ -515,15 +554,24 @@ export async function fetchYouTubeOAuthSync(
           thumbnail: rawThumb && proxy ? `${proxy}/api/img?url=${encodeURIComponent(rawThumb)}` : rawThumb,
         });
       }
-      if (!d.nextPageToken) break;
+      if (!d.nextPageToken || seenPageTokens.has(d.nextPageToken)) break;
+      seenPageTokens.add(d.nextPageToken);
       pageToken = d.nextPageToken;
+      if (page === 999) {
+        throw new Error("YouTube pagination safety limit reached; this account snapshot is incomplete.");
+      }
+    }
+    if (playlistTotal > playlists.length) {
+      throw new Error(`YouTube reports ${playlistTotal} playlists but only ${playlists.length} were returned; account snapshot is incomplete.`);
     }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
-  // 3. Fetch User's Liked Videos (up to 3 pages = 150 videos, marked as watched since user liked them on YouTube!)
+  // 3. Fetch every page of liked videos. A like is not proof of a complete watch.
+  let likedVideoTotal = 0;
   try {
     let pageToken = "";
-    for (let page = 0; page < 3; page++) {
+    const seenPageTokens = new Set<string>();
+    for (let page = 0; page < 1000; page++) {
       const qs = new URLSearchParams({
         part: "snippet,contentDetails,statistics",
         myRating: "like",
@@ -532,6 +580,7 @@ export async function fetchYouTubeOAuthSync(
       });
       const d = await ytOAuthFetch<{
         nextPageToken?: string;
+        pageInfo?: { totalResults?: number };
         items?: Array<{
           id?: string;
           snippet?: {
@@ -545,6 +594,7 @@ export async function fetchYouTubeOAuthSync(
         }>;
       }>(`videos?${qs.toString()}`, accessToken, userProxyUrl);
 
+      likedVideoTotal = Math.max(likedVideoTotal, Number(d.pageInfo?.totalResults) || 0);
       for (const it of d.items || []) {
         if (!it.id || it.id.length !== 11) continue;
         const durSec = parseIsoDurationSec(it.contentDetails?.duration);
@@ -558,16 +608,162 @@ export async function fetchYouTubeOAuthSync(
           thumbnail: getThumbnailUrl(it.id, proxy, false),
           views: parseInt(it.statistics?.viewCount || "0", 10) || 0,
           uploadedText: it.snippet?.publishedAt ? it.snippet.publishedAt.slice(0, 10) : "",
-          watchedPercent: 100,
-          watchedSec: durSec,
         });
       }
-      if (!d.nextPageToken) break;
+      if (!d.nextPageToken || seenPageTokens.has(d.nextPageToken)) break;
+      seenPageTokens.add(d.nextPageToken);
       pageToken = d.nextPageToken;
+      if (page === 999) {
+        throw new Error("YouTube pagination safety limit reached; this account snapshot is incomplete.");
+      }
+    }
+    if (likedVideoTotal > likedVideos.length) {
+      throw new Error(`YouTube reports ${likedVideoTotal} liked videos (the API may cap this list at 1,000) but only ${likedVideos.length} were returned; account snapshot is incomplete.`);
     }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
-  const ok = !apiError || subscriptions.length > 0 || playlists.length > 0 || likedVideos.length > 0;
+  // 4. Fetch videos from each authenticated channel's system Uploads playlist.
+  // This is distinct from private watch history and is supported by the official Data API.
+  try {
+    const uploadSources: Array<{ playlistId: string; channelId: string; channelName: string }> = [];
+    let channelPageToken = "";
+    let channelPageCount = 0;
+    let channelTotal = 0;
+    const seenChannelPageTokens = new Set<string>();
+
+    for (let page = 0; page < 1000; page++) {
+      const qs = new URLSearchParams({
+        part: "snippet,contentDetails",
+        mine: "true",
+        maxResults: "50",
+        ...(channelPageToken ? { pageToken: channelPageToken } : {}),
+      });
+      const d = await ytOAuthFetch<{
+        nextPageToken?: string;
+        pageInfo?: { totalResults?: number };
+        items?: Array<{
+          id?: string;
+          snippet?: {
+            title?: string;
+          };
+          contentDetails?: {
+            relatedPlaylists?: {
+              uploads?: string;
+            };
+          };
+        }>;
+      }>(`channels?${qs.toString()}`, accessToken, userProxyUrl);
+
+      channelTotal = Math.max(channelTotal, Number(d.pageInfo?.totalResults) || 0);
+      for (const channel of d.items || []) {
+        if (!channel.id) continue;
+        channelPageCount++;
+        const uploadsPlaylistId = channel.contentDetails?.relatedPlaylists?.uploads;
+        if (uploadsPlaylistId) {
+          uploadSources.push({
+            playlistId: uploadsPlaylistId,
+            channelId: channel.id,
+            channelName: channel.snippet?.title || "کانال من",
+          });
+        }
+      }
+
+      if (!d.nextPageToken || seenChannelPageTokens.has(d.nextPageToken)) break;
+      seenChannelPageTokens.add(d.nextPageToken);
+      channelPageToken = d.nextPageToken;
+      if (page === 999) {
+        throw new Error("YouTube channel pagination safety limit reached; uploads snapshot is incomplete.");
+      }
+    }
+
+    if (channelTotal > channelPageCount) {
+      throw new Error(`YouTube reports ${channelTotal} owned channels but only ${channelPageCount} were returned; uploads snapshot is incomplete.`);
+    }
+
+    const uploadMap = new Map<string, YouTubeVideoCard>();
+    for (const source of uploadSources) {
+      let pageToken = "";
+      let playlistEntryCount = 0;
+      let playlistReportedTotal = 0;
+      const seenPageTokens = new Set<string>();
+
+      for (let page = 0; page < 1000; page++) {
+        const qs = new URLSearchParams({
+          part: "snippet,contentDetails",
+          playlistId: source.playlistId,
+          maxResults: "50",
+          ...(pageToken ? { pageToken } : {}),
+        });
+        const d = await ytOAuthFetch<{
+          nextPageToken?: string;
+          pageInfo?: { totalResults?: number };
+          items?: Array<{
+            snippet?: {
+              title?: string;
+              description?: string;
+              publishedAt?: string;
+              channelTitle?: string;
+              videoOwnerChannelTitle?: string;
+              videoOwnerChannelId?: string;
+              thumbnails?: {
+                medium?: { url?: string };
+                high?: { url?: string };
+                default?: { url?: string };
+              };
+              resourceId?: { videoId?: string };
+            };
+            contentDetails?: { videoPublishedAt?: string };
+          }>;
+        }>(`playlistItems?${qs.toString()}`, accessToken, userProxyUrl);
+
+        playlistReportedTotal = Math.max(playlistReportedTotal, Number(d.pageInfo?.totalResults) || 0);
+        const items = d.items || [];
+        playlistEntryCount += items.length;
+        for (const entry of items) {
+          const videoId = entry.snippet?.resourceId?.videoId;
+          if (!videoId || videoId.length !== 11 || uploadMap.has(videoId)) continue;
+          const rawThumbnail =
+            entry.snippet?.thumbnails?.medium?.url ||
+            entry.snippet?.thumbnails?.high?.url ||
+            entry.snippet?.thumbnails?.default?.url ||
+            "";
+          uploadMap.set(videoId, {
+            type: "video",
+            videoId,
+            title: entry.snippet?.title || "ویدیوی آپلودشده",
+            channel: entry.snippet?.videoOwnerChannelTitle || entry.snippet?.channelTitle || source.channelName,
+            channelId: entry.snippet?.videoOwnerChannelId || source.channelId,
+            durationSec: 0,
+            thumbnail: rawThumbnail && proxy
+              ? `${proxy}/api/img?url=${encodeURIComponent(rawThumbnail)}`
+              : rawThumbnail || getThumbnailUrl(videoId, proxy, false),
+            uploadedText: (
+              entry.contentDetails?.videoPublishedAt || entry.snippet?.publishedAt || ""
+            ).slice(0, 10),
+            shortDescription: entry.snippet?.description || "",
+          });
+        }
+
+        if (!d.nextPageToken || seenPageTokens.has(d.nextPageToken)) break;
+        seenPageTokens.add(d.nextPageToken);
+        pageToken = d.nextPageToken;
+        if (page === 999) {
+          throw new Error("YouTube uploads pagination safety limit reached; uploads snapshot is incomplete.");
+        }
+      }
+
+      if (playlistReportedTotal > playlistEntryCount) {
+        throw new Error(
+          `YouTube reports ${playlistReportedTotal} uploaded videos for channel ${source.channelName} but only ${playlistEntryCount} playlist entries were returned.`
+        );
+      }
+    }
+    uploads.push(...uploadMap.values());
+  } catch (e) {
+    if (!apiError) apiError = e instanceof Error ? e.message : String(e);
+  }
+
+  const ok = !apiError || subscriptions.length > 0 || playlists.length > 0 || likedVideos.length > 0 || uploads.length > 0;
   return {
     ok,
     error: apiError || undefined,
@@ -579,6 +775,7 @@ export async function fetchYouTubeOAuthSync(
     syncedAt: Date.now(),
     subscriptions,
     playlists,
+    uploads,
     watchLater: [],
     likedVideos,
     history: [],
@@ -588,6 +785,7 @@ export async function fetchYouTubeOAuthSync(
       subscriptions: subscriptions.length,
       playlists: playlists.length,
       likedVideos: likedVideos.length,
+      uploads: uploads.length,
     },
   };
 }
@@ -601,54 +799,73 @@ export async function fetchYouTubeOAuthPlaylistItems(
   userProxyUrl?: string
 ): Promise<MediaItem[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  try {
-    const qs = new URLSearchParams({
-      part: "snippet,contentDetails",
-      playlistId,
-      maxResults: "50",
-    });
-    const d = await ytOAuthFetch<{
-      items?: Array<{
-        snippet?: {
-          title?: string;
-          videoOwnerChannelTitle?: string;
-          videoOwnerChannelId?: string;
-          resourceId?: { videoId?: string };
-        };
-      }>;
-    }>(`playlistItems?${qs.toString()}`, accessToken, userProxyUrl);
+  const out: MediaItem[] = [];
+  let pageToken = "";
+  const seenPageTokens = new Set<string>();
 
-    const out: MediaItem[] = [];
-    for (const it of d.items || []) {
-      const vid = it.snippet?.resourceId?.videoId;
-      if (!vid || vid.length !== 11) continue;
-      out.push(
-        videoCardToMediaItem(
-          {
-            type: "video",
-            videoId: vid,
-            title: it.snippet?.title || "ویدیو",
-            channel: it.snippet?.videoOwnerChannelTitle || "",
-            channelId: it.snippet?.videoOwnerChannelId || "",
-            durationSec: 0,
-            thumbnail: getThumbnailUrl(vid, proxy, false),
-          },
-          proxy,
-          playlistId
-        )
-      );
+  try {
+    for (let page = 0; page < 1000; page++) {
+      const qs = new URLSearchParams({
+        part: "snippet,contentDetails",
+        playlistId,
+        maxResults: "50",
+        ...(pageToken ? { pageToken } : {}),
+      });
+      const d = await ytOAuthFetch<{
+        nextPageToken?: string;
+        items?: Array<{
+          snippet?: {
+            title?: string;
+            videoOwnerChannelTitle?: string;
+            videoOwnerChannelId?: string;
+            resourceId?: { videoId?: string };
+          };
+        }>;
+      }>(`playlistItems?${qs.toString()}`, accessToken, userProxyUrl);
+
+      for (const it of d.items || []) {
+        const vid = it.snippet?.resourceId?.videoId;
+        if (!vid || vid.length !== 11) continue;
+        out.push(
+          videoCardToMediaItem(
+            {
+              type: "video",
+              videoId: vid,
+              title: it.snippet?.title || "ویدیو",
+              channel: it.snippet?.videoOwnerChannelTitle || "",
+              channelId: it.snippet?.videoOwnerChannelId || "",
+              durationSec: 0,
+              thumbnail: getThumbnailUrl(vid, proxy, false),
+            },
+            proxy,
+            playlistId
+          )
+        );
+      }
+
+      if (!d.nextPageToken || seenPageTokens.has(d.nextPageToken)) break;
+      seenPageTokens.add(d.nextPageToken);
+      pageToken = d.nextPageToken;
     }
-    return out;
   } catch {
-    return [];
+    // Preserve already retrieved pages if a later page fails.
   }
+  return out;
 }
+type YouTubeOAuthActionResult = {
+  ok: boolean;
+  playlistId?: string;
+  reason?: string;
+  addedVideoCount?: number;
+  failedVideoIds?: string[];
+  removedCount?: number;
+};
 
 async function sendYouTubeOAuthAction(
   accessToken: string,
   payload: YouTubeWriteActionPayload,
   userProxyUrl?: string
-): Promise<{ ok: boolean; playlistId?: string }> {
+): Promise<YouTubeOAuthActionResult> {
   try {
     if (payload.action === "like" || payload.action === "unlike") {
       const rating = payload.action === "like" ? "like" : "none";
@@ -660,7 +877,15 @@ async function sendYouTubeOAuthAction(
       );
       return { ok: true };
     }
+
     if (payload.action === "subscribe") {
+      const existing = await ytOAuthFetch<{ items?: Array<{ id?: string }> }>(
+        `subscriptions?part=id&mine=true&forChannelId=${encodeURIComponent(payload.channelId)}`,
+        accessToken,
+        userProxyUrl
+      );
+      if (existing.items?.length) return { ok: true };
+
       await ytOAuthFetch("subscriptions?part=snippet", accessToken, userProxyUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -670,6 +895,7 @@ async function sendYouTubeOAuthAction(
       });
       return { ok: true };
     }
+
     if (payload.action === "unsubscribe") {
       const list = await ytOAuthFetch<{ items?: Array<{ id?: string }> }>(
         `subscriptions?part=id&mine=true&forChannelId=${encodeURIComponent(payload.channelId)}`,
@@ -681,11 +907,33 @@ async function sendYouTubeOAuthAction(
         await ytOAuthFetch(`subscriptions?id=${encodeURIComponent(subId)}`, accessToken, userProxyUrl, {
           method: "DELETE",
         });
-        return { ok: true };
       }
-      return { ok: false };
+      return { ok: true };
     }
+
     if (payload.action === "playlist_add") {
+      let pageToken = "";
+      const seenPageTokens = new Set<string>();
+      for (let page = 0; page < 100; page++) {
+        const qs = new URLSearchParams({
+          part: "snippet",
+          playlistId: payload.playlistId,
+          videoId: payload.videoId,
+          maxResults: "50",
+          ...(pageToken ? { pageToken } : {}),
+        });
+        const existing = await ytOAuthFetch<{
+          nextPageToken?: string;
+          items?: Array<{ snippet?: { resourceId?: { videoId?: string } } }>;
+        }>(`playlistItems?${qs.toString()}`, accessToken, userProxyUrl);
+        if (existing.items?.some((item) => item.snippet?.resourceId?.videoId === payload.videoId)) {
+          return { ok: true };
+        }
+        if (!existing.nextPageToken || seenPageTokens.has(existing.nextPageToken)) break;
+        seenPageTokens.add(existing.nextPageToken);
+        pageToken = existing.nextPageToken;
+      }
+
       await ytOAuthFetch("playlistItems?part=snippet", accessToken, userProxyUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -698,6 +946,41 @@ async function sendYouTubeOAuthAction(
       });
       return { ok: true };
     }
+
+    if (payload.action === "playlist_remove") {
+      const itemIds: string[] = [];
+      let pageToken = "";
+      const seenPageTokens = new Set<string>();
+      for (let page = 0; page < 100; page++) {
+        const qs = new URLSearchParams({
+          part: "id,snippet",
+          playlistId: payload.playlistId,
+          videoId: payload.videoId,
+          maxResults: "50",
+          ...(pageToken ? { pageToken } : {}),
+        });
+        const list = await ytOAuthFetch<{
+          nextPageToken?: string;
+          items?: Array<{ id?: string; snippet?: { resourceId?: { videoId?: string } } }>;
+        }>(`playlistItems?${qs.toString()}`, accessToken, userProxyUrl);
+        for (const item of list.items || []) {
+          if (item.id && item.snippet?.resourceId?.videoId === payload.videoId) {
+            itemIds.push(item.id);
+          }
+        }
+        if (!list.nextPageToken || seenPageTokens.has(list.nextPageToken)) break;
+        seenPageTokens.add(list.nextPageToken);
+        pageToken = list.nextPageToken;
+      }
+
+      for (const itemId of itemIds) {
+        await ytOAuthFetch(`playlistItems?id=${encodeURIComponent(itemId)}`, accessToken, userProxyUrl, {
+          method: "DELETE",
+        });
+      }
+      return { ok: true, removedCount: itemIds.length };
+    }
+
     if (payload.action === "playlist_create") {
       const created = await ytOAuthFetch<{ id?: string }>("playlists?part=snippet,status", accessToken, userProxyUrl, {
         method: "POST",
@@ -708,21 +991,43 @@ async function sendYouTubeOAuthAction(
         }),
       });
       const newPid = created.id || "";
-      if (newPid && payload.videoIds?.length) {
-        for (const vid of payload.videoIds.slice(0, 20)) {
+      if (!newPid) return { ok: false, reason: "YouTube پلی‌لیست را ساخت، اما شناسه‌ای برنگرداند." };
+
+      const videoIds = Array.from(new Set((payload.videoIds || []).filter((id) => /^[a-zA-Z0-9_-]{11}$/.test(id)))).slice(0, 20);
+      let addedVideoCount = 0;
+      const failedVideoIds: string[] = [];
+      for (const videoId of videoIds) {
+        try {
           await ytOAuthFetch("playlistItems?part=snippet", accessToken, userProxyUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              snippet: { playlistId: newPid, resourceId: { kind: "youtube#video", videoId: vid } },
+              snippet: { playlistId: newPid, resourceId: { kind: "youtube#video", videoId } },
             }),
-          }).catch(() => {});
+          });
+          addedVideoCount++;
+        } catch {
+          failedVideoIds.push(videoId);
         }
       }
-      return { ok: Boolean(newPid), playlistId: newPid };
+
+      return {
+        ok: true,
+        playlistId: newPid,
+        addedVideoCount,
+        failedVideoIds,
+        reason: failedVideoIds.length
+          ? `${failedVideoIds.length} ویدیو از ${videoIds.length} ویدیو به پلی‌لیست اضافه نشد.`
+          : undefined,
+      };
     }
-  } catch {}
-  return { ok: false };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error instanceof Error ? error.message : "درخواست به YouTube API ناموفق بود.",
+    };
+  }
+  return { ok: false, reason: "این عملیات در نسخه فعلی پشتیبانی نمی‌شود." };
 }
 
 async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T> {
@@ -731,7 +1036,19 @@ async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T> {
   try {
     // Pure header-free GET -> CORS Simple Request (ZERO OPTIONS preflight -> 2x faster TTFB!)
     const res = await fetch(url, { signal: ctrl.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      const body = await res.clone().json().catch(() => ({}));
+      const detail =
+        body?.message ||
+        body?.reason ||
+        body?.error?.message ||
+        (typeof body?.error === "string" ? body.error : "");
+      throw new Error(
+        detail
+          ? `HTTP ${res.status}: ${String(detail).slice(0, 220)}`
+          : `HTTP ${res.status}`
+      );
+    }
     return (await res.json()) as T;
   } finally {
     window.clearTimeout(id);
@@ -1300,9 +1617,6 @@ export async function fetchWatchDetails(
 }
 
 /**
- * Fetches user's REAL YouTube Watch History (FEhistory) with exact watched percentages & timestamps!
- */
-/**
  * Single-request Turbo Home Feed via Cloudflare Worker (/api/home-feed).
  */
 export async function fetchTurboHomeFeed(
@@ -1385,6 +1699,8 @@ export interface FullYouTubeAccountSyncResult {
   syncedAt?: number;
   subscriptions: YouTubeChannelCard[];
   playlists: YouTubePlaylistCard[];
+  /** Videos in the authenticated channel's system Uploads playlist(s). */
+  uploads: YouTubeVideoCard[];
   watchLater: YouTubeVideoCard[];
   likedVideos: YouTubeVideoCard[];
   history: YouTubeVideoCard[];
@@ -1483,12 +1799,24 @@ export type YouTubeWriteActionPayload =
 export async function sendYouTubeAccountAction(
   payload: YouTubeWriteActionPayload,
   userProxyUrl?: string
-): Promise<{ ok: boolean; playlistId?: string; reason?: string }> {
-  // Official per-user Google YouTube Data API v3 OAuth (100% scalable & private for 1M+ users)
-  const oauthTok = await getYouTubeAccessToken(false).catch(() => null);
-  if (!oauthTok || payload.action === "watch_later_add" || payload.action === "watch_later_remove") {
-    return { ok: false, reason: "oauth_not_connected" };
+): Promise<YouTubeOAuthActionResult> {
+  // The official Data API does not expose the system-managed Watch Later playlist.
+  if (payload.action === "watch_later_add" || payload.action === "watch_later_remove") {
+    return { ok: false, reason: "watch_later_unsupported" };
   }
+
+  // This method is called from an explicit user action, so it may request OAuth consent.
+  let oauthTok: string | null = null;
+  try {
+    oauthTok = await getYouTubeAccessToken(true);
+  } catch (e) {
+    return {
+      ok: false,
+      reason: e instanceof Error ? e.message : "اتصال به حساب یوتیوب انجام نشد.",
+    };
+  }
+  if (!oauthTok) return { ok: false, reason: "oauth_not_connected" };
+
   const oauthRes = await sendYouTubeOAuthAction(oauthTok, payload, userProxyUrl);
   return { ok: Boolean(oauthRes.ok), playlistId: oauthRes.playlistId, reason: oauthRes.reason };
 }
@@ -1510,8 +1838,8 @@ export interface ImportedYouTubeHistoryEntry {
 }
 
 /**
- * Lightning-fast local parser for Google Takeout `watch-history.json` (and plain YouTube URL lists).
- * Runs 100% in browser memory so user's entire past YouTube watch history is recognized immediately.
+ * Parses Google Takeout `watch-history.json` (and plain YouTube URL lists) locally.
+ * Imports up to 2,500 unique entries per file; Takeout history contains no per-video watch percentage.
  */
 export function parseGoogleTakeoutWatchHistory(rawText: string): ImportedYouTubeHistoryEntry[] {
   const seen = new Set<string>();
@@ -1941,9 +2269,18 @@ export async function resolveYouTubePlayable(
         cacheSet(ck, out, 4 * 60 * 1000);
         return out;
       }
-    } catch {}
-    // Do NOT waste another 6s stalling on blocked browser Piped calls if Worker already tried them!
-    return baseFallback;
+    } catch (error) {
+      // Preserve a short diagnostic for the player instead of silently hiding why relay failed.
+      const relayError = error instanceof Error
+        ? error.message.slice(0, 220)
+        : "سرور رله پاسخ قابل پخشی برنگرداند.";
+      return { ...baseFallback, relayError };
+    }
+    // The Worker returned JSON but no playable audio/video/HLS stream.
+    return {
+      ...baseFallback,
+      relayError: "سرور رله برای این ویدیو استریم قابل پخشی برنگرداند؛ ممکن است نوع ویدیو، محدودیت مالک یا دسترسی منطقه‌ای مانع باشد.",
+    };
   }
 
   // Only if NO Cloudflare Worker is configured at all: try public Piped instances
