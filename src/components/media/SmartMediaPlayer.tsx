@@ -556,6 +556,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const playerContainerRef = useRef<HTMLDivElement>(null);
   const portraitLockRequestedRef = useRef(false);
+  const nativeStallTimerRef = useRef<number | null>(null);
+  const nativeStallRecoveryAttemptsRef = useRef(0);
   const hudTimerRef = useRef<number | null>(null);
   const clickTimerRef = useRef<number | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -632,6 +634,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // Unified Cinema HUD, Settings, Subtitles, PiP, Fullscreen, Quick Note
   const [pipActive, setPipActive] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
+  const isPlayerFullscreen = isFullscreen || isPseudoFullscreen;
   const [hudVisible, setHudVisible] = useState(true);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -657,6 +661,24 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const spaceHeldRef = useRef<boolean>(false);
   const suppressStageClickRef = useRef<boolean>(false);
   const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!isPseudoFullscreen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsPseudoFullscreen(false);
+        try { getScreenOrientationLock()?.unlock?.(); } catch {}
+        portraitLockRequestedRef.current = false;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isPseudoFullscreen]);
 
   // Subtitles State — exact YouTube captions + persistent Auto-Translate defaulted ALWAYS to Persian ("fa")!
   const [subtitleTracks, setSubtitleTracks] = useState<YouTubeSubtitleTrack[]>([]);
@@ -852,6 +874,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setBoost2xActive(false);
     setStalledBlackScreen(false);
     if (stallTimerRef.current) { window.clearTimeout(stallTimerRef.current); stallTimerRef.current = null; }
+    if (nativeStallTimerRef.current) { window.clearTimeout(nativeStallTimerRef.current); nativeStallTimerRef.current = null; }
+    nativeStallRecoveryAttemptsRef.current = 0;
     if (forceRelayForVid && forceRelayForVid !== item.videoId) {
       setForceRelayForVid(null);
       setRelayBypassing(false);
@@ -1744,6 +1768,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
       const playerIsFullscreen = Boolean(fsEl && playerContainerRef.current && fsEl === playerContainerRef.current);
       setIsFullscreen(playerIsFullscreen);
+      if (playerIsFullscreen) setIsPseudoFullscreen(false);
       if (!playerIsFullscreen && portraitLockRequestedRef.current) {
         try { getScreenOrientationLock()?.unlock?.(); } catch {}
         portraitLockRequestedRef.current = false;
@@ -1763,6 +1788,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
       if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
       if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
+      if (nativeStallTimerRef.current) window.clearTimeout(nativeStallTimerRef.current);
       if (portraitLockRequestedRef.current) {
         try { getScreenOrientationLock()?.unlock?.(); } catch {}
         portraitLockRequestedRef.current = false;
@@ -1773,30 +1799,56 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const toggleContainerFullscreen = async () => {
     const el = playerContainerRef.current as (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> }) | null;
     if (!el) return;
-    try {
-      const fsEl =
-        document.fullscreenElement ||
-        (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
-      if (fsEl) {
+
+    const fsEl =
+      document.fullscreenElement ||
+      (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
+
+    if (fsEl) {
+      try {
         if (document.exitFullscreen) await document.exitFullscreen();
         else await (document as Document & { webkitExitFullscreen?: () => Promise<void> }).webkitExitFullscreen?.();
-      } else {
-        if (el.requestFullscreen) await el.requestFullscreen();
-        else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
-
-        // Best-effort portrait lock on mobile browsers that support the Screen Orientation API.
-        // Fullscreen remains usable when the browser or operating system rejects orientation locking.
-        const orientation = getScreenOrientationLock();
-        if (orientation?.lock) {
-          try {
-            await orientation.lock("portrait");
-            portraitLockRequestedRef.current = true;
-          } catch {
-            portraitLockRequestedRef.current = false;
-          }
-        }
+      } catch {
+        setIsPseudoFullscreen(false);
       }
-    } catch {}
+      return;
+    }
+
+    if (isPseudoFullscreen) {
+      setIsPseudoFullscreen(false);
+      try { getScreenOrientationLock()?.unlock?.(); } catch {}
+      portraitLockRequestedRef.current = false;
+      return;
+    }
+
+    try {
+      if (el.requestFullscreen) {
+        await el.requestFullscreen();
+      } else if (el.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+      } else {
+        setIsPseudoFullscreen(true);
+      }
+    } catch {
+      // Some mobile and embedded browsers reject element fullscreen. Do not silently do nothing.
+      setIsPseudoFullscreen(true);
+    }
+
+    const enteredNativeFullscreen = Boolean(
+      document.fullscreenElement ||
+      (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement
+    );
+    if (!enteredNativeFullscreen) setIsPseudoFullscreen(true);
+
+    const orientation = getScreenOrientationLock();
+    if (orientation?.lock) {
+      try {
+        await orientation.lock("portrait");
+        portraitLockRequestedRef.current = true;
+      } catch {
+        portraitLockRequestedRef.current = false;
+      }
+    }
   };
 
   const getCurrentSec = (): number => {
@@ -2290,7 +2342,65 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     };
   }, [compact, hasControllablePlayer, adPassThrough, isAdPaused, isAdPlaying, boost2xActive, shortcutsOpen, mpVolume, mpPlaybackRate, useOfficialEmbed, onToggleTheater, subtitleTracks, subtitlesEnabled, ytNativeCcActive, selectedSubCode, captionsFetched]);
 
+  const clearNativeStallRecovery = () => {
+    if (nativeStallTimerRef.current) window.clearTimeout(nativeStallTimerRef.current);
+    nativeStallTimerRef.current = null;
+    nativeStallRecoveryAttemptsRef.current = 0;
+  };
+
+  const scheduleNativeStallRecovery = () => {
+    const el = videoRef.current;
+    if (!el || el.paused || el.ended) return;
+    if (nativeStallTimerRef.current) window.clearTimeout(nativeStallTimerRef.current);
+
+    const stalledAt = el.currentTime;
+    nativeStallTimerRef.current = window.setTimeout(() => {
+      nativeStallTimerRef.current = null;
+      if (el.paused || el.ended || el.currentTime > stalledAt + 0.25) {
+        nativeStallRecoveryAttemptsRef.current = 0;
+        return;
+      }
+
+      const safeSec = Math.max(0, Math.floor(el.currentTime || curTimeRef.current || resumeStartRef.current || 0));
+      resumeStartRef.current = safeSec;
+      curTimeRef.current = safeSec;
+      nativeStallRecoveryAttemptsRef.current += 1;
+
+      // First recovery: restart HLS loading at the last known position.
+      if (useHlsPlayback && hlsRef.current && nativeStallRecoveryAttemptsRef.current === 1) {
+        try { hlsRef.current.startLoad(); } catch {}
+        scheduleNativeStallRecovery();
+        return;
+      }
+
+      // If HLS is still stalled, switch to the direct video stream.
+      if (useHlsPlayback && ytStream?.videoUrl) {
+        setPreferHls(false);
+        setSelectedQualityUrl(ytStream.videoUrl);
+        return;
+      }
+
+      // Try the next known muxed format before resolving the entire stream again.
+      const nextFallback = ytStream?.fallbackVideoUrls?.[fallbackIdx];
+      if (isYouTube && nextFallback) {
+        setFallbackIdx((index) => index + 1);
+        setPreferHls(false);
+        setSelectedQualityUrl(nextFallback);
+        return;
+      }
+
+      // Re-resolve once with cache bypass while preserving the last good second.
+      if (isYouTube && nativeStallRecoveryAttemptsRef.current <= 2) {
+        setReloadTick((tick) => tick + 1);
+        return;
+      }
+
+      setErrorMsg("اتصال استریم ناپایدار است. موقعیت پخش حفظ شده؛ اتصال شبکه را بررسی و دوباره تلاش کن.");
+    }, 5500);
+  };
+
   const handleNativeTimeUpdate = (el: HTMLMediaElement) => {
+    clearNativeStallRecovery();
     const cur = el.currentTime || 0;
     const dur = el.duration || item.durationSec || 0;
     curTimeRef.current = cur;
@@ -2402,7 +2512,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       onTouchStart={bumpHud}
       className={clsx(
         "sb-player-shell relative rounded-2xl overflow-hidden border border-line bg-black shadow-xl select-none",
-        isFullscreen
+        isPseudoFullscreen && "sb-player-pseudo-fullscreen",
+        isPlayerFullscreen
           ? "w-screen h-screen rounded-none border-0"
           : compact
           ? "min-h-[180px]"
@@ -2677,7 +2788,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   try { e.currentTarget.currentTime = resumeStartRef.current; } catch {}
                 }
               }}
-              onPlay={() => setMediaPlaying(true)}
+              onPlay={() => {
+                if (nativeStallTimerRef.current) window.clearTimeout(nativeStallTimerRef.current);
+                nativeStallTimerRef.current = null;
+                nativeStallRecoveryAttemptsRef.current = 0;
+                setMediaPlaying(true);
+              }}
+              onWaiting={scheduleNativeStallRecovery}
+              onStalled={scheduleNativeStallRecovery}
+              onPlaying={() => {
+                if (nativeStallTimerRef.current) window.clearTimeout(nativeStallTimerRef.current);
+                nativeStallTimerRef.current = null;
+                nativeStallRecoveryAttemptsRef.current = 0;
+                setMediaPlaying(true);
+              }}
               onPause={(e) => {
                 setMediaPlaying(false);
                 if (item.videoId && e.currentTarget.currentTime > 1.5) {
@@ -2715,7 +2839,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 }
               }}
               className={clsx(
-                "w-full h-full object-contain bg-black cursor-pointer",
+                "w-full h-full bg-black cursor-pointer",
+                isPlayerFullscreen ? "object-cover" : "object-contain",
                 useHlsPlayback && mpAudioOnly && "opacity-0 pointer-events-none"
               )}
             >
@@ -2783,7 +2908,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           <div
             className="relative z-10 w-full h-full overflow-hidden bg-black"
             style={
-              isFullscreen
+              isPlayerFullscreen
                 ? { width: "100%", height: "100%", maxWidth: "none", aspectRatio: "auto" }
                 : theaterMode
                 ? { aspectRatio: "16 / 9", height: "100%", maxWidth: "100%" }
@@ -2814,8 +2939,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               style={
                 adPassThrough
                   ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
-                  : isFullscreen
-                  ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }
+                  : isPlayerFullscreen
+                  ? { position: "absolute", left: "50%", top: "50%", width: "max(100vw, 177.7778dvh)", height: "max(100dvh, 56.25vw)", transform: "translate(-50%, -50%)", pointerEvents: "none" }
                   : {
                       position: "absolute",
                       left: 0,
@@ -2890,7 +3015,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 onMouseMove={bumpHud}
                 className={clsx(
                   "absolute inset-0 z-20",
-                  isFullscreen && !hudVisible ? "cursor-none" : "cursor-pointer"
+                  isPlayerFullscreen && !hudVisible ? "cursor-none" : "cursor-pointer"
                 )}
               />
             )}
@@ -2927,7 +3052,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         enabled={subtitlesEnabled && !pipActive && !adPassThrough}
         size={subtitleSize}
         bgStyle={subtitleBg}
-        isFullscreen={isFullscreen}
+        isFullscreen={isPlayerFullscreen}
         controlsVisible={hudVisible}
         curTimeRef={curTimeRef}
         curTimeUpdatedAtRef={curTimeUpdatedAtRef}
@@ -3633,7 +3758,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
-              {onToggleFocusCinema && !compact && !isFullscreen && (
+              {onToggleFocusCinema && !compact && !isPlayerFullscreen && (
                 <button
                   type="button"
                   onClick={onToggleFocusCinema}
@@ -3647,7 +3772,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
-              {onToggleTheater && !compact && !isFullscreen && (
+              {onToggleTheater && !compact && !isPlayerFullscreen && (
                 <button
                   type="button"
                   onClick={onToggleTheater}
@@ -3665,10 +3790,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={toggleContainerFullscreen}
-                  title={isFullscreen ? "خروج از تمام‌صفحه (F)" : "تمام‌صفحه کامل (F)"}
+                  title={isPlayerFullscreen ? "خروج از تمام‌صفحه (F)" : "تمام‌صفحه کامل (F)"}
                   className="w-8 h-8 rounded-full hover:bg-white/15 text-white/90 hover:text-white inline-flex items-center justify-center transition"
                 >
-                  {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                  {isPlayerFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
                 </button>
               )}
             </div>
