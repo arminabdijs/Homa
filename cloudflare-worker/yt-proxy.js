@@ -2223,7 +2223,10 @@ function normalizeIdentifier(raw) {
 async function consumeAuthRateLimit(env, request, scope, limit, windowSeconds, subject = "") {
   if (!env?.SB_KV) return true;
   const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-  const material = `${scope}: ${clientIp}: ${String(subject || "").slice(0, 120)}`;
+  const identity = scope.endsWith("-id") && subject
+    ? `subject:${String(subject).slice(0, 120)}`
+    : `ip:${clientIp}`;
+  const material = `${scope}:${identity}`;
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material)));
   const windowId = Math.floor(Date.now() / (windowSeconds * 1000));
   const key = `rl:auth:${scope}:${windowId}:${b64urlEncode(digest).slice(0, 32)}`;
