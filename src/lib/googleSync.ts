@@ -787,16 +787,27 @@ export async function signInGoogle(): Promise<GoogleProfile | null> {
       if (grantedDriveScope) {
         await pullAndReconcile(false, false);
       }
-      if (bridged.ok || grantedDriveScope) {
-        emitStatus("synced", "همگام‌سازی ابری و یوتیوب فعال");
+      if (bridged.ok || grantedDriveScope || grantedYouTubeScope) {
+        const connectedCapabilities = [
+          bridged.ok ? "حساب ابری مدار" : "",
+          grantedDriveScope ? "Google Drive" : "",
+          grantedYouTubeScope ? "مجوز YouTube Data API" : "",
+        ].filter(Boolean);
+        emitStatus("synced", connectedCapabilities.join(" · "));
+        const statusText = [
+          bridged.ok ? "حساب ابری مدار" : "",
+          grantedDriveScope ? "همگام‌سازی Google Drive" : "",
+          grantedYouTubeScope ? "دسترسی YouTube API" : "",
+        ].filter(Boolean);
         callbacks?.onToast(
-          grantedYouTubeScope
-            ? `خوش آمدید ${profile.name}! همگام‌سازی ابری، درایو و اکانت یوتیوب هم‌زمان فعال شدند.`
-            : `خوش آمدید ${profile.name}! همگام‌سازی ابری روی همه دستگاه‌ها فعال شد.`
+          `خوش آمدید ${profile.name}! ${statusText.join(" و ")} فعال شد.`
         );
       } else {
-        emitStatus("synced", "ورود با گوگل انجام شد");
-        callbacks?.onToast(`خوش آمدید ${profile.name}!`);
+        emitStatus("synced", "ورود گوگل انجام شد؛ مجوز Drive و YouTube یا سرویس ابری فعال نیست");
+        callbacks?.onToast(
+          `خوش آمدید ${profile.name}! ورود انجام شد، اما هنوز مجوز Drive/YouTube یا حساب ابری فعال نشده است.`,
+          "warn"
+        );
       }
     }
     return profile;
