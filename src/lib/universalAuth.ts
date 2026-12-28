@@ -384,7 +384,7 @@ export function logoutUniversalAccount(silent = false) {
   }
 }
 
-export async function pushUniversalCloudNow(force = false) {
+export async function pushUniversalCloudNow(force = false, keepalive = false) {
   const session = getUniversalSession();
   if (!cbs || !session || session.user.mode !== "cloud" || !session.token) return;
   const base = getApiBase();
@@ -405,28 +405,59 @@ export async function pushUniversalCloudNow(force = false) {
     const statePayload = cloudPassphrase
       ? await encryptPayload(JSON.stringify(state), cloudPassphrase)
       : state;
-
-    const { res, data } = await fetchJsonWithTimeout(`${base}/api/cloud/state`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.token}`,
-      },
-      body: JSON.stringify({ state: statePayload, dayTag: todayKey().replaceAll("/", "-") }),
+    const body = JSON.stringify({
+      state: statePayload,
+      dayTag: todayKey().replaceAll("/", "-"),
     });
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.token}`,
+    };
+
+    let res: Response;
+    let data: Record<string, unknown> = {};
+    if (keepalive) {
+      // On mobile, pagehide/visibilitychange may freeze the page before a debounce fires.
+      // Keepalive requests are limited in size by browsers, so use them for compact snapshots.
+      const bodyBytes = new TextEncoder().encode(body).byteLength;
+      res = await fetch(`${base}/api/cloud/state`, {
+        method: "PUT",
+        headers,
+        body,
+        keepalive: bodyBytes <= 60 * 1024,
+      });
+      data = await res.clone().json().catch(() => ({}));
+    } else {
+      const response = await fetchJsonWithTimeout(`${base}/api/cloud/state`, {
+        method: "PUT",
+        headers,
+        body,
+      });
+      res = response.res;
+      data = response.data || {};
+    }
 
     if (res.status === 401) {
       emit("disconnected", "نشست منقضی شد؛ مجدداً وارد شوید");
       return;
     }
-    if (!res.ok) throw new Error(data?.message || "خطا در ذخیره ابری");
+    if (!res.ok) throw new Error(String(data?.message || "خطا در ذخیره ابری"));
 
     lastUploadedHash = contentHash;
     localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
     emit("synced", "همگام‌سازی ابری سراسری فعال");
   } catch (err) {
-    emit("error", err instanceof Error ? err.message : "خطا در همگام‌سازی ابری");
+    emit("error", err instanceof Error ? err.message : "خطا در ذخیره ابری");
   }
+}
+
+/** Cancel a queued debounce and start the latest cloud-state write immediately. */
+export async function flushUniversalCloudNow(keepalive = false) {
+  if (pushTimer !== null) {
+    window.clearTimeout(pushTimer);
+    pushTimer = null;
+  }
+  await pushUniversalCloudNow(false, keepalive);
 }
 
 export function scheduleUniversalPush() {
