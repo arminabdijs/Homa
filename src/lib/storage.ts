@@ -716,24 +716,26 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
         const lVal = L.youtubeWatchProgress?.[vid];
         if (!lVal) {
           merged[vid] = rVal;
-        } else {
-          const newer = (rVal.watchedAt || 0) >= (lVal.watchedAt || 0) ? rVal : lVal;
-          const completed = Boolean(lVal.completed || rVal.completed);
-          const durationSec = Math.max(Number(lVal.durationSec) || 0, Number(rVal.durationSec) || 0);
-          const progressSec = Math.max(Number(newer.progressSec) || 0, completed ? Math.max(Number(lVal.progressSec) || 0, Number(rVal.progressSec) || 0) : 0);
-          const percentWatched = completed
-            ? 100
-            : Math.max(Number(lVal.percentWatched) || 0, Number(rVal.percentWatched) || 0);
-          merged[vid] = {
-            ...newer,
-            videoId: vid,
-            durationSec,
-            progressSec,
-            percentWatched,
-            completed,
-            watchedAt: Math.max(Number(lVal.watchedAt) || 0, Number(rVal.watchedAt) || 0),
-          };
+          continue;
         }
+
+        // A newer playback session supersedes an older completion state (for example, replaying
+        // a previously completed video from the beginning). Do not merge completion with OR.
+        const newer = (rVal.watchedAt || 0) >= (lVal.watchedAt || 0) ? rVal : lVal;
+        const older = newer === rVal ? lVal : rVal;
+        merged[vid] = {
+          ...older,
+          ...newer,
+          videoId: vid,
+          durationSec: Number(newer.durationSec) || Number(older.durationSec) || 0,
+          progressSec: Math.max(0, Number(newer.progressSec) || 0),
+          percentWatched: newer.completed
+            ? 100
+            : Math.max(0, Number(newer.percentWatched) || 0),
+          completed: Boolean(newer.completed),
+          fromYouTubeImport: Boolean(lVal.fromYouTubeImport || rVal.fromYouTubeImport),
+          watchedAt: Number(newer.watchedAt) || 0,
+        };
       }
       return merged;
     })(),
