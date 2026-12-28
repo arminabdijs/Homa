@@ -345,6 +345,23 @@ test("cloud state is isolated between two authenticated accounts", async () => {
   assert.equal((await json(readB)).state.privateNote, "B-only");
 });
 
+test("auth endpoints reject oversized request bodies before doing account work", async () => {
+  const kv = new MemoryKV();
+  const response = await worker.fetch(
+    makeRequest("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        identifier: "payload-limit@example.test",
+        password: "A".repeat(17_000),
+      }),
+    }),
+    { SB_KV: kv },
+    {}
+  );
+  assert.equal(response.status, 413);
+  assert.equal(await kv.get("user:payload-limit@example.test"), null);
+});
+
 test("invalid JWT signing configuration does not leave an orphaned account", async () => {
   const kv = new MemoryKV();
   const response = await worker.fetch(
