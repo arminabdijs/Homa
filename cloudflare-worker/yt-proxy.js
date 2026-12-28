@@ -69,6 +69,28 @@ function authRateLimitResponse(request, retryAfterSeconds) {
   return response;
 }
 
+async function parseLimitedJsonBody(request, maxBytes = 16 * 1024) {
+  const contentLength = Number(request.headers.get("Content-Length") || 0);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    return { ok: false, status: 413, body: null };
+  }
+
+  const raw = await request.text();
+  if (new TextEncoder().encode(raw).byteLength > maxBytes) {
+    return { ok: false, status: 413, body: null };
+  }
+
+  try {
+    const body = JSON.parse(raw);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return { ok: false, status: 400, body: null };
+    }
+    return { ok: true, status: 200, body };
+  } catch {
+    return { ok: false, status: 400, body: null };
+  }
+}
+
 function isAllowedHost(rawUrl, extraHost = "") {
   try {
     const u = new URL(rawUrl);
@@ -2420,7 +2442,16 @@ export default {
         if (!(await consumeAuthRateLimit(env, request, "register-ip", 8, 3600))) {
           return authRateLimitResponse(request, 3600);
         }
-        const body = await request.json().catch(() => ({}));
+        const parsedBody = await parseLimitedJsonBody(request, 16 * 1024);
+        if (!parsedBody.ok) {
+          return jsonResponse(
+            { error: parsedBody.status === 413 ? "PAYLOAD_TOO_LARGE" : "INVALID_JSON", message: "بدنهٔ درخواست ثبت‌نام معتبر نیست یا بیش از حد بزرگ است." },
+            request,
+            parsedBody.status,
+            0
+          );
+        }
+        const body = parsedBody.body;
         const identifier = normalizeIdentifier(body.identifier || body.email || body.username);
         const password = String(body.password || "");
         const displayName = String(body.displayName || "").trim() || identifier.split("@")[0];
@@ -2475,7 +2506,16 @@ export default {
         if (!(await consumeAuthRateLimit(env, request, "login-ip", 30, 900))) {
           return authRateLimitResponse(request, 900);
         }
-        const body = await request.json().catch(() => ({}));
+        const parsedBody = await parseLimitedJsonBody(request, 16 * 1024);
+        if (!parsedBody.ok) {
+          return jsonResponse(
+            { error: parsedBody.status === 413 ? "PAYLOAD_TOO_LARGE" : "INVALID_JSON", message: "بدنهٔ درخواست ورود معتبر نیست یا بیش از حد بزرگ است." },
+            request,
+            parsedBody.status,
+            0
+          );
+        }
+        const body = parsedBody.body;
         const identifier = normalizeIdentifier(body.identifier || body.email || body.username);
         const password = String(body.password || "");
         if (!identifier || !password) {
@@ -2527,9 +2567,21 @@ export default {
         if (!(await consumeAuthRateLimit(env, request, "google-ip", 20, 900))) {
           return authRateLimitResponse(request, 900);
         }
-        const body = await request.json().catch(() => ({}));
+        const parsedBody = await parseLimitedJsonBody(request, 16 * 1024);
+        if (!parsedBody.ok) {
+          return jsonResponse(
+            { error: parsedBody.status === 413 ? "PAYLOAD_TOO_LARGE" : "INVALID_JSON", message: "بدنهٔ درخواست Google OAuth معتبر نیست یا بیش از حد بزرگ است." },
+            request,
+            parsedBody.status,
+            0
+          );
+        }
+        const body = parsedBody.body;
         const credential = String(body.credential || "").trim();
         const accessToken = String(body.accessToken || "").trim();
+        if (credential.length > 8192 || accessToken.length > 8192) {
+          return jsonResponse({ error: "TOKEN_TOO_LARGE", message: "توکن ورودی Google بیش از حد مجاز طولانی است." }, request, 400, 0);
+        }
         let info = null;
 
         if (credential && credential.split(".").length === 3) {
