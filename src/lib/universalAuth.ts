@@ -112,9 +112,15 @@ async function hashLocalPassword(
   existingSalt?: string,
   iterations = 150_000
 ): Promise<{ passwordHash: string; passwordSalt: string; passwordIterations: number }> {
+  if (!Number.isInteger(iterations) || iterations < 100_000 || iterations > 1_000_000) {
+    throw new Error("پارامتر امنیتی حساب محلی معتبر نیست.");
+  }
   const salt = existingSalt
     ? decodeBase64Url(existingSalt)
     : crypto.getRandomValues(new Uint8Array(16));
+  if (salt.byteLength !== 16) {
+    throw new Error("نمک رمزنگاری حساب محلی معتبر نیست.");
+  }
   const keyMaterial = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(password),
@@ -179,11 +185,11 @@ export async function registerUniversalAccount(input: {
   const password = input.password;
   const displayName = (input.displayName || "").trim() || identifier.split("@")[0];
 
-  if (identifier.length < 3) {
-    return { ok: false, message: "نام کاربری یا ایمیل باید حداقل ۳ کاراکتر باشد." };
+  if (identifier.length < 3 || identifier.length > 100) {
+    return { ok: false, message: "نام کاربری یا ایمیل باید بین ۳ تا ۱۰۰ کاراکتر باشد." };
   }
-  if (password.length < 8) {
-    return { ok: false, message: "رمز عبور باید حداقل ۸ کاراکتر باشد." };
+  if (password.length < 8 || password.length > 1024) {
+    return { ok: false, message: "رمز عبور باید بین ۸ تا ۱۰۲۴ کاراکتر باشد." };
   }
 
   const base = getApiBase();
@@ -251,6 +257,9 @@ export async function loginUniversalAccount(input: {
   if (!identifier || !password) {
     return { ok: false, message: "نام کاربری/ایمیل و رمز عبور را وارد کنید." };
   }
+  if (identifier.length > 100 || password.length > 1024) {
+    return { ok: false, message: "طول نام کاربری یا رمز عبور بیش از حد مجاز است." };
+  }
 
   const base = getApiBase();
   if (base && navigator.onLine) {
@@ -281,13 +290,28 @@ export async function loginUniversalAccount(input: {
   if (!rec) {
     return { ok: false, message: "حسابی با این مشخصات پیدا نشد. لطفاً ابتدا ثبت‌نام کنید." };
   }
-  if (rec.passwordSalt && rec.passwordIterations) {
-    const verified = await hashLocalPassword(password, rec.passwordSalt, rec.passwordIterations);
+  if (rec.passwordSalt || rec.passwordIterations) {
+    if (
+      !rec.passwordSalt ||
+      !Number.isInteger(rec.passwordIterations) ||
+      (rec.passwordIterations as number) < 100_000 ||
+      (rec.passwordIterations as number) > 1_000_000 ||
+      !/^[A-Za-z0-9_-]{22}$/.test(rec.passwordSalt)
+    ) {
+      return { ok: false, message: "اطلاعات رمزنگاری این حساب محلی خراب است؛ از نسخهٔ پشتیبان استفاده کنید." };
+    }
+
+    let verified: Awaited<ReturnType<typeof hashLocalPassword>>;
+    try {
+      verified = await hashLocalPassword(password, rec.passwordSalt, rec.passwordIterations);
+    } catch {
+      return { ok: false, message: "اعتبارسنجی رمز عبور این حساب محلی ممکن نشد." };
+    }
     if (!constantTimeStringEquals(verified.passwordHash, rec.passwordHash)) {
       return { ok: false, message: "رمز عبور اشتباه است." };
     }
 
-    // Upgrade old/local hashes to the current work factor after a successful login.
+    // Upgrade older valid local hashes to the current work factor after a successful login.
     if (rec.passwordIterations < 150_000) {
       accounts[identifier] = { ...rec, ...(await hashLocalPassword(password)) };
       saveLocalAccounts(accounts);
