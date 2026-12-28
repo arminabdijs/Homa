@@ -1616,12 +1616,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           hls.destroy();
           hlsRef.current = null;
           if (ytStream?.videoUrl && preferHls) {
+            // HLS failed on this browser/network; make one progressive MP4 attempt.
             setPreferHls(false);
             setSelectedQualityUrl(ytStream.videoUrl);
             return;
           }
-          setYtStream((prev) =>
-            prev ? { ...prev, source: "direct-embed", videoUrl: undefined, audioUrl: undefined, hlsUrl: undefined } : prev
+          setErrorMsg(
+            "استریم تطبیقی روی این دستگاه یا شبکه قابل دریافت نیست. اتصال را بررسی کنید و دوباره تلاش کنید."
           );
         });
 
@@ -2774,8 +2775,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   return;
                 }
                 if (isYouTube) {
-                  setYtStream((prev) =>
-                    prev ? { ...prev, source: "direct-embed", videoUrl: undefined, audioUrl: undefined, hlsUrl: undefined } : prev
+                  setErrorMsg(
+                    "استریم مستقیم ویدیو هم قابل پخش نبود. اتصال را بررسی کنید یا از دکمه تلاش مجدد استفاده کنید."
                   );
                 } else {
                   setErrorMsg("پخش ویدیو با خطا مواجه شد.");
