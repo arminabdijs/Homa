@@ -136,6 +136,8 @@ export interface ResolvedYouTubeStream {
   subtitles?: Array<{ label: string; code: string; url: string }>;
   related?: YouTubeVideoCard[];
   embedUrl: string;
+  /** A concise explanation when the relay could not resolve a playable stream. */
+  relayError?: string;
 }
 
 // =========================================================================
@@ -1034,7 +1036,19 @@ async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T> {
   try {
     // Pure header-free GET -> CORS Simple Request (ZERO OPTIONS preflight -> 2x faster TTFB!)
     const res = await fetch(url, { signal: ctrl.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      const body = await res.clone().json().catch(() => ({}));
+      const detail =
+        body?.message ||
+        body?.reason ||
+        body?.error?.message ||
+        (typeof body?.error === "string" ? body.error : "");
+      throw new Error(
+        detail
+          ? `HTTP ${res.status}: ${String(detail).slice(0, 220)}`
+          : `HTTP ${res.status}`
+      );
+    }
     return (await res.json()) as T;
   } finally {
     window.clearTimeout(id);
@@ -2255,9 +2269,18 @@ export async function resolveYouTubePlayable(
         cacheSet(ck, out, 4 * 60 * 1000);
         return out;
       }
-    } catch {}
-    // Do NOT waste another 6s stalling on blocked browser Piped calls if Worker already tried them!
-    return baseFallback;
+    } catch (error) {
+      // Preserve a short diagnostic for the player instead of silently hiding why relay failed.
+      const relayError = error instanceof Error
+        ? error.message.slice(0, 220)
+        : "سرور رله پاسخ قابل پخشی برنگرداند.";
+      return { ...baseFallback, relayError };
+    }
+    // The Worker returned JSON but no playable audio/video/HLS stream.
+    return {
+      ...baseFallback,
+      relayError: "سرور رله برای این ویدیو استریم قابل پخشی برنگرداند؛ ممکن است نوع ویدیو، محدودیت مالک یا دسترسی منطقه‌ای مانع باشد.",
+    };
   }
 
   // Only if NO Cloudflare Worker is configured at all: try public Piped instances
