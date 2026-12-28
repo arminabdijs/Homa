@@ -1432,9 +1432,6 @@ export async function fetchWatchDetails(
 }
 
 /**
- * Fetches user's REAL YouTube Watch History (FEhistory) with exact watched percentages & timestamps!
- */
-/**
  * Single-request Turbo Home Feed via Cloudflare Worker (/api/home-feed).
  */
 export async function fetchTurboHomeFeed(
