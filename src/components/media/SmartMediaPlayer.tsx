@@ -558,6 +558,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const portraitLockRequestedRef = useRef(false);
   const nativeStallTimerRef = useRef<number | null>(null);
   const nativeStallRecoveryAttemptsRef = useRef(0);
+  const nativeStallRecoveryVideoKeyRef = useRef("");
   const hudTimerRef = useRef<number | null>(null);
   const clickTimerRef = useRef<number | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -875,7 +876,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setStalledBlackScreen(false);
     if (stallTimerRef.current) { window.clearTimeout(stallTimerRef.current); stallTimerRef.current = null; }
     if (nativeStallTimerRef.current) { window.clearTimeout(nativeStallTimerRef.current); nativeStallTimerRef.current = null; }
-    nativeStallRecoveryAttemptsRef.current = 0;
+    const currentRecoveryVideoKey = `${item.id}_${item.videoId || ""}`;
+    if (nativeStallRecoveryVideoKeyRef.current !== currentRecoveryVideoKey) {
+      nativeStallRecoveryVideoKeyRef.current = currentRecoveryVideoKey;
+      nativeStallRecoveryAttemptsRef.current = 0;
+    }
     if (forceRelayForVid && forceRelayForVid !== item.videoId) {
       setForceRelayForVid(null);
       setRelayBypassing(false);
