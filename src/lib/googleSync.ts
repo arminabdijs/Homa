@@ -150,6 +150,7 @@ export function wasYouTubeScopeGranted(): boolean {
   }
 }
 let gisLoaded = false;
+let gisLoadPromise: Promise<boolean> | null = null;
 let pushTimer: number | null = null;
 let lastPullAt = 0;
 let lastUploadedHash = "";
@@ -212,24 +213,47 @@ function emitStatus(status: SyncStatus, message: string) {
 }
 
 function loadGisScript(): Promise<boolean> {
-  if (gisLoaded && window.google?.accounts?.oauth2) return Promise.resolve(true);
-  return new Promise((resolve) => {
-    if (!navigator.onLine) return resolve(false);
-    const existing = document.querySelector<HTMLScriptElement>(`script[src="${GIS_SCRIPT_URL}"]`);
-    if (existing) {
-      if (window.google?.accounts?.oauth2) { gisLoaded = true; return resolve(true); }
-      existing.addEventListener("load", () => { gisLoaded = true; resolve(true); }, { once: true });
-      existing.addEventListener("error", () => resolve(false), { once: true });
-      return;
+  if (window.google?.accounts?.oauth2) {
+    gisLoaded = true;
+    return Promise.resolve(true);
+  }
+  if (!navigator.onLine) return Promise.resolve(false);
+  if (gisLoadPromise) return gisLoadPromise;
+
+  gisLoadPromise = new Promise<boolean>((resolve) => {
+    let settled = false;
+    let timeoutId: number | null = null;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      gisLoaded = ok && Boolean(window.google?.accounts?.oauth2);
+      resolve(gisLoaded);
+    };
+
+    let script = document.querySelector<HTMLScriptElement>(`script[src="${GIS_SCRIPT_URL}"]`);
+    const created = !script;
+    if (!script) {
+      script = document.createElement("script");
+      script.src = GIS_SCRIPT_URL;
+      script.async = true;
+      script.defer = true;
     }
-    const s = document.createElement("script");
-    s.src = GIS_SCRIPT_URL;
-    s.async = true;
-    s.defer = true;
-    s.onload = () => { gisLoaded = true; resolve(true); };
-    s.onerror = () => resolve(false);
-    document.head.appendChild(s);
+
+    script.addEventListener("load", () => finish(true), { once: true });
+    script.addEventListener("error", () => finish(false), { once: true });
+    timeoutId = window.setTimeout(
+      () => finish(Boolean(window.google?.accounts?.oauth2)),
+      12000
+    );
+
+    if (created) document.head.appendChild(script);
+    else if (window.google?.accounts?.oauth2) finish(true);
+  }).finally(() => {
+    gisLoadPromise = null;
   });
+
+  return gisLoadPromise;
 }
 
 let tokenClientScope = "";
@@ -252,42 +276,75 @@ async function ensureTokenClient(scopeStr = GOOGLE_BASIC_SCOPES): Promise<TokenC
 
 function requestToken(promptMode = "", scopeStr = GOOGLE_BASIC_SCOPES): Promise<string> {
   if (activeAuthPromise) return activeAuthPromise;
-  activeAuthPromise = new Promise<string>(async (resolve, reject) => {
-    const client = await ensureTokenClient(scopeStr);
-    if (!client) {
-      activeAuthPromise = null;
-      return reject(new Error("دسترسی به accounts.google.com از این شبکه ممکن نیست. از «حساب کاربری مدار» استفاده کنید که از هر کشوری بدون VPN کار می‌کند."));
-    }
-    client.callback = (resp) => {
-      activeAuthPromise = null;
-      if (resp.error || !resp.access_token) {
-        return reject(new Error(resp.error_description || resp.error || "ورود با گوگل تکمیل نشد."));
+
+  let requestPromise: Promise<string>;
+  requestPromise = (async () => {
+    try {
+      const client = await ensureTokenClient(scopeStr);
+      if (!client) {
+        throw new Error(
+          "دسترسی به accounts.google.com از این شبکه ممکن نیست. اتصال گوگل را دوباره بررسی کنید یا از حساب ابری مدار استفاده کنید."
+        );
       }
-      accessToken = resp.access_token;
-      tokenExpiresAt = Date.now() + (Number(resp.expires_in) || 3500) * 1000 - 60000;
-      grantedDriveScope = typeof resp.scope === "string"
-        ? resp.scope.includes("drive.appdata")
-        : true;
-      const ytOk = typeof resp.scope === "string"
-        ? resp.scope.includes("youtube.readonly") || resp.scope.includes("/auth/youtube")
-        : false;
-      if (ytOk) setYouTubeScopeState(true);
-      else grantedYouTubeScope = false;
-      saveSessionToken(accessToken, tokenExpiresAt, grantedDriveScope, grantedYouTubeScope);
-      resolve(accessToken);
-    };
-    client.error_callback = (err) => {
-      activeAuthPromise = null;
-      reject(new Error(err?.message || "پنجره ورود گوگل بسته شد."));
-    };
-    const storedEmail = getStoredProfile()?.email;
-    const opts: { prompt?: string; hint?: string } = { prompt: promptMode };
-    if (storedEmail && !promptMode.includes("select_account")) {
-      opts.hint = storedEmail;
+
+      return await new Promise<string>((resolve, reject) => {
+        let settled = false;
+        const finish = (error?: Error, token?: string) => {
+          if (settled) return;
+          settled = true;
+          if (error) reject(error);
+          else resolve(token || "");
+        };
+
+        client.callback = (resp) => {
+          if (resp.error || !resp.access_token) {
+            finish(new Error(resp.error_description || resp.error || "ورود با گوگل تکمیل نشد."));
+            return;
+          }
+
+          accessToken = resp.access_token;
+          tokenExpiresAt = Date.now() + (Number(resp.expires_in) || 3500) * 1000 - 60000;
+
+          const returnedScopes = typeof resp.scope === "string"
+            ? resp.scope.split(/\s+/).filter(Boolean)
+            : [];
+          // Treat an omitted scope list conservatively; never claim an unverified permission.
+          grantedDriveScope = returnedScopes.includes(DRIVE_APPDATA_SCOPE);
+          const ytScopes = [
+            YOUTUBE_FULL_SCOPE,
+            "https://www.googleapis.com/auth/youtube.readonly",
+            "https://www.googleapis.com/auth/youtube.force-ssl",
+          ];
+          grantedYouTubeScope = returnedScopes.some((scope) => ytScopes.includes(scope));
+          setYouTubeScopeState(grantedYouTubeScope);
+          saveSessionToken(accessToken, tokenExpiresAt, grantedDriveScope, grantedYouTubeScope);
+          finish(undefined, accessToken);
+        };
+
+        client.error_callback = (err) => {
+          finish(new Error(err?.message || "پنجره ورود گوگل بسته شد."));
+        };
+
+        const storedEmail = getStoredProfile()?.email;
+        const opts: { prompt?: string; hint?: string } = {};
+        if (promptMode) opts.prompt = promptMode;
+        if (storedEmail && !promptMode.includes("select_account")) {
+          opts.hint = storedEmail;
+        }
+
+        try {
+          client.requestAccessToken(opts);
+        } catch (error) {
+          finish(error instanceof Error ? error : new Error("درخواست مجوز گوگل ناموفق بود."));
+        }
+      });
+    } finally {
+      if (activeAuthPromise === requestPromise) activeAuthPromise = null;
     }
-    client.requestAccessToken(opts);
-  });
-  return activeAuthPromise;
+  })();
+
+  activeAuthPromise = requestPromise;
+  return requestPromise;
 }
 
 async function getValidToken(interactive = false, forceConsent = false): Promise<string | null> {
