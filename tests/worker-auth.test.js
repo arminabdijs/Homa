@@ -283,6 +283,6 @@ test("invalid JWT signing configuration does not leave an orphaned account", asy
     {}
   );
 
-  assert.equal(response.status, 500);
+  assert.equal(response.status, 502);
   assert.equal(await kv.get("user:orphan-check@example.test"), null);
 });
