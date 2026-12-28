@@ -491,6 +491,22 @@ input[type="range"].sb-range::-webkit-slider-thumb {
   }
 }
 
+/* Rotate a landscape source into the full available portrait-phone viewport when the
+   browser does not support Screen Orientation locking. The stage itself becomes 16:9. */
+.sb-player-shell.sb-player-pseudo-fullscreen.sb-player-landscape-pseudo-fullscreen {
+  inset: auto !important;
+  left: 50% !important;
+  top: 50% !important;
+  right: auto !important;
+  bottom: auto !important;
+  width: 100dvh !important;
+  height: 100dvw !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  transform: translate(-50%, -50%) rotate(90deg) !important;
+  transform-origin: center center !important;
+}
+
 /* Sleek visible horizontal X-axis scrollbar for category tags, tracks & mixes rails */
 .sb-x-scroll {
   scrollbar-width: thin;
