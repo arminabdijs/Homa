@@ -711,7 +711,6 @@ export async function fetchYouTubeOAuthSync(
               resourceId?: { videoId?: string };
             };
             contentDetails?: { videoPublishedAt?: string };
-            };
           }>;
         }>(`playlistItems?${qs.toString()}`, accessToken, userProxyUrl);
 
