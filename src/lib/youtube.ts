@@ -453,6 +453,7 @@ export async function fetchYouTubeOAuthSync(
   const subscriptions: YouTubeChannelCard[] = [];
   const playlists: YouTubePlaylistCard[] = [];
   const likedVideos: YouTubeVideoCard[] = [];
+  const uploads: YouTubeVideoCard[] = [];
   let apiError = "";
 
   // 1. Fetch every page of the authenticated user's subscriptions.
@@ -619,7 +620,149 @@ export async function fetchYouTubeOAuthSync(
     }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
-  const ok = !apiError || subscriptions.length > 0 || playlists.length > 0 || likedVideos.length > 0;
+  // 4. Fetch videos from each authenticated channel's system Uploads playlist.
+  // This is distinct from private watch history and is supported by the official Data API.
+  let uploadTotal = 0;
+  try {
+    const uploadSources: Array<{ playlistId: string; channelId: string; channelName: string }> = [];
+    let channelPageToken = "";
+    let channelPageCount = 0;
+    let channelTotal = 0;
+    const seenChannelPageTokens = new Set<string>();
+
+    for (let page = 0; page < 1000; page++) {
+      const qs = new URLSearchParams({
+        part: "snippet,contentDetails",
+        mine: "true",
+        maxResults: "50",
+        ...(channelPageToken ? { pageToken: channelPageToken } : {}),
+      });
+      const d = await ytOAuthFetch<{
+        nextPageToken?: string;
+        pageInfo?: { totalResults?: number };
+        items?: Array<{
+          id?: string;
+          snippet?: {
+            title?: string;
+          };
+          contentDetails?: {
+            relatedPlaylists?: {
+              uploads?: string;
+            };
+          };
+        }>;
+      }>(`channels?${qs.toString()}`, accessToken, userProxyUrl);
+
+      channelTotal = Math.max(channelTotal, Number(d.pageInfo?.totalResults) || 0);
+      for (const channel of d.items || []) {
+        if (!channel.id) continue;
+        channelPageCount++;
+        const uploadsPlaylistId = channel.contentDetails?.relatedPlaylists?.uploads;
+        if (uploadsPlaylistId) {
+          uploadSources.push({
+            playlistId: uploadsPlaylistId,
+            channelId: channel.id,
+            channelName: channel.snippet?.title || "کانال من",
+          });
+        }
+      }
+
+      if (!d.nextPageToken || seenChannelPageTokens.has(d.nextPageToken)) break;
+      seenChannelPageTokens.add(d.nextPageToken);
+      channelPageToken = d.nextPageToken;
+      if (page === 999) {
+        throw new Error("YouTube channel pagination safety limit reached; uploads snapshot is incomplete.");
+      }
+    }
+
+    if (channelTotal > channelPageCount) {
+      throw new Error(`YouTube reports ${channelTotal} owned channels but only ${channelPageCount} were returned; uploads snapshot is incomplete.`);
+    }
+
+    const uploadMap = new Map<string, YouTubeVideoCard>();
+    for (const source of uploadSources) {
+      let pageToken = "";
+      let playlistEntryCount = 0;
+      let playlistReportedTotal = 0;
+      const seenPageTokens = new Set<string>();
+
+      for (let page = 0; page < 1000; page++) {
+        const qs = new URLSearchParams({
+          part: "snippet,contentDetails",
+          playlistId: source.playlistId,
+          maxResults: "50",
+          ...(pageToken ? { pageToken } : {}),
+        });
+        const d = await ytOAuthFetch<{
+          nextPageToken?: string;
+          pageInfo?: { totalResults?: number };
+          items?: Array<{
+            snippet?: {
+              title?: string;
+              description?: string;
+              publishedAt?: string;
+              channelTitle?: string;
+              videoOwnerChannelTitle?: string;
+              videoOwnerChannelId?: string;
+              thumbnails?: {
+                medium?: { url?: string };
+                high?: { url?: string };
+                default?: { url?: string };
+              };
+              resourceId?: { videoId?: string };
+            };
+          }>;
+        }>(`playlistItems?${qs.toString()}`, accessToken, userProxyUrl);
+
+        playlistReportedTotal = Math.max(playlistReportedTotal, Number(d.pageInfo?.totalResults) || 0);
+        const items = d.items || [];
+        playlistEntryCount += items.length;
+        for (const entry of items) {
+          const videoId = entry.snippet?.resourceId?.videoId;
+          if (!videoId || videoId.length !== 11 || uploadMap.has(videoId)) continue;
+          const rawThumbnail =
+            entry.snippet?.thumbnails?.medium?.url ||
+            entry.snippet?.thumbnails?.high?.url ||
+            entry.snippet?.thumbnails?.default?.url ||
+            "";
+          uploadMap.set(videoId, {
+            type: "video",
+            videoId,
+            title: entry.snippet?.title || "ویدیوی آپلودشده",
+            channel: entry.snippet?.videoOwnerChannelTitle || entry.snippet?.channelTitle || source.channelName,
+            channelId: entry.snippet?.videoOwnerChannelId || source.channelId,
+            durationSec: 0,
+            thumbnail: rawThumbnail && proxy
+              ? `${proxy}/api/img?url=${encodeURIComponent(rawThumbnail)}`
+              : rawThumbnail || getThumbnailUrl(videoId, proxy, false),
+            uploadedText: entry.snippet?.publishedAt
+              ? entry.snippet.publishedAt.slice(0, 10)
+              : "",
+            shortDescription: entry.snippet?.description || "",
+          });
+        }
+
+        if (!d.nextPageToken || seenPageTokens.has(d.nextPageToken)) break;
+        seenPageTokens.add(d.nextPageToken);
+        pageToken = d.nextPageToken;
+        if (page === 999) {
+          throw new Error("YouTube uploads pagination safety limit reached; uploads snapshot is incomplete.");
+        }
+      }
+
+      uploadTotal += playlistReportedTotal;
+      if (playlistReportedTotal > playlistEntryCount) {
+        throw new Error(
+          `YouTube reports ${playlistReportedTotal} uploaded videos for channel ${source.channelName} but only ${playlistEntryCount} playlist entries were returned.`
+        );
+      }
+    }
+    uploads.push(...uploadMap.values());
+  } catch (e) {
+    if (!apiError) apiError = e instanceof Error ? e.message : String(e);
+  }
+
+  const ok = !apiError || subscriptions.length > 0 || playlists.length > 0 || likedVideos.length > 0 || uploads.length > 0;
   return {
     ok,
     error: apiError || undefined,
@@ -631,6 +774,7 @@ export async function fetchYouTubeOAuthSync(
     syncedAt: Date.now(),
     subscriptions,
     playlists,
+    uploads,
     watchLater: [],
     likedVideos,
     history: [],
@@ -640,6 +784,7 @@ export async function fetchYouTubeOAuthSync(
       subscriptions: subscriptions.length,
       playlists: playlists.length,
       likedVideos: likedVideos.length,
+      uploads: uploads.length,
     },
   };
 }
