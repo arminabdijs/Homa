@@ -636,7 +636,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [pipActive, setPipActive] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
-  const [forceLandscapePseudoFullscreen, setForceLandscapePseudoFullscreen] = useState(false);
+  const [needsLandscapeHint, setNeedsLandscapeHint] = useState(false);
   const isPlayerFullscreen = isFullscreen || isPseudoFullscreen;
   const [playerStageSize, setPlayerStageSize] = useState({ width: 0, height: 0 });
   const iframeFitWidth = Math.min(playerStageSize.width, playerStageSize.height * (16 / 9));
@@ -700,7 +700,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setIsPseudoFullscreen(false);
-        setForceLandscapePseudoFullscreen(false);
+        setNeedsLandscapeHint(false);
         try { getScreenOrientationLock()?.unlock?.(); } catch {}
         portraitLockRequestedRef.current = false;
       }
@@ -1884,7 +1884,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
     if (isPseudoFullscreen) {
       setIsPseudoFullscreen(false);
-      setForceLandscapePseudoFullscreen(false);
+      setNeedsLandscapeHint(false);
       try { getScreenOrientationLock()?.unlock?.(); } catch {}
       portraitLockRequestedRef.current = false;
       return;
@@ -1924,24 +1924,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     }
 
-    // If the source is landscape but the phone cannot rotate into landscape,
-    // rotate the fullscreen canvas instead. This preserves every frame pixel.
+    // A landscape source cannot fill a portrait viewport without cropping.
+    // Prefer a real OS orientation lock; if it is rejected, preserve the whole frame
+    // and show a prompt to rotate the handset instead of rotating/cropping the video.
     const portraitViewport = window.innerHeight > window.innerWidth;
-    if (targetOrientation === "landscape" && portraitViewport && !orientationLocked) {
-      if (enteredNativeFullscreen) {
-        try {
-          if (document.exitFullscreen) await document.exitFullscreen();
-          else await (document as Document & { webkitExitFullscreen?: () => Promise<void> }).webkitExitFullscreen?.();
-        } catch {}
-        enteredNativeFullscreen = false;
-        setIsFullscreen(false);
-      }
-      setIsPseudoFullscreen(true);
-      setForceLandscapePseudoFullscreen(true);
-    } else {
-      setForceLandscapePseudoFullscreen(false);
-      if (!enteredNativeFullscreen) setIsPseudoFullscreen(true);
-    }
+    setNeedsLandscapeHint(targetOrientation === "landscape" && portraitViewport && !orientationLocked);
+    if (!enteredNativeFullscreen) setIsPseudoFullscreen(true);
   };
 
   const getCurrentSec = (): number => {
@@ -2617,7 +2605,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       className={clsx(
         "sb-player-shell relative rounded-2xl overflow-hidden border border-line bg-black shadow-xl select-none",
         isPseudoFullscreen && "sb-player-pseudo-fullscreen",
-        forceLandscapePseudoFullscreen && "sb-player-landscape-pseudo-fullscreen",
         isPlayerFullscreen
           ? "w-screen h-screen rounded-none border-0"
           : compact
