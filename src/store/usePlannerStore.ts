@@ -52,6 +52,7 @@ import { fetchYouTubeOAuthSync, sendYouTubeAccountAction, videoCardToMediaItem, 
 import { decryptPayload, isEncryptedEnvelope, safeJsonParse } from "../lib/security";
 
 const TIMER_STORAGE_KEY = "sb_os_v2_timer";
+const pendingYouTubeAccountActions = new Set<string>();
 
 function saveTimerSnapshot(t: TimerState) {
   try {
@@ -318,9 +319,9 @@ interface PlannerStore {
   updateMediaItemNotes: (playlistId: string | null, itemId: string, notes: string) => void;
   recordYouTubeHistory: (item: MediaItem) => void;
   clearYouTubeHistory: () => void;
-  toggleYouTubeSubscription: (channel: { channelId: string; name: string; avatar?: string; verified?: boolean }) => void;
+  toggleYouTubeSubscription: (channel: { channelId: string; name: string; avatar?: string; verified?: boolean }) => Promise<void>;
   toggleWatchLater: (item: MediaItem) => void;
-  toggleYouTubeLike: (item: MediaItem) => void;
+  toggleYouTubeLike: (item: MediaItem) => Promise<void>;
   toggleYouTubeInterest: (topic: string) => void;
   toggleSavedYouTubePlaylist: (pl: { playlistId: string; title: string; channel?: string; thumbnail?: string; videosCount?: number }) => void;
   recordVideoWatchProgress: (videoId: string, progressSec: number, durationSec: number) => void;
@@ -1802,32 +1803,64 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       commit((d) => { d.youtubeHistory = []; }, { undoLabel: "پاکسازی تاریخچه پخش" });
       get().addToast("تاریخچه پخش پاک شد.", { canUndo: true });
     },
-    toggleYouTubeSubscription(channel) {
-      if (!channel.channelId) return;
-      const exists = get().data.youtubeSubscriptions.some((c) => c.channelId === channel.channelId);
-      const now = Date.now();
-      commit((d) => {
-        if (exists) {
-          d.youtubeSubscriptions = d.youtubeSubscriptions.filter((c) => c.channelId !== channel.channelId);
-          d.deletedIds = { ...(d.deletedIds || {}), [channel.channelId]: now };
-        } else {
-          const entry: YouTubeSubscription = {
-            id: channel.channelId,
-            channelId: channel.channelId,
-            name: channel.name || "کانال یوتیوب",
-            avatar: channel.avatar,
-            verified: channel.verified,
-            subscribedAt: now,
-            updatedAt: now,
-          };
-          d.youtubeSubscriptions = [entry, ...d.youtubeSubscriptions];
+    async toggleYouTubeSubscription(channel) {
+      const channelId = channel.channelId;
+      if (!channelId) return;
+
+      const lockKey = `subscription:${channelId}`;
+      if (pendingYouTubeAccountActions.has(lockKey)) return;
+      pendingYouTubeAccountActions.add(lockKey);
+
+      const wasSubscribed = get().data.youtubeSubscriptions.some((item) => item.channelId === channelId);
+      try {
+        const result = await sendYouTubeAccountAction(
+          { action: wasSubscribed ? "unsubscribe" : "subscribe", channelId },
+          get().data.settings.ytProxyUrl
+        );
+        if (!result.ok) {
+          const detail = result.reason && result.reason !== "oauth_not_connected" ? ` (${result.reason})` : "";
+          get().addToast(
+            `تغییر عضویت در یوتیوب انجام نشد. حساب را متصل کنید و دوباره تلاش کنید.${detail}`,
+            { type: "warn" }
+          );
+          return;
         }
-      });
-      get().addToast(exists ? `عضویت در «${channel.name}» لغو شد و در یوتیوب ثبت گردید.` : `در کانال «${channel.name}» عضو شدید و در یوتیوب ثبت گردید.`);
-      sendYouTubeAccountAction(
-        { action: exists ? "unsubscribe" : "subscribe", channelId: channel.channelId },
-        get().data.settings.ytProxyUrl
-      ).catch(() => {});
+
+        const now = Date.now();
+        commit((d) => {
+          const currentlySubscribed = d.youtubeSubscriptions.some((item) => item.channelId === channelId);
+          if (wasSubscribed) {
+            if (currentlySubscribed) {
+              d.youtubeSubscriptions = d.youtubeSubscriptions.filter((item) => item.channelId !== channelId);
+            }
+            d.deletedIds = { ...(d.deletedIds || {}), [channelId]: now };
+          } else if (!currentlySubscribed) {
+            const entry: YouTubeSubscription = {
+              id: channelId,
+              channelId,
+              name: channel.name || "کانال یوتیوب",
+              avatar: channel.avatar,
+              verified: channel.verified,
+              subscribedAt: now,
+              updatedAt: now,
+            };
+            d.youtubeSubscriptions = [entry, ...d.youtubeSubscriptions];
+            if (d.deletedIds) delete d.deletedIds[channelId];
+          }
+        });
+        get().addToast(
+          wasSubscribed
+            ? `عضویت در «${channel.name}» در حساب یوتیوب لغو شد.`
+            : `عضویت در «${channel.name}» در حساب یوتیوب ثبت شد.`
+        );
+      } catch (error) {
+        get().addToast(
+          error instanceof Error ? error.message : "تغییر عضویت در یوتیوب ناموفق بود.",
+          { type: "warn" }
+        );
+      } finally {
+        pendingYouTubeAccountActions.delete(lockKey);
+      }
     },
 
     toggleWatchLater(item) {
@@ -1843,34 +1876,60 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           d.youtubeWatchLater = [{ ...item, updatedAt: now }, ...d.youtubeWatchLater];
         }
       });
-      get().addToast(exists ? "از «تماشای بعدی» حذف شد و در یوتیوب ثبت گردید." : "به «تماشای بعدی» اضافه شد و در یوتیوب ثبت گردید.");
-      if (item.videoId) {
-        sendYouTubeAccountAction(
-          { action: exists ? "watch_later_remove" : "watch_later_add", videoId: item.videoId },
-          get().data.settings.ytProxyUrl
-        ).catch(() => {});
-      }
+      get().addToast(
+        exists
+          ? "از فهرست تماشای بعدی مدار حذف شد."
+          : "به فهرست تماشای بعدی مدار اضافه شد. این فهرست با Watch Later رسمی یوتیوب همگام نمی‌شود."
+      );
     },
 
-    toggleYouTubeLike(item) {
-      const key = item.videoId || item.id;
-      const exists = get().data.youtubeLikedVideos.some((x) => (x.videoId || x.id) === key);
-      const now = Date.now();
-      commit((d) => {
-        if (exists) {
-          const removed = d.youtubeLikedVideos.find((x) => (x.videoId || x.id) === key);
-          d.youtubeLikedVideos = d.youtubeLikedVideos.filter((x) => (x.videoId || x.id) !== key);
-          if (removed) d.deletedIds = { ...(d.deletedIds || {}), [removed.id]: now };
-        } else {
-          d.youtubeLikedVideos = [{ ...item, updatedAt: now }, ...d.youtubeLikedVideos];
-        }
-      });
-      get().addToast(exists ? "لایک ویدیو برداشته شد و در یوتیوب ثبت گردید." : "ویدیو پسندیده شد و در یوتیوب ثبت گردید.");
-      if (item.videoId) {
-        sendYouTubeAccountAction(
-          { action: exists ? "unlike" : "like", videoId: item.videoId },
+    async toggleYouTubeLike(item) {
+      const videoId = item.videoId;
+      if (!videoId) {
+        get().addToast("شناسه ویدیوی یوتیوب معتبر نیست.", { type: "warn" });
+        return;
+      }
+
+      const lockKey = `like:${videoId}`;
+      if (pendingYouTubeAccountActions.has(lockKey)) return;
+      pendingYouTubeAccountActions.add(lockKey);
+
+      const wasLiked = get().data.youtubeLikedVideos.some((entry) => entry.videoId === videoId);
+      try {
+        const result = await sendYouTubeAccountAction(
+          { action: wasLiked ? "unlike" : "like", videoId },
           get().data.settings.ytProxyUrl
-        ).catch(() => {});
+        );
+        if (!result.ok) {
+          const detail = result.reason && result.reason !== "oauth_not_connected" ? ` (${result.reason})` : "";
+          get().addToast(
+            `ثبت لایک در حساب یوتیوب انجام نشد. حساب را متصل کنید و دوباره تلاش کنید.${detail}`,
+            { type: "warn" }
+          );
+          return;
+        }
+
+        const now = Date.now();
+        commit((d) => {
+          const currentlyLiked = d.youtubeLikedVideos.some((entry) => entry.videoId === videoId);
+          if (wasLiked) {
+            if (currentlyLiked) {
+              const removed = d.youtubeLikedVideos.find((entry) => entry.videoId === videoId);
+              d.youtubeLikedVideos = d.youtubeLikedVideos.filter((entry) => entry.videoId !== videoId);
+              if (removed) d.deletedIds = { ...(d.deletedIds || {}), [removed.id]: now };
+            }
+          } else if (!currentlyLiked) {
+            d.youtubeLikedVideos = [{ ...item, updatedAt: now }, ...d.youtubeLikedVideos];
+          }
+        });
+        get().addToast(wasLiked ? "لایک ویدیو از حساب یوتیوب برداشته شد." : "ویدیو در حساب یوتیوب لایک شد.");
+      } catch (error) {
+        get().addToast(
+          error instanceof Error ? error.message : "ثبت لایک در یوتیوب ناموفق بود.",
+          { type: "warn" }
+        );
+      } finally {
+        pendingYouTubeAccountActions.delete(lockKey);
       }
     },
 
@@ -1952,13 +2011,17 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
               progressSec: 0,
               durationSec: 0,
               watchedAt: e.watchedAt,
-              completed: true,
+              completed: false,
               fromYouTubeImport: true,
             };
             addedCount++;
           } else {
+            // Takeout confirms that a video appeared in history, not how much of it was watched.
             d.youtubeWatchProgress[e.videoId].fromYouTubeImport = true;
-            d.youtubeWatchProgress[e.videoId].completed = true;
+            d.youtubeWatchProgress[e.videoId].watchedAt = Math.max(
+              d.youtubeWatchProgress[e.videoId].watchedAt || 0,
+              e.watchedAt
+            );
           }
           if (!existingHistIds.has(e.videoId) && newHistItems.length < 120) {
             existingHistIds.add(e.videoId);
@@ -2339,7 +2402,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       });
 
       const addedHistory = get().syncYouTubeWatchedCards(
-        [...(res.history || []), ...(res.homeVideos || []), ...(res.watchLater || []), ...(res.likedVideos || [])],
+        [...(res.history || []), ...(res.homeVideos || []), ...(res.watchLater || [])],
         true
       );
       return { addedSubs, addedPlaylists, addedHistory };
