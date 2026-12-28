@@ -22,4 +22,4 @@ export const PUBLIC_INVIDIOUS_INSTANCES = [
 
 /** Optional independent playback sync API. Empty means the current app remains unchanged until deployment. */
 const envSync = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_SYNC_ENGINE_URL;
-export const SITE_SYNC_ENGINE_URL = (envSync || "").trim().replace(/\\\/+$/, "");
+export const SITE_SYNC_ENGINE_URL = (envSync || "").trim().replace(/\/+$/, "");
