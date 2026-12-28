@@ -2590,10 +2590,9 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         }
       });
 
-      const addedHistory = get().syncYouTubeWatchedCards(
-        [...(res.history || []), ...(res.homeVideos || []), ...(res.watchLater || [])],
-        true
-      );
+      // Only the history source may populate watch history. Recommendations and Watch Later
+      // are separate collections and must never be treated as evidence of playback.
+      const addedHistory = get().syncYouTubeWatchedCards(res.history || [], true);
       return { addedSubs, addedPlaylists, addedHistory };
     },
 
