@@ -1840,6 +1840,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const playerIsFullscreen = Boolean(fsEl && playerContainerRef.current && fsEl === playerContainerRef.current);
       setIsFullscreen(playerIsFullscreen);
       if (playerIsFullscreen) setIsPseudoFullscreen(false);
+      else setNeedsLandscapeHint(false);
       if (!playerIsFullscreen && portraitLockRequestedRef.current) {
         try { getScreenOrientationLock()?.unlock?.(); } catch {}
         portraitLockRequestedRef.current = false;
