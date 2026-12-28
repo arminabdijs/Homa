@@ -122,8 +122,10 @@ async function hashLocalPassword(
     false,
     ["deriveBits"]
   );
+  const saltForCrypto = new Uint8Array(salt.byteLength);
+  saltForCrypto.set(salt);
   const derived = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt, iterations },
+    { name: "PBKDF2", hash: "SHA-256", salt: saltForCrypto.buffer, iterations },
     keyMaterial,
     256
   );
