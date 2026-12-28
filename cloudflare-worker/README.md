@@ -44,6 +44,7 @@ Never put AUTH_SECRET, Cloudflare API tokens, service credentials, or other priv
 
 - Cloud registration/login requires the SB_KV binding. Without it, the API returns KV_NOT_BOUND; the browser can still create an explicitly local-only account, but it does not sync to another device.
 - Google Identity sign-in proves identity and can create a cloud session. It does not by itself grant Google Drive or YouTube API scopes. The user must separately grant OAuth permissions for those products.
+- The YouTube OAuth access token is a per-browser/session credential and is not copied through cloud sync. Each device that needs direct YouTube API access must complete its own Google/YouTube consent flow.
 - The Worker uses KV for cloud state and rate limiting. KV is eventually consistent and does not provide an atomic compare-and-swap transaction. Concurrent writes from multiple devices can still race. For strict conflict-free multi-device writes, move the state endpoint to a Durable Object or a transactional database such as D1 with an appropriate revision/merge design.
 - Keep backups of the KV namespace. Losing it also loses the stored accounts, state, snapshots, Google subject mapping, and generated JWT signing secret.
 
