@@ -1010,7 +1010,7 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
 
             <button
               type="button"
-              title={savedWL ? "حذف از تماشای بعدی" : "تماشای بعدی"}
+              title={savedWL ? "حذف از تماشای بعدی مدار" : "ذخیره برای تماشای بعدی در مدار"}
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleWatchLater(v);
@@ -3198,7 +3198,7 @@ export const YouTubeView: React.FC = () => {
                   ["subscriptions", "اشتراک‌ها", Tv, unreadSubsCount],
                   ["liked", "لایک‌ها", Heart, 0],
                   ["myPlaylists", "پلی‌لیست‌ها", ListVideo, 0],
-                  ["watchLater", "تماشای بعدی", Clock, 0],
+                  ["watchLater", "بعداً در مدار", Clock, 0],
                   ["history", "تاریخچه", History, 0],
                 ] as Array<[YtPage, string, React.FC<{ className?: string }>, number]>
               ).map(([id, label, Icon, badgeCount]) => (
@@ -3392,7 +3392,7 @@ export const YouTubeView: React.FC = () => {
                         : `کشف تصادفی${randomTopics.length ? ` · ${randomTopics.join(" · ")}` : ""}`}
                     </span>
                     <span className="px-2 py-0.5 rounded-full bg-ok-soft text-ok text-[10px] font-bold">
-                      {ytMode === "direct" ? "همگام آنی با تاریخچه یوتیوب" : "ریلی بدون تبلیغ"}
+                      {ytMode === "direct" ? "پخش یوتیوب · ثبت پیشرفت در مدار" : "ریلی بدون تبلیغ"}
                     </span>
                     {unreadSubsCount > 0 && (
                       <button
@@ -6181,6 +6181,9 @@ export const YouTubeView: React.FC = () => {
          ========================================================= */}
       {page === "watchLater" && (
         <section className="flex flex-col gap-4">
+          <p className="text-xs text-ink-3 leading-6">
+            این فهرست «تماشای بعدی مدار» است و با Watch Later رسمی یوتیوب همگام نمی‌شود؛ API رسمی یوتیوب دسترسی به آن فهرست سیستمی را نمی‌دهد.
+          </p>
           {data.youtubeWatchLater.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
               {data.youtubeWatchLater.map((it) =>
