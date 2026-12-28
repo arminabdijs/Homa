@@ -467,7 +467,7 @@ input[type="range"].sb-range::-webkit-slider-thumb {
   }
 }
 
-/* Fixed-position fullscreen fallback for mobile browsers without element Fullscreen API. */
+/* Fixed-position fullscreen fallback for mobile browsers. */
 .sb-player-shell.sb-player-pseudo-fullscreen {
   position: fixed !important;
   inset: 0 !important;
@@ -486,10 +486,10 @@ input[type="range"].sb-range::-webkit-slider-thumb {
   transform-origin: center center;
 }
 
-/* Rotate the entire player UI into a true landscape canvas on portrait phones. */
+/* Swap dimensions before rotating so the whole player becomes landscape. */
 @media (orientation: portrait) {
   .sb-player-shell.sb-player-pseudo-fullscreen {
-    width: 100dvh !important;
+    width: 100vh !important;
     height: 100vw !important;
     min-height: 100vw !important;
     max-height: 100vw !important;
@@ -505,17 +505,14 @@ input[type="range"].sb-range::-webkit-slider-thumb {
 @supports (height: 100dvh) {
   .sb-player-shell.sb-player-pseudo-fullscreen {
     height: 100dvh !important;
-    min-height: 100dvh !important;
   }
-}
-
-/* Keep the rotated canvas landscape-sized even when dynamic viewport rules apply. */
-@media (orientation: portrait) {
-  .sb-player-shell.sb-player-pseudo-fullscreen {
-    width: 100dvh !important;
-    height: 100vw !important;
-    min-height: 100vw !important;
-    max-height: 100vw !important;
+  @media (orientation: portrait) {
+    .sb-player-shell.sb-player-pseudo-fullscreen {
+      width: 100dvh !important;
+      height: 100vw !important;
+      min-height: 100vw !important;
+      max-height: 100vw !important;
+    }
   }
 }
 
