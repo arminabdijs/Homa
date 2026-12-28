@@ -45,6 +45,8 @@ export const WelcomeOnboarding: React.FC = () => {
         setIdentifier("");
         setPassword("");
       }
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : "ورود یا ساخت حساب با خطا مواجه شد.");
     } finally {
       setSubmitting(false);
     }
@@ -54,7 +56,12 @@ export const WelcomeOnboarding: React.FC = () => {
     setErrorMsg("");
     setLoadingGoogle(true);
     try {
-      await connectGoogleAccount();
+      const connected = await connectGoogleAccount();
+      if (!connected) {
+        setErrorMsg("اتصال گوگل کامل نشد. وضعیت اتصال و مجوزها را بررسی کنید.");
+      }
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : "ورود با گوگل ناموفق بود.");
     } finally {
       setLoadingGoogle(false);
     }
@@ -86,7 +93,7 @@ export const WelcomeOnboarding: React.FC = () => {
             {isFirstVisit ? "به مدار خوش آمدید" : "ورود به حساب"}
           </h2>
           <p className="text-xs text-ink-2 leading-6 max-w-xs">
-            اتصال گوگل، مجوزهای یوتیوب و همگام‌سازی بین دستگاه‌ها پس از تأیید دسترسی‌ها و پیکربندی سرویس ابری فعال می‌شوند.
+            برای همگام‌سازی بین دستگاه‌ها باید حساب ابری مدار فعال باشد؛ مجوز یوتیوب برای خواندن اشتراک‌ها و مدیریت لایک‌ها جداگانه بررسی می‌شود.
           </p>
         </div>
 
@@ -98,7 +105,7 @@ export const WelcomeOnboarding: React.FC = () => {
           className="w-full h-11 px-4 rounded-xl bg-ink-1 text-app hover:opacity-90 font-bold text-xs sm:text-[13px] inline-flex items-center justify-center gap-2.5 shadow-md transition disabled:opacity-60"
         >
           {loadingGoogle ? <Loader2 className="w-4 h-4 animate-spin" /> : <GoogleLogo className="w-4 h-4" />}
-          <span>{loadingGoogle ? "در حال ورود و همگام‌سازی یوتیوب و درایو..." : "ادامه با گوگل (همگام‌سازی کامل + یوتیوب)"}</span>
+          <span>{loadingGoogle ? "در حال اتصال به گوگل..." : "ادامه با گوگل"}</span>
         </button>
 
         <div className="flex items-center gap-3 text-[11px] text-ink-3">
