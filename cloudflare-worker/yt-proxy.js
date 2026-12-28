@@ -2481,6 +2481,9 @@ export default {
         if (!identifier || !password) {
           return jsonResponse({ error: "MISSING_FIELDS", message: "نام کاربری/ایمیل و رمز عبور را وارد کنید." }, request, 400, 0);
         }
+        if (identifier.length > 100 || password.length > 1024) {
+          return jsonResponse({ error: "INVALID_FIELDS", message: "طول نام کاربری یا رمز عبور بیش از حد مجاز است." }, request, 400, 0);
+        }
         if (!(await consumeAuthRateLimit(env, request, "login-id", 12, 900, identifier))) {
           return authRateLimitResponse(request, 900);
         }
