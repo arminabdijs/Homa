@@ -38,6 +38,10 @@ jobs:
           else npm install; fi
       - name: Type-check
         run: npm run typecheck
+      - name: Check Cloudflare Worker syntax
+        run: npm run check:worker
+      - name: Test Cloudflare Worker auth and cloud state
+        run: npm run test:worker
       - name: Build static site
         working-directory: .
         shell: bash
