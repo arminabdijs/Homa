@@ -144,6 +144,41 @@ function formatYtQualityLabel(code: string): string {
   return YT_QUALITY_LABELS[code] || code;
 }
 
+function chooseInitialProgressiveUrl(stream: ResolvedYouTubeStream): string {
+  const candidates = (stream.qualities || [])
+    .filter((quality) => quality.url && quality.hasAudio)
+    .map((quality) => ({
+      ...quality,
+      height: Number(quality.label.match(/\\d+/)?.[0]) || 0,
+    }))
+    .filter((quality) => quality.height > 0)
+    .sort((a, b) => a.height - b.height);
+
+  if (!candidates.length) {
+    return stream.videoUrl || stream.qualities?.[0]?.url || "";
+  }
+
+  const connection = (navigator as Navigator & {
+    connection?: { effectiveType?: string; saveData?: boolean };
+  }).connection;
+  const connectionType = String(connection?.effectiveType || "").toLowerCase();
+  const compactDisplay = window.matchMedia("(max-width: 767px)").matches;
+  const maxHeight = connection?.saveData
+    ? 360
+    : /(^|-)2g/.test(connectionType)
+      ? 360
+      : /(^|-)3g/.test(connectionType)
+        ? 480
+        : /(^|-)4g/.test(connectionType)
+          ? 720
+          : compactDisplay
+            ? 720
+            : 1080;
+
+  const suitable = candidates.filter((quality) => quality.height <= maxHeight);
+  return (suitable[suitable.length - 1] || candidates[0]).url;
+}
+
 function loadSavedYtQuality(): string {
   try {
     const v = localStorage.getItem(YT_PREF_QUALITY_KEY);
@@ -965,8 +1000,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (preResolvedStream.hlsUrl) {
           // Prefer adaptive HLS when available; it can select a suitable bitrate on each device.
           setPreferHls(true);
-        } else if (preResolvedStream.videoUrl) {
-          setSelectedQualityUrl(preResolvedStream.videoUrl);
+        } else if (preResolvedStream.videoUrl || preResolvedStream.qualities?.length) {
+          setSelectedQualityUrl(chooseInitialProgressiveUrl(preResolvedStream));
         }
         setLoading(false);
         return;
@@ -996,8 +1031,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (resolved.hlsUrl) {
             // Use HLS first so bitrate adapts to connection and display size.
             setPreferHls(true);
-          } else if (resolved.videoUrl) {
-            setSelectedQualityUrl(resolved.videoUrl);
+          } else if (resolved.videoUrl || resolved.qualities?.length) {
+            setSelectedQualityUrl(chooseInitialProgressiveUrl(resolved));
           }
           onResolvedStream?.(resolved);
         })
