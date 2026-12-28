@@ -453,7 +453,6 @@ const PlayerTimeAndChapter: React.FC<{
         </span>
       )}
     </div>
-
   );
 };
 
@@ -465,7 +464,6 @@ const BilingualSubtitleOverlay: React.FC<{
   textColor: SubtitleColor;
   isFullscreen: boolean;
   controlsVisible: boolean;
-  nativeEmbedBar?: boolean;
   curTimeRef: React.RefObject<number>;
   curTimeUpdatedAtRef: React.RefObject<number>;
   playing: boolean;
@@ -480,7 +478,6 @@ const BilingualSubtitleOverlay: React.FC<{
   textColor,
   isFullscreen,
   controlsVisible,
-  nativeEmbedBar,
   curTimeRef,
   curTimeUpdatedAtRef,
   playing,
@@ -566,7 +563,7 @@ const BilingualSubtitleOverlay: React.FC<{
     <div
       className={clsx(
         "pointer-events-none absolute inset-x-3 sm:inset-x-6 z-25 flex flex-col items-center transition-all duration-200 select-none",
-        nativeEmbedBar ? (isFullscreen ? "bottom-[64px] sm:bottom-[74px]" : "bottom-[46px] sm:bottom-[54px]") : controlsVisible ? "bottom-[54px] sm:bottom-[72px]" : "bottom-2.5 sm:bottom-5"
+        controlsVisible ? "bottom-[54px] sm:bottom-[72px]" : "bottom-2.5 sm:bottom-5"
       )}
     >
       <div dir={dir} className={clsx(fontCls, sizeCls, "flex flex-col items-center gap-[3px] max-w-[92%] text-center")}>
@@ -750,7 +747,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     typeof window !== "undefined" ? window.innerWidth < 640 : false
   );
   const [fsFillMode, setFsFillMode] = useState<"ambient" | "fill">(() => {
-    try { return localStorage.getItem("sb_yt_fs_fill_v3") === "fill" ? "fill" : "ambient"; } catch { return "ambient"; }
+    try { return localStorage.getItem("sb_yt_fs_fill_v2") === "ambient" ? "ambient" : "fill"; } catch { return "fill"; }
   });
   const [actualVideoHeight, setActualVideoHeight] = useState<number>(0);
   const qualityRelayFallbackRef = useRef<boolean>(false);
@@ -1903,7 +1900,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const toggleFsFillMode = () => {
     setFsFillMode((prev) => {
       const next = prev === "ambient" ? "fill" : "ambient";
-      try { localStorage.setItem("sb_yt_fs_fill_v3", next); } catch {}
+      try { localStorage.setItem("sb_yt_fs_fill_v2", next); } catch {}
       showOsdBadge(next === "fill" ? "پر کردن کامل صفحه" : "نسبت اصلی (بدون برش)");
       return next;
     });
@@ -2615,17 +2612,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // Unclip & hand full click access to YouTube whenever an Ad is playing, manual Skip-Ad mode is on,
   // or before the real main video has confirmed playback (protects pre-roll Skip Ad 100%!)
 
-  // Official YouTube Embed runs natively (`controls=1&fs=1`) -> ZERO blocking layers, ZERO double icons, REAL native ⚙️ quality!
-  const enableEmbedGestureLayer = false;
-  const showEmbedPauseShield = false;
+  // Gesture layer activates ONLY once real main video is playing (NEVER blocks Skip Ad!)
+  const enableEmbedGestureLayer = Boolean(
+    useOfficialEmbed && !adPassThrough && !embedErrorCode && !pipActive
+  );
 
-  // Custom Cinema bottom HUD renders ONLY for Native <video>/<audio> & Relay HLS playback!
-  const showCinemaHud = Boolean(isNativeElement && !pipActive && !errorMsg);
-  const showSettingsPopover = Boolean(settingsOpen && (showCinemaHud || (useOfficialEmbed && !pipActive && !embedErrorCode)));
+  // Sleek Cinema Pause Shield masks YouTube's messy "More videos" pause shelf cleanly!
+  const showEmbedPauseShield = Boolean(
+    useOfficialEmbed && hasRealVideoStarted && !mpPlaying && !adPassThrough && !pipActive && !embedErrorCode && autoNextCountdown === null
+  );
+
+  const showCinemaHud = Boolean(hasControllablePlayer && !adPassThrough && !pipActive && !embedErrorCode && !errorMsg);
   const ccAnyActive = subtitlesEnabled || ytNativeCcActive;
 
   return (
-    <div className="flex flex-col gap-2 w-full">
     <div
       ref={playerContainerRef}
       onMouseMove={handleMouseMove}
@@ -3043,27 +3043,41 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           <div
             className="z-10 overflow-hidden bg-black shrink-0"
             style={
-              effectiveFullscreen && fsFillMode === "fill"
+              effectiveFullscreen
+                ? fsFillMode === "fill" && !adPassThrough
+                  ? {
+                      position: "absolute",
+                      top: "50%",
+                      left: "50%",
+                      transform: "translate(-50%, -50%)",
+                      width: "max(100cqw, calc(100cqh * 16 / 9))",
+                      height: "max(100cqh, calc(100cqw * 9 / 16))",
+                    }
+                  : {
+                      position: "relative",
+                      width: "min(100cqw, calc(100cqh * 16 / 9))",
+                      height: "min(100cqh, calc(100cqw * 9 / 16))",
+                    }
+                : theaterMode
                 ? {
-                    position: "absolute",
-                    top: "50%",
-                    left: "50%",
-                    transform: "translate(-50%, -50%)",
-                    width: "max(100cqw, calc(100cqh * 16 / 9))",
-                    height: "max(100cqh, calc(100cqw * 9 / 16))",
+                    position: "relative",
+                    width: "min(100cqw, calc(100cqh * 16 / 9))",
+                    height: "min(100cqh, calc(100cqw * 9 / 16))",
                   }
                 : { position: "relative", width: "100%", height: "100%" }
             }
           >
-            {/* Clean 100% Official YouTube Player (`controls=1&fs=1`):
-                Zero clipping, direct Google CDN speed, REAL native ⚙️ quality picker, native Skip Ad & zero touch bugs! */}
+            {/* Zero-Crop Vertical Overflow Clip (mounted from t=0 -> ZERO startup resize & ZERO black flash!):
+                In a strictly 16:9 wrapper, extending iframe height by +440px (top: -220px) keeps the 16:9 video
+                100% pixel-exact & uncropped in the center while clipping YouTube's top title, channel avatar,
+                (i) AI disclosure badge, bottom Share/Watch Later icons, YouTube logo, and More Videos shelf
+                completely out of view! Only snaps back to 100% during a detected ad (`adPassThrough`) so Skip Ad works. */}
             <iframe
               ref={ytIframeRef}
               key={`${item.videoId}-${reloadTick}`}
               src={officialEmbedSrc}
               aria-label={item.title}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-              allowFullScreen
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
               referrerPolicy="strict-origin-when-cross-origin"
               onLoad={() => {
                 setYtIframeLoaded(true);
@@ -3074,74 +3088,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   } catch {}
                 }
               }}
-              style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }}
+              style={
+                adPassThrough
+                  ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
+                  : {
+                      position: "absolute",
+                      left: 0,
+                      width: "100%",
+                      top: "-220px",
+                      height: "calc(100% + 440px)",
+                      pointerEvents: "none",
+                    }
+              }
               className="border-0 block"
             />
 
-            {/* Minimal Floating Top-Right Pill ONLY in Madar Fullscreen (keeps Persian CC, Note, Zoom & Exit 1 tap away!) */}
-            {effectiveFullscreen && !settingsOpen && (
-              <div
-                dir="rtl"
-                className="absolute top-2.5 right-2.5 z-30 flex items-center gap-1.5 px-2 py-1 rounded-full bg-black/72 backdrop-blur-md border border-white/15 text-white shadow-xl"
-              >
-                <button
-                  type="button"
-                  onClick={handleToggleCC}
-                  title="زیرنویس فارسی (CC)"
-                  className={clsx(
-                    "h-7 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition",
-                    ccAnyActive ? "bg-accent text-accent-fg" : "hover:bg-white/15 text-white/85"
-                  )}
-                >
-                  {loadingCaptions || loadingSubCues ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Subtitles className="w-3.5 h-3.5" />}
-                  <span>زیرنویس</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSettingsPanel("subtitles");
-                    ensureCaptionsLoaded();
-                    setSettingsOpen(true);
-                  }}
-                  title="تنظیمات رنگ و ظاهر زیرنویس"
-                  className="w-7 h-7 rounded-full hover:bg-white/15 text-white/85 inline-flex items-center justify-center transition"
-                >
-                  <Settings className="w-3.5 h-3.5" />
-                </button>
-                {(onCaptureTimestamp || onQuickSaveNote) && (
-                  <button
-                    type="button"
-                    onClick={handleQuickNoteClick}
-                    title="ثبت یادداشت در همین ثانیه"
-                    className="w-7 h-7 rounded-full hover:bg-white/15 text-white/85 inline-flex items-center justify-center transition"
-                  >
-                    <BookmarkPlus className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={toggleFsFillMode}
-                  title={fsFillMode === "fill" ? "بازگشت به کادر کامل (با کنترلر یوتیوب)" : "پر کردن کل صفحه (Zoom)"}
-                  className={clsx(
-                    "h-7 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition",
-                    fsFillMode === "fill" ? "bg-accent text-accent-fg" : "hover:bg-white/15 text-white/85"
-                  )}
-                >
-                  {fsFillMode === "fill" ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                  <span>{fsFillMode === "fill" ? "کادر کامل" : "پر کردن صفحه"}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleContainerFullscreen}
-                  title="خروج از تمام‌صفحه"
-                  className="w-7 h-7 rounded-full bg-white/12 hover:bg-danger text-white inline-flex items-center justify-center transition"
-                >
-                  <Minimize className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            {stalledBlackScreen && !effectiveFullscreen && (
+            {(isAdPlaying || isAdPaused || manualAdMode || stalledBlackScreen) && (
               <div className="absolute top-2.5 left-2.5 right-2.5 z-30 flex items-center justify-between gap-2 pointer-events-none">
                 <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
                   {(isAdPaused || stalledBlackScreen) && (
@@ -3182,7 +3144,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         setIsAdPlaying(false);
                         setIsAdPaused(false);
                         setManualAdMode(false);
-                                              }}
+                      }}
                       className="h-8 px-3.5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold shadow-lg transition"
                     >
                       بازگشت به پلیر
@@ -3263,13 +3225,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
       <BilingualSubtitleOverlay
         cues={subtitleCues}
-        enabled={subtitlesEnabled && !pipActive && !isAdPlaying && !settingsOpen}
+        enabled={subtitlesEnabled && !pipActive && !adPassThrough && !settingsOpen}
         size={subtitleSize}
         bgStyle={subtitleBg}
         textColor={subtitleColor}
         isFullscreen={effectiveFullscreen}
         controlsVisible={hudVisible}
-        nativeEmbedBar={useOfficialEmbed}
         curTimeRef={curTimeRef}
         curTimeUpdatedAtRef={curTimeUpdatedAtRef}
         playing={mpPlaying}
@@ -3320,7 +3281,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       {/* =========================================================
           SETTINGS GEAR POPOVER (100% Working Controls Only!)
          ========================================================= */}
-      {showSettingsPopover && (
+      {settingsOpen && showCinemaHud && (
         <div
           onClick={(e) => {
             if (isCompactViewport && !effectiveFullscreen && e.target === e.currentTarget) {
@@ -3360,7 +3321,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           )}
           {settingsPanel === "root" && (
             <div className="flex flex-col text-xs">
-              {(!useOfficialEmbed && (useHlsPlayback || (useNativeYtVideo && ytStream && ytStream.qualities.length > 1))) && (
+              {!useOfficialEmbed && (useHlsPlayback || (useNativeYtVideo && ytStream && ytStream.qualities.length > 1)) ? (
                 <button
                   type="button"
                   onClick={() => setSettingsPanel("quality")}
@@ -3375,9 +3336,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     <ChevronLeft className="w-3.5 h-3.5" />
                   </span>
                 </button>
-              )}
+              ) : useOfficialEmbed ? (
+                <div className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-white/8">
+                  <span className="inline-flex items-center gap-2 font-bold text-white/85">
+                    <Sliders className="w-4 h-4 text-white/60" />
+                    <span>کیفیت پخش</span>
+                  </span>
+                  <span className="text-[11px] text-white/70 font-en">
+                    {ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default"
+                      ? `Auto · ${formatYtQualityLabel(ytCurrentQuality)}`
+                      : "Auto"}
+                  </span>
+                </div>
+              ) : null}
 
-              {!useOfficialEmbed && (
               <button
                 type="button"
                 onClick={() => setSettingsPanel("speed")}
@@ -3388,11 +3360,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   <span>سرعت پخش</span>
                 </span>
                 <span className="inline-flex items-center gap-1 text-[11px] text-white/70 font-en">
-                  <span>{mpPlaybackRate}x</span>
+                  <span>{useOfficialEmbed ? Math.min(2, mpPlaybackRate) : mpPlaybackRate}x</span>
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </span>
               </button>
-              )}
 
               <button
                 type="button"
@@ -3537,45 +3508,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <ChevronRight className="w-4 h-4" />
                 <span>کیفیت ویدیو</span>
               </button>
-              {useOfficialEmbed ? (
-                <div className="p-3 flex flex-col gap-2.5">
-                  <div className="px-3 py-2 rounded-xl bg-white/6 border border-white/10 flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-white/70">کیفیت واقعی در حال پخش:</span>
-                    <span className="text-xs font-en font-bold text-accent">
-                      {ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default"
-                        ? formatYtQualityLabel(ytCurrentQuality)
-                        : "خودکار"}
-                    </span>
-                  </div>
-
-                  <p className="text-[11px] leading-5 text-white/65 px-0.5">
-                    یوتیوب اجازه تغییر کیفیت با دکمه بیرونی را در حالت Embed نمی‌دهد. برای تغییر واقعی کیفیت به 720p یا 1080p با سرعت مستقیم یوتیوب، منوی ⚙️ خود یوتیوب را باز کنید:
-                  </p>
-
-                  <button
-                    type="button"
-                    onClick={() => setSettingsOpen(false)}
-                    className="w-full px-3 py-2.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center justify-center gap-2 shadow-md transition"
-                  >
-                    <Settings className="w-3.5 h-3.5" />
-                    <span>تغییر کیفیت واقعی در منوی یوتیوب (⚙️)</span>
-                  </button>
-
-                  {item.videoId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSettingsOpen(false);
-                        triggerRelayBypass("انتقال به استریم HLS سرور رله برای انتخاب کیفیت مستقیم...");
-                      }}
-                      className="w-full px-3 py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-[11px] font-bold text-white/85 inline-flex items-center justify-center gap-1.5 transition"
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5 text-ok" />
-                      <span>پخش از سرور رله (کیفیت مستقیم HLS)</span>
-                    </button>
-                  )}
-                </div>
-              ) : useHlsPlayback ? (
+              {useHlsPlayback ? (
                 <>
                   <button
                     type="button"
@@ -4150,167 +4083,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         </div>
       )}
-    </div>
-
-    {/* =========================================================
-        MADAR COMPANION PRO BAR (Attached seamlessly under Native YouTube Player!)
-        Gives 1-tap Persian Subtitles + Color/Style, Timestamp Notes, A↔B Loop, Prev/Next, PiP, Focus, Theater & Landscape Fullscreen
-       ========================================================= */}
-    {useOfficialEmbed && !compact && !effectiveFullscreen && !pipActive && !embedErrorCode && (
-      <div
-        dir="rtl"
-        className="rounded-2xl surface-card border border-line/80 px-2.5 sm:px-3 py-2 flex flex-col gap-2"
-      >
-        <div className="flex items-center justify-between gap-2 overflow-x-auto sb-x-scroll sm:overflow-visible sm:flex-wrap pb-0.5 sm:pb-0">
-          {/* Right group: Madar Learning & Subtitle Superpowers */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleCC}
-              title="روشن/خاموش کردن زیرنویس هوشمند فارسی (کلید C)"
-              className={clsx(
-                "h-8 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition",
-                ccAnyActive
-                  ? "bg-accent text-accent-fg border-accent shadow-xs"
-                  : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-1"
-              )}
-            >
-              {loadingCaptions || loadingSubCues ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Subtitles className="w-3.5 h-3.5" />
-              )}
-              <span>زیرنویس {activeTranslateMeta.nativeName}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setSettingsPanel("subtitles");
-                ensureCaptionsLoaded();
-                setSettingsOpen((o) => !o);
-                setQuickNoteOpen(false);
-              }}
-              title="رنگ، اندازه، پس‌زمینه و زبان زیرنویس"
-              className={clsx(
-                "h-8 px-2.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition",
-                settingsOpen
-                  ? "bg-accent-soft border-accent-border text-accent"
-                  : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
-              )}
-            >
-              <Settings className="w-3.5 h-3.5" />
-              <span>ظاهر زیرنویس</span>
-            </button>
-
-            {(onCaptureTimestamp || onQuickSaveNote) && (
-              <button
-                type="button"
-                onClick={handleQuickNoteClick}
-                title="ثبت یادداشت در همین ثانیه از ویدیو"
-                className={clsx(
-                  "h-8 px-2.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition",
-                  quickNoteOpen
-                    ? "bg-accent-soft border-accent-border text-accent"
-                    : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
-                )}
-              >
-                <BookmarkPlus className="w-3.5 h-3.5" />
-                <span>یادداشت</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleToggleLoopAB}
-              title="تکرار بازه دلخواه A تا B"
-              className={clsx(
-                "h-8 px-2.5 rounded-xl border text-[11px] font-bold font-en tabular-nums inline-flex items-center whitespace-nowrap transition",
-                loopA !== null && loopB !== null
-                  ? "bg-accent text-accent-fg border-accent"
-                  : loopA !== null
-                  ? "bg-accent-soft border-accent-border text-accent"
-                  : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
-              )}
-            >
-              {loopA === null
-                ? "A↔B"
-                : loopB === null
-                ? `A ${formatDuration(loopA) || "0:00"}`
-                : `${formatDuration(loopA) || "0:00"}↔${formatDuration(loopB)}`}
-            </button>
-          </div>
-
-          {/* Left group: Navigation, PiP, Theater, Focus & Landscape Fullscreen with Persian CC */}
-          <div className="flex items-center gap-1 shrink-0" dir="ltr">
-            <button
-              type="button"
-              title={prevItemTitle ? `قبلی: ${prevItemTitle}` : "ویدیوی قبلی"}
-              onClick={() => (onPrevOverride ? onPrevOverride() : playPrevMedia())}
-              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line/70 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
-            >
-              <SkipBack className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title={nextItemTitle ? `بعدی: ${nextItemTitle}` : "ویدیوی بعدی"}
-              onClick={() => (onNextOverride ? onNextOverride() : playNextMedia())}
-              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line/70 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
-            >
-              <SkipForward className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleInstantPiP}
-              title="پنجره شناور فوری (PiP)"
-              className="w-8 h-8 rounded-xl bg-surface-2 hover:bg-elevated border border-line/70 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center transition"
-            >
-              <PictureInPicture2 className="w-3.5 h-3.5" />
-            </button>
-            {onToggleFocusCinema && (
-              <button
-                type="button"
-                onClick={onToggleFocusCinema}
-                title={focusCinema ? "نمایش حاشیه و نظرات" : "حالت تمرکز (مخفی کردن حاشیه)"}
-                className={clsx(
-                  "hidden sm:inline-flex w-8 h-8 rounded-xl border items-center justify-center transition",
-                  focusCinema
-                    ? "bg-accent-soft border-accent-border text-accent"
-                    : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
-                )}
-              >
-                <EyeOff className="w-3.5 h-3.5" />
-              </button>
-            )}
-            {onToggleTheater && (
-              <button
-                type="button"
-                onClick={onToggleTheater}
-                title={theaterMode ? "خروج از حالت تئاتر" : "حالت تئاتر"}
-                className={clsx(
-                  "hidden md:inline-flex w-8 h-8 rounded-xl border items-center justify-center transition",
-                  theaterMode
-                    ? "bg-accent-soft border-accent-border text-accent"
-                    : "bg-surface-2 hover:bg-elevated border-line/70 text-ink-2 hover:text-ink-1"
-                )}
-              >
-                {theaterMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={toggleContainerFullscreen}
-              title="تمام‌صفحه افقی با زیرنویس فارسی مدار"
-              className="h-8 px-2.5 rounded-xl bg-surface-2 hover:bg-elevated border border-line/70 text-ink-1 text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition"
-              dir="rtl"
-            >
-              <Maximize className="w-3.5 h-3.5 text-accent" />
-              <span className="hidden sm:inline">تمام‌صفحه مدار</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    )}
     </div>
   );
 };

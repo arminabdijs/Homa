@@ -297,15 +297,13 @@ export function buildDirectEmbedUrl(
   startSec = 0,
   preferredQuality?: string
 ): string {
-  // Official www.youtube.com/embed with full native controls (`controls=1&fs=1`):
-  // Direct Google CDN speed, REAL native Quality ⚙️ (1080p/720p/480p/360p), native Skip Ad & zero touch glitches!
+  // Official www.youtube.com/embed (`controls=0&fs=0` -> 100% Madar Custom Cinema HUD + direct Google CDN speed!)
   const params = new URLSearchParams({
     enablejsapi: "1",
-    controls: "1",
-    fs: "1",
-    disablekb: "0",
+    controls: "0",
+    fs: "0",
+    disablekb: "1",
     rel: "0",
-    modestbranding: "1",
     hl: "fa",
     cc_lang_pref: "fa",
     cc_load_policy: "0",
