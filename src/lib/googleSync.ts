@@ -92,6 +92,7 @@ export interface SyncCallbacks {
 let callbacks: SyncCallbacks | null = null;
 let tokenClient: TokenClient | null = null;
 let activeAuthPromise: Promise<string> | null = null;
+let activeAuthScope = "";
 const SESSION_TOKEN_KEY = "sb_google_access_session_v1";
 
 function loadSessionToken(): { token: string; exp: number; drive: boolean; yt: boolean } | null {
@@ -275,7 +276,11 @@ async function ensureTokenClient(scopeStr = GOOGLE_BASIC_SCOPES): Promise<TokenC
 }
 
 function requestToken(promptMode = "", scopeStr = GOOGLE_BASIC_SCOPES): Promise<string> {
-  if (activeAuthPromise) return activeAuthPromise;
+  if (activeAuthPromise) {
+    if (activeAuthScope === scopeStr) return activeAuthPromise;
+    // Serialize GIS popup requests: a Drive-only token must never satisfy a YouTube-scoped request.
+    return activeAuthPromise.catch(() => "").then(() => requestToken(promptMode, scopeStr));
+  }
 
   let requestPromise: Promise<string> | null = null;
   const pendingRequest = (async () => {
@@ -339,11 +344,15 @@ function requestToken(promptMode = "", scopeStr = GOOGLE_BASIC_SCOPES): Promise<
         }
       });
     } finally {
-      if (requestPromise && activeAuthPromise === requestPromise) activeAuthPromise = null;
+      if (requestPromise && activeAuthPromise === requestPromise) {
+        activeAuthPromise = null;
+        activeAuthScope = "";
+      }
     }
   })();
 
   requestPromise = pendingRequest;
+  activeAuthScope = scopeStr;
   activeAuthPromise = pendingRequest;
   return pendingRequest;
 }
@@ -353,7 +362,7 @@ async function getValidToken(interactive = false, forceConsent = false): Promise
   // NEVER open Google's OAuth popup in background! Only explicit user clicks (interactive/forceConsent) may open GIS popup.
   if (!interactive && !forceConsent) {
     if (getStoredProfile()) {
-      emitStatus("synced", "ذخیره محلی فعال (برای همگام‌سازی گوگل کلیک کنید)");
+      emitStatus("disconnected", "حساب گوگل ذخیره شده؛ همگام‌سازی ابری تا دریافت مجوز معتبر فعال نیست.");
     }
     return null;
   }
