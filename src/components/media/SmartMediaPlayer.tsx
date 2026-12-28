@@ -1506,7 +1506,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const { default: Hls } = await import("hls.js");
       if (cancelled) return;
       if (Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: true, lowLatencyMode: false, capLevelToPlayerSize: true, backBufferLength: 30, maxBufferLength: 30, maxMaxBufferLength: 60, maxBufferHole: 0.5, startLevel: -1 });
+        const hls = new Hls({ enableWorker: true, lowLatencyMode: false, capLevelToPlayerSize: false, backBufferLength: 30, maxBufferLength: 30, maxMaxBufferLength: 60, maxBufferHole: 0.5, startLevel: -1 });
         hlsRef.current = hls;
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
@@ -2546,7 +2546,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Embed Error Recovery (100% Opaque — ZERO YouTube broken text bleed-through!) */}
+        {/* Native stream error state: never fall back to YouTube's iframe UI. */}
         {embedErrorCode !== null && isYouTube && (
           <div className="absolute inset-0 z-40 bg-surface p-6 text-center flex flex-col items-center justify-center gap-3.5">
             {posterThumb && (
@@ -2557,14 +2557,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             </div>
             <div className="relative z-10 flex flex-col gap-1 max-w-md">
               <div className="text-sm font-bold text-ink-1">
-                {embedErrorCode === 101 || embedErrorCode === 150 || embedErrorCode === 153
-                  ? "صاحب این ویدیو پخش داخل سایت‌های دیگر (Embed) را بسته است"
-                  : "در بارگذاری پخش این ویدیو خطا رخ داد"}
+                "سرور پخش نتوانست استریم قابل پخش تحویل دهد"
               </div>
               <p className="text-xs text-ink-2 leading-6">
                 {relayErrorMsg
                   ? `جزئیات خطای مسیر جایگزین: ${relayErrorMsg}`
-                  : "این ویدئو در پلیر رسمی داخل برنامه اجرا نشد. مسیر جایگزین را امتحان کنید یا آن را مستقیماً در یوتیوب باز کنید."}
+                  : "ارتباط با سرور پخش یا دریافت کیفیت‌های ویدیو ناموفق بود. دوباره تلاش کنید."}
               </p>
             </div>
             <div className="relative z-10 flex items-center flex-wrap justify-center gap-2 pt-1">
