@@ -2566,7 +2566,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         get().data.settings.ytProxyUrl
       );
       if (res.ok) {
-        get().addToast(`از پلی‌لیست «${playlistTitle || "یوتیوب"}» در یوتیوب حذف شد.`);
+        get().addToast(
+          res.removedCount
+            ? `${toFaDigits(res.removedCount)} مورد از پلی‌لیست «${playlistTitle || "یوتیوب"}» در یوتیوب حذف شد.`
+            : `این ویدیو از قبل در پلی‌لیست «${playlistTitle || "یوتیوب"}» وجود نداشت.`
+        );
         return true;
       }
       return false;
@@ -2596,13 +2600,14 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         return null;
       }
       const now = Date.now();
+      const addedVideoCount = res.addedVideoCount ?? videoIds.length;
       const entry: SavedYouTubePlaylist = {
         id: `ytpl_${res.playlistId}`,
         playlistId: res.playlistId,
         title: clean,
         channel: get().data.settings.displayName || "شما",
         thumbnail: initialList[0]?.thumbnail,
-        videosCount: videoIds.length,
+        videosCount: addedVideoCount,
         syncedFromAccount: true,
         addedAt: now,
         updatedAt: now,
@@ -2610,11 +2615,18 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       commit((d) => {
         d.youtubeSavedPlaylists = [entry, ...d.youtubeSavedPlaylists.filter((p) => p.playlistId !== res.playlistId)];
       });
-      get().addToast(
-        videoIds.length > 1
-          ? `پلی‌لیست «${clean}» با ${videoIds.length} ویدیو مستقیم در اکانت یوتیوب شما ساخته شد!`
-          : `پلی‌لیست «${clean}» مستقیم در اکانت یوتیوب شما ساخته شد!`
-      );
+      if (res.failedVideoIds?.length) {
+        get().addToast(
+          `پلی‌لیست «${clean}» ساخته شد، اما فقط ${toFaDigits(addedVideoCount)} از ${toFaDigits(videoIds.length)} ویدیو اضافه شد. ${res.reason || ""}`.trim(),
+          { type: "warn" }
+        );
+      } else {
+        get().addToast(
+          addedVideoCount > 0
+            ? `پلی‌لیست «${clean}» با ${toFaDigits(addedVideoCount)} ویدیو مستقیم در اکانت یوتیوب شما ساخته شد.`
+            : `پلی‌لیست «${clean}» مستقیم در اکانت یوتیوب شما ساخته شد.`
+        );
+      }
       return entry;
     },
 
