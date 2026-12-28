@@ -568,9 +568,12 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
       }
     } else if (document.visibilityState === "visible") {
       const now = Date.now();
-      if (getUniversalUser()?.mode === "cloud" && navigator.onLine && now - lastVisPullAt > 45000) {
-        lastVisPullAt = now;
-        pullUniversalCloud(false, false);
+      if (getUniversalUser()?.mode === "cloud" && navigator.onLine) {
+        startPlaybackRealtime();
+        if (now - lastVisPullAt > 45000) {
+          lastVisPullAt = now;
+          pullUniversalCloud(false, false).then(() => syncDedicatedPlayback());
+        }
       }
     }
   });
