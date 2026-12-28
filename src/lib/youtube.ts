@@ -679,6 +679,14 @@ async function sendYouTubeOAuthAction(
       return { ok: true };
     }
     if (payload.action === "subscribe") {
+      // Make subscribe idempotent when the local cache is stale but YouTube already has this subscription.
+      const existing = await ytOAuthFetch<{ items?: Array<{ id?: string }> }>(
+        `subscriptions?part=id&mine=true&forChannelId=${encodeURIComponent(payload.channelId)}`,
+        accessToken,
+        userProxyUrl
+      );
+      if (existing.items?.length) return { ok: true };
+
       await ytOAuthFetch("subscriptions?part=snippet", accessToken, userProxyUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -701,9 +709,21 @@ async function sendYouTubeOAuthAction(
         });
         return { ok: true };
       }
-      return { ok: false, reason: "عضویت موردنظر در حساب یوتیوب پیدا نشد." };
+      // Already unsubscribed on YouTube; treat the desired state as successful.
+      return { ok: true };
     }
     if (payload.action === "playlist_add") {
+      const existing = await ytOAuthFetch<{
+        items?: Array<{ snippet?: { resourceId?: { videoId?: string } } }>;
+      }>(
+        `playlistItems?part=snippet&playlistId=${encodeURIComponent(payload.playlistId)}&videoId=${encodeURIComponent(payload.videoId)}&maxResults=50`,
+        accessToken,
+        userProxyUrl
+      );
+      if (existing.items?.some((item) => item.snippet?.resourceId?.videoId === payload.videoId)) {
+        return { ok: true };
+      }
+
       await ytOAuthFetch("playlistItems?part=snippet", accessToken, userProxyUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -725,7 +745,7 @@ async function sendYouTubeOAuthAction(
         userProxyUrl
       );
       const itemId = list.items?.find((item) => item.snippet?.resourceId?.videoId === payload.videoId)?.id;
-      if (!itemId) return { ok: false, reason: "این ویدیو در پلی‌لیست پیدا نشد." };
+      if (!itemId) return { ok: true };
       await ytOAuthFetch(`playlistItems?id=${encodeURIComponent(itemId)}`, accessToken, userProxyUrl, {
         method: "DELETE",
       });
