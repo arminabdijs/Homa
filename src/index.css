@@ -515,3 +515,20 @@ input[type="range"].sb-range::-webkit-slider-thumb {
 .sb-x-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--accent);
 }
+
+/* Sleek YouTube-grade circular buffering ring animation */
+@keyframes sb-ring-rotate {
+  100% { transform: rotate(360deg); }
+}
+@keyframes sb-ring-dash {
+  0% { stroke-dasharray: 1, 150; stroke-dashoffset: 0; }
+  50% { stroke-dasharray: 90, 150; stroke-dashoffset: -35; }
+  100% { stroke-dasharray: 90, 150; stroke-dashoffset: -124; }
+}
+.sb-ring-svg {
+  animation: sb-ring-rotate 1.4s linear infinite;
+}
+.sb-ring-circle {
+  stroke-linecap: round;
+  animation: sb-ring-dash 1.15s ease-in-out infinite;
+}

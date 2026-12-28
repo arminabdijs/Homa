@@ -710,6 +710,27 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   nextTitleRef.current = nextItemTitle;
 
   const [loading, setLoading] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [qualitySwitchingLabel, setQualitySwitchingLabel] = useState("");
+  const bufferingSafetyRef = useRef<number | null>(null);
+
+  const startBuffering = (maxMs = 10000) => {
+    setIsBuffering(true);
+    if (bufferingSafetyRef.current) window.clearTimeout(bufferingSafetyRef.current);
+    bufferingSafetyRef.current = window.setTimeout(() => {
+      bufferingSafetyRef.current = null;
+      setIsBuffering(false);
+    }, maxMs);
+  };
+
+  const stopBuffering = () => {
+    if (bufferingSafetyRef.current) {
+      window.clearTimeout(bufferingSafetyRef.current);
+      bufferingSafetyRef.current = null;
+    }
+    setIsBuffering(false);
+    setQualitySwitchingLabel("");
+  };
   const [errorMsg, setErrorMsg] = useState("");
   const [embedErrorCode, setEmbedErrorCode] = useState<number | null>(null);
   const [localUrl, setLocalUrl] = useState<string | null>(null);
@@ -886,6 +907,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const prev = prevSpeedBeforeBoostRef.current || mpPlaybackRate || 1;
     setBoost2xActive(false);
     setStalledBlackScreen(false);
+    stopBuffering();
     if (stallTimerRef.current) { window.clearTimeout(stallTimerRef.current); stallTimerRef.current = null; }
     const el = activeMediaEl();
     if (el) el.playbackRate = prev;
@@ -1044,7 +1066,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (!url) setErrorMsg("این فایل روی دستگاه دیگری ذخیره شده و در حافظه این مرورگر موجود نیست.");
         })
         .finally(() => {
-          if (!cancelled) setLoading(false);
+          if (!cancelled) {
+            setLoading(false);
+            setQualitySwitchingLabel("");
+          }
         });
       return () => { cancelled = true; };
     }
@@ -1073,6 +1098,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, ytPrefQualityRef.current),
         });
         setLoading(false);
+        if (mpPlayingRef.current) startBuffering(8500);
         return;
       }
 
@@ -1394,6 +1420,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           addToast("محدودیت Embed تشخیص داده شد — در حال پخش مستقیم از سرور رله...");
           return;
         }
+        stopBuffering();
         setEmbedErrorCode(code);
         return;
       }
@@ -1403,6 +1430,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (!hasRealStartedLocal) {
           hasRealStartedLocal = true;
           setHasRealVideoStarted(true);
+          stopBuffering();
         }
         if (item.videoId && !reportedStartRef.current) {
           reportedStartRef.current = true;
@@ -1420,6 +1448,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setIsAdPlaying(true);
           return;
         }
+        if (st === 3) {
+          // YouTube BUFFERING -> immediately show sleek center ring loader!
+          if (!adActiveRef.current) startBuffering(12000);
+          return;
+        }
+        if (st === 5) {
+          // YouTube CUED (ready & waiting for Play click) -> clear loader so Play icon is crisp!
+          stopBuffering();
+          return;
+        }
         if (st === 1) {
           if (resumeWatchdogRef.current) {
             window.clearTimeout(resumeWatchdogRef.current);
@@ -1429,6 +1467,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             window.clearTimeout(adRecoveryTimerRef.current);
             adRecoveryTimerRef.current = null;
           }
+          stopBuffering();
           setIsAdPaused(false);
           endedFiredRef.current = false;
           setEmbedErrorCode(null);
@@ -1438,6 +1477,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             markRealVideoStarted();
           }
         } else if (st === 2) {
+          stopBuffering();
           setMediaPlaying(false);
           // If paused during an active ad, flag `isAdPaused` so 1-click Rescue / Space immediately resumes!
           if (adActiveRef.current) {
@@ -1449,6 +1489,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             recordVideoWatchProgress(item.videoId, curTimeRef.current, d);
           }
         } else if (st === 0 && !adActiveRef.current && hasRealStartedLocal && !endedFiredRef.current) {
+          stopBuffering();
           endedFiredRef.current = true;
           setMediaPlaying(false);
           if (item.videoId) {
@@ -1941,6 +1982,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
       if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
       if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
+      if (bufferingSafetyRef.current) window.clearTimeout(bufferingSafetyRef.current);
     };
   }, []);
 
@@ -2026,6 +2068,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (useOfficialEmbed) {
       lastSeekAtRef.current = Date.now();
       curTimeRef.current = clamped;
+      if (mpPlayingRef.current) startBuffering(5000);
       curTimeUpdatedAtRef.current = performance.now();
       lastUiTickSecRef.current = Math.floor(clamped);
       sendYtCommand("seekTo", [clamped, true]);
@@ -2077,14 +2120,58 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }, 750);
   };
 
+  const switchEmbedToManualQuality = (qCode: string) => {
+    setYtPreferredQuality(qCode);
+    ytPrefQualityRef.current = qCode;
+    try { localStorage.setItem(YT_PREF_QUALITY_KEY, qCode); } catch {}
+    setSettingsPanel("root");
+    setSettingsOpen(false);
+
+    if (qCode === "auto") {
+      if (!useOfficialEmbed && item.videoId) {
+        const safeSec = Math.max(0, Math.floor(getCurrentSec()));
+        resumeStartRef.current = safeSec;
+        qualityRelayFallbackRef.current = false;
+        setForceRelayForVid(null);
+        setYtStream({
+          source: "direct-embed",
+          videoId: item.videoId,
+          title: item.title,
+          channel: item.channel || "",
+          durationSec: item.durationSec || 0,
+          thumbnail: posterThumb,
+          qualities: [],
+          related: [],
+          embedUrl: buildDirectEmbedUrl(item.videoId, item.playlistId, true, safeSec, "auto"),
+        });
+        startBuffering(7000);
+      }
+      addToast("کیفیت روی حالت خودکار (سریع‌ترین — یوتیوب مستقیم) تنظیم شد.");
+      return;
+    }
+
+    if (item.videoId) {
+      const safeSec = Math.max(0, Math.floor(getCurrentSec()));
+      resumeStartRef.current = safeSec;
+      qualityRelayFallbackRef.current = true;
+      setQualitySwitchingLabel(`در حال اعمال کیفیت ${formatYtQualityLabel(qCode)}...`);
+      startBuffering(12000);
+      setPreferHls(true);
+      setRelayBypassing(false);
+      setForceRelayForVid(item.videoId);
+    }
+  };
+
   const togglePlay = () => {
     const el = activeMediaEl();
     if (el) {
       if (el.paused) {
-        el.play().catch(() => {});
+        if (el.readyState < 3) startBuffering(9000);
+        el.play().catch(() => stopBuffering());
         setMediaPlaying(true);
         bumpHud(4500);
       } else {
+        stopBuffering();
         el.pause();
         setMediaPlaying(false);
         setHudVisible(true);
@@ -2104,12 +2191,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         stateRef.current === 1 ||
         (hasRealVideoStartedRef.current && mpPlayingRef.current && stateRef.current !== 2 && stateRef.current !== 0);
       if (isCurrentlyPlaying) {
+        stopBuffering();
         stateRef.current = 2;
         sendYtCommand("pauseVideo");
         setMediaPlaying(false);
         setHudVisible(true);
       } else {
         const beforeSec = curTimeRef.current;
+        // Show instant animated loader until YouTube confirms state === 1 (PLAYING)!
+        startBuffering(9000);
         sendYtCommand("playVideo");
         setMediaPlaying(true);
         bumpHud(4500);
@@ -2675,12 +2765,38 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           />
         )}
 
-        {loading && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
-            <div className="px-4 py-2 rounded-full bg-black/75 border border-white/10 flex items-center gap-2 text-xs text-white font-bold shadow-xl">
-              <Loader2 className="w-4 h-4 animate-spin text-accent" />
-              <span>{relayBypassing ? "در حال دور زدن محدودیت Embed از طریق سرور رله..." : "در حال اتصال به پخش..."}</span>
+        {(loading || (isBuffering && !isAdPlaying && !embedErrorCode && !pipActive && !errorMsg)) && (
+          <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-2.5 animate-fade">
+            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-black/62 backdrop-blur-sm border border-white/15 flex items-center justify-center shadow-[0_8px_32px_rgba(0,0,0,0.65)]">
+              <svg className="sb-ring-svg w-9 h-9 sm:w-10 sm:h-10" viewBox="0 0 50 50" aria-label="در حال بارگذاری">
+                <circle
+                  cx="25"
+                  cy="25"
+                  r="20"
+                  fill="none"
+                  stroke="rgba(255,255,255,0.16)"
+                  strokeWidth="3.5"
+                />
+                <circle
+                  className="sb-ring-circle"
+                  cx="25"
+                  cy="25"
+                  r="20"
+                  fill="none"
+                  stroke="#ffffff"
+                  strokeWidth="3.5"
+                />
+              </svg>
             </div>
+            {(loading || qualitySwitchingLabel || relayBypassing) && (
+              <div className="px-3.5 py-1.5 rounded-full bg-black/78 border border-white/12 text-[11px] text-white font-bold shadow-xl">
+                {qualitySwitchingLabel
+                  ? qualitySwitchingLabel
+                  : relayBypassing
+                  ? "در حال اتصال به استریم مستقیم..."
+                  : "در حال بارگذاری ویدیو..."}
+              </div>
+            )}
           </div>
         )}
 
@@ -2935,8 +3051,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 if (e.currentTarget.videoHeight > 0) setActualVideoHeight(e.currentTarget.videoHeight);
               }}
               muted={muted}
+              onLoadStart={() => { if (mpPlayingRef.current) startBuffering(12000); }}
+              onWaiting={() => startBuffering(12000)}
+              onSeeking={() => { if (mpPlayingRef.current) startBuffering(8000); }}
+              onStalled={() => { if (mpPlayingRef.current) startBuffering(12000); }}
+              onCanPlay={() => stopBuffering()}
+              onPlaying={() => {
+                stopBuffering();
+                setMediaPlaying(true);
+              }}
+              onSeeked={() => stopBuffering()}
               onPlay={() => setMediaPlaying(true)}
               onPause={(e) => {
+                stopBuffering();
                 setMediaPlaying(false);
                 if (item.videoId && e.currentTarget.currentTime > 1.5) {
                   const dur = e.currentTarget.duration || item.durationSec || 0;
@@ -2945,6 +3072,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               }}
               onTimeUpdate={(e) => handleNativeTimeUpdate(e.currentTarget)}
               onEnded={() => {
+                stopBuffering();
                 if (item.videoId) {
                   const d = videoRef.current?.duration || item.durationSec || 60;
                   recordVideoWatchProgress(item.videoId, d, d);
@@ -3203,7 +3331,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           CUSTOM BILINGUAL SUBTITLES OVERLAY (Vazirmatn + Roboto Flex)
          ========================================================= */}
       {/* Dedicated Center Play/Pause Button for Touch HUD while playing (positioned cleanly above subtitles!) */}
-      {showCinemaHud && hudVisible && !showEmbedPauseShield && !settingsOpen && !shortcutsOpen && (isCompactViewport || lastPointerTypeRef.current === "touch") && (
+      {showCinemaHud && hudVisible && !showEmbedPauseShield && !loading && !isBuffering && !settingsOpen && !shortcutsOpen && (isCompactViewport || lastPointerTypeRef.current === "touch") && (
         <div className="pointer-events-none absolute inset-0 z-26 flex items-center justify-center">
           <button
             type="button"
@@ -3321,7 +3449,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           )}
           {settingsPanel === "root" && (
             <div className="flex flex-col text-xs">
-              {!useOfficialEmbed && (useHlsPlayback || (useNativeYtVideo && ytStream && ytStream.qualities.length > 1)) ? (
+              {(useOfficialEmbed || useHlsPlayback || (useNativeYtVideo && ytStream && ytStream.qualities.length > 1)) && (
                 <button
                   type="button"
                   onClick={() => setSettingsPanel("quality")}
@@ -3332,23 +3460,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     <span>کیفیت ویدیو</span>
                   </span>
                   <span className="inline-flex items-center gap-1 text-[11px] text-white/70 font-en">
-                    <span>{activeNativeQualityLabel}</span>
+                    <span>
+                      {useOfficialEmbed
+                        ? ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default"
+                          ? `Auto · ${formatYtQualityLabel(ytCurrentQuality)}`
+                          : "Auto"
+                        : activeNativeQualityLabel}
+                    </span>
                     <ChevronLeft className="w-3.5 h-3.5" />
                   </span>
                 </button>
-              ) : useOfficialEmbed ? (
-                <div className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-white/8">
-                  <span className="inline-flex items-center gap-2 font-bold text-white/85">
-                    <Sliders className="w-4 h-4 text-white/60" />
-                    <span>کیفیت پخش</span>
-                  </span>
-                  <span className="text-[11px] text-white/70 font-en">
-                    {ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default"
-                      ? `Auto · ${formatYtQualityLabel(ytCurrentQuality)}`
-                      : "Auto"}
-                  </span>
-                </div>
-              ) : null}
+              )}
 
               <button
                 type="button"
@@ -3508,7 +3630,37 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <ChevronRight className="w-4 h-4" />
                 <span>کیفیت ویدیو</span>
               </button>
-              {useHlsPlayback ? (
+              {useOfficialEmbed ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => switchEmbedToManualQuality("auto")}
+                    className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2"
+                  >
+                    <span className="text-right">
+                      خودکار (یوتیوب مستقیم)
+                      {ytCurrentQuality && ytCurrentQuality !== "unknown" && ytCurrentQuality !== "default"
+                        ? ` · ${formatYtQualityLabel(ytCurrentQuality)}`
+                        : ""}
+                    </span>
+                    <Check className="w-4 h-4 text-accent shrink-0" />
+                  </button>
+                  <div className="px-3.5 py-1.5 text-[10px] font-bold text-white/45 border-t border-white/10">
+                    قفل کیفیت دستی (استریم HLS مدار)
+                  </div>
+                  {(["hd1080", "hd720", "large", "medium", "small"] as const).map((qCode) => (
+                    <button
+                      key={qCode}
+                      type="button"
+                      onClick={() => switchEmbedToManualQuality(qCode)}
+                      className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 font-en transition"
+                    >
+                      <span>{formatYtQualityLabel(qCode)}</span>
+                      <ChevronLeft className="w-3.5 h-3.5 text-white/40" />
+                    </button>
+                  ))}
+                </>
+              ) : useHlsPlayback ? (
                 <>
                   <button
                     type="button"
@@ -3576,6 +3728,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                           {ytPreferredQuality === qCode && <Check className="w-4 h-4 text-accent" />}
                         </button>
                       ))}
+                  <div className="mt-1 pt-1 border-t border-white/10 px-2 pb-1">
+                    <button
+                      type="button"
+                      onClick={() => switchEmbedToManualQuality("auto")}
+                      className="w-full px-2.5 py-2 rounded-xl bg-white/8 hover:bg-white/15 text-[11px] font-bold text-white/80 text-center transition"
+                    >
+                      بازگشت به حالت خودکار (یوتیوب مستقیم)
+                    </button>
+                  </div>
                 </>
               ) : (
                 (ytStream?.qualities || []).map((q) => (
@@ -3886,9 +4047,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   e.stopPropagation();
                   togglePlay();
                 }}
-                className="w-8 h-8 rounded-full hover:bg-white/15 text-white inline-flex items-center justify-center transition shrink-0"
+                className="w-8 h-8 rounded-full hover:bg-white/15 active:scale-90 text-white inline-flex items-center justify-center transition-all duration-150 shrink-0"
               >
-                {mpPlaying ? <Pause className="w-[18px] h-[18px]" /> : <Play className="w-[18px] h-[18px] fill-current ml-0.5" />}
+                {loading || (isBuffering && mpPlaying) ? (
+                  <Loader2 className="w-[18px] h-[18px] animate-spin text-accent" />
+                ) : mpPlaying ? (
+                  <Pause className="w-[18px] h-[18px]" />
+                ) : (
+                  <Play className="w-[18px] h-[18px] fill-current ml-0.5" />
+                )}
               </button>
 
               <button
