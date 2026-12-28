@@ -1964,7 +1964,7 @@ async function resolveBestStream(vid, originBase, env) {
     const candidates = verifiedCandidates.length ? verifiedCandidates : [firstCandidate];
     const score = (candidate) => {
       const maxHeight = (candidate.qualities || []).reduce((best, quality) => {
-        const height = Number(String(quality.label || "").match(/\\d+/)?.[0]) || 0;
+        const height = Number(String(quality.label || "").match(/[0-9]+/)?.[0]) || 0;
         return Math.max(best, height);
       }, 0);
       // Prefer a verified adaptive manifest; use resolution as the tiebreaker.
