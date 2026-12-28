@@ -280,7 +280,12 @@ export default {
         const touchDevice = env.DB.prepare(
           "UPDATE playback_devices SET last_seen_at = ? WHERE uid = ? AND device_id = ?"
         ).bind(now, session.uid, value.deviceId);
-        const results = await env.DB.batch([upsert, saveEvent, touchDevice]);
+        const touchSession = env.DB.prepare(
+          `INSERT INTO playback_sessions (uid, device_id, video_id, status, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(uid, device_id) DO UPDATE SET video_id = excluded.video_id, status = excluded.status, updated_at = excluded.updated_at`
+        ).bind(session.uid, value.deviceId, value.videoId, value.status, now);
+        const results = await env.DB.batch([upsert, saveEvent, touchDevice, touchSession]);
         const changed = Number(results[0]?.meta?.changes || 0);
         if (!changed) {
           const [current, replay] = await Promise.all([
@@ -339,9 +344,10 @@ export default {
       if (path === "/api/v1/history" && request.method === "GET") {
         const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
         const before = Math.max(0, Number(url.searchParams.get("before")) || Date.now() + 1);
+        const beforeVideoId = url.searchParams.get("beforeVideoId") || "~";
         const result = await env.DB.prepare(
-          "SELECT video_id, position_sec, duration_sec, percent_watched, completed, status, revision, last_device_id, updated_at FROM playback_progress WHERE uid = ? AND updated_at < ? ORDER BY updated_at DESC LIMIT ?"
-        ).bind(session.uid, before, limit).all<Record<string, unknown>>();
+          "SELECT video_id, position_sec, duration_sec, percent_watched, completed, status, revision, last_device_id, updated_at FROM playback_progress WHERE uid = ? AND (updated_at < ? OR (updated_at = ? AND video_id < ?)) ORDER BY updated_at DESC, video_id DESC LIMIT ?"
+        ).bind(session.uid, before, before, beforeVideoId, limit).all<Record<string, unknown>>();
         return json({ ok: true, items: (result.results || []).map((row) => ({
           videoId: row.video_id, positionSec: row.position_sec, durationSec: row.duration_sec,
           percentWatched: row.percent_watched, completed: Boolean(row.completed), status: row.status,
