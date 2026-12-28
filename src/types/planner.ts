@@ -41,6 +41,8 @@ export interface MediaItem {
   mimeType?: string;
   thumbnail?: string;
   notes?: string;
+  /** YouTube publication date, when the item comes from an API video/playlist resource. */
+  publishedAt?: string;
   addedAt: number;
   updatedAt: number;
 }
