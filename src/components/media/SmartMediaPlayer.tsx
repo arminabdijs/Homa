@@ -2355,6 +2355,28 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         )}
 
+        {needsUserPlay && !useOfficialEmbed && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/45">
+            <button
+              type="button"
+              onClick={async () => {
+                const media = activeMediaEl();
+                if (!media) return;
+                try {
+                  await media.play();
+                  setNeedsUserPlay(false);
+                } catch {
+                  setNeedsUserPlay(true);
+                }
+              }}
+              className="h-11 px-5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-sm font-bold inline-flex items-center gap-2 shadow-xl"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              شروع پخش
+            </button>
+          </div>
+        )}
+
 
 
         {/* Top Floating 2x Hold-to-Speed Pill (Exact YouTube Experience!) */}
