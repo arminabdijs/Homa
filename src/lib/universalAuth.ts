@@ -478,33 +478,48 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
       pullUniversalCloud(false, false);
     }
   }
-  let lastVisPullAt = 0;
-  window.addEventListener("online", () => {
-    if (getUniversalUser()?.mode === "cloud") pullUniversalCloud(false, false);
-  });
+  let lastPullTriggerAt = 0;
+  const triggerFastPull = (minIntervalMs = 12000) => {
+    const now = Date.now();
+    if (getUniversalUser()?.mode === "cloud" && navigator.onLine && now - lastPullTriggerAt >= minIntervalMs) {
+      lastPullTriggerAt = now;
+      pullUniversalCloud(false, false);
+    }
+  };
+
+  const flushKeepalive = () => {
+    const sess = getUniversalSession();
+    const base = getApiBase();
+    if (pushTimer && sess && sess.user.mode === "cloud" && sess.token && base && cbs && navigator.onLine && !cloudPassphrase) {
+      window.clearTimeout(pushTimer);
+      pushTimer = null;
+      try {
+        const st = cbs.getState();
+        fetch(`${base}/api/cloud/state`, {
+          method: "PUT",
+          keepalive: true,
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+          body: JSON.stringify({ state: st, dayTag: todayKey().replaceAll("/", "-") }),
+        }).catch(() => {});
+      } catch {}
+    }
+  };
+
+  window.addEventListener("online", () => triggerFastPull(2000));
+  window.addEventListener("focus", () => triggerFastPull(12000));
+  window.addEventListener("pagehide", flushKeepalive);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
-      const sess = getUniversalSession();
-      const base = getApiBase();
-      if (pushTimer && sess && sess.user.mode === "cloud" && sess.token && base && cbs && navigator.onLine && !cloudPassphrase) {
-        window.clearTimeout(pushTimer);
-        pushTimer = null;
-        try {
-          const st = cbs.getState();
-          fetch(`${base}/api/cloud/state`, {
-            method: "PUT",
-            keepalive: true,
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
-            body: JSON.stringify({ state: st, dayTag: todayKey().replaceAll("/", "-") }),
-          }).catch(() => {});
-        } catch {}
-      }
+      flushKeepalive();
     } else if (document.visibilityState === "visible") {
-      const now = Date.now();
-      if (getUniversalUser()?.mode === "cloud" && navigator.onLine && now - lastVisPullAt > 45000) {
-        lastVisPullAt = now;
-        pullUniversalCloud(false, false);
-      }
+      triggerFastPull(12000);
     }
   });
+
+  // Periodic background reconciliation every 35s while open so Laptop & Phone stay 100% live-synced!
+  window.setInterval(() => {
+    if (document.visibilityState === "visible") {
+      triggerFastPull(32000);
+    }
+  }, 35000);
 }

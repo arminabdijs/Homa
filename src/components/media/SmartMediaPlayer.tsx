@@ -1480,10 +1480,33 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
     let cancelled = false;
     const initHls = async () => {
+      // 1. Native hardware HLS FIRST on iOS Safari / iPadOS / macOS Safari (0ms JS overhead, lowest battery!)
+      if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
+        videoEl.src = hlsUrl;
+        if (resumeStartRef.current > 2) {
+          const onMeta = () => {
+            try { videoEl.currentTime = resumeStartRef.current; } catch {}
+            videoEl.removeEventListener("loadedmetadata", onMeta);
+          };
+          videoEl.addEventListener("loadedmetadata", onMeta);
+        }
+        videoEl.play().catch(() => {});
+        return;
+      }
+
+      // 2. Fast ABR hls.js on Android Chrome, Desktop Chrome/Edge/Firefox
       const { default: Hls } = await import("hls.js");
       if (cancelled) return;
       if (Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: false, lowLatencyMode: false, backBufferLength: 60, maxBufferLength: 30 });
+        const hls = new Hls({
+          enableWorker: false,
+          lowLatencyMode: false,
+          startLevel: -1,
+          abrEwmaDefaultEstimate: 1500000,
+          backBufferLength: 35,
+          maxBufferLength: 18,
+          maxMaxBufferLength: 45,
+        });
         hlsRef.current = hls;
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
@@ -1674,12 +1697,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const fsEl =
         document.fullscreenElement ||
         (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
+      const orient = (screen as Screen & { orientation?: { lock?: (o: string) => Promise<void>; unlock?: () => void } }).orientation;
       if (fsEl) {
         if (document.exitFullscreen) await document.exitFullscreen();
         else await (document as Document & { webkitExitFullscreen?: () => Promise<void> }).webkitExitFullscreen?.();
+        try { orient?.unlock?.(); } catch {}
       } else {
-        if (el.requestFullscreen) await el.requestFullscreen();
-        else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+        const vidEl = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+        if (el.requestFullscreen) {
+          await el.requestFullscreen();
+          try { if (window.matchMedia?.("(pointer: coarse)").matches) await orient?.lock?.("landscape"); } catch {}
+        } else if (el.webkitRequestFullscreen) {
+          await el.webkitRequestFullscreen();
+        } else if (vidEl?.webkitEnterFullscreen) {
+          // iPhone / iPad Safari native video fullscreen fallback!
+          vidEl.webkitEnterFullscreen();
+        }
       }
     } catch {}
   };
@@ -1882,9 +1915,41 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
     clickTimerRef.current = window.setTimeout(() => {
       clickTimerRef.current = null;
+      const isCoarseTouch = typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: coarse)").matches);
+      if (isCoarseTouch && !hudVisible) {
+        bumpHud();
+        return;
+      }
       togglePlay();
     }, 200);
   };
+
+  // Native Media Session API (Phone Lock-Screen, Notification Controls, Bluetooth & Media Keys!)
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    try {
+      const ms = navigator.mediaSession;
+      ms.metadata = new MediaMetadata({
+        title: item.title || "ویدیو",
+        artist: item.channel || "مدار",
+        album: "مدار",
+        artwork: posterThumb
+          ? [
+              { src: posterThumb, sizes: "320x180", type: "image/jpeg" },
+              { src: posterThumb, sizes: "480x360", type: "image/jpeg" },
+            ]
+          : [],
+      });
+      ms.playbackState = mpPlaying ? "playing" : "paused";
+      ms.setActionHandler("play", () => { if (!mpPlayingRef.current) togglePlay(); });
+      ms.setActionHandler("pause", () => { if (mpPlayingRef.current) togglePlay(); });
+      ms.setActionHandler("seekbackward", (det) => handleSeek(getCurrentSec() - (det?.seekOffset || 10)));
+      ms.setActionHandler("seekforward", (det) => handleSeek(getCurrentSec() + (det?.seekOffset || 10)));
+      ms.setActionHandler("seekto", (det) => { if (typeof det?.seekTime === "number") handleSeek(det.seekTime); });
+      ms.setActionHandler("previoustrack", onPrevOverride ? () => onPrevOverride() : null);
+      ms.setActionHandler("nexttrack", onNextOverride ? () => onNextOverride() : null);
+    } catch {}
+  }, [item.id, item.title, item.channel, posterThumb, mpPlaying]);
 
   // =========================================================================
   // INSTANT 1-CLICK ZERO-CHROME PiP (Native OS PiP for <video>, Pure 360x202 Document PiP for Embed!)
@@ -2545,6 +2610,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               poster={posterThumb}
               crossOrigin="anonymous"
               autoPlay={mpPlaying}
+              preload="metadata"
               playsInline
               controls={false}
               onClick={handleStageClick}
@@ -2627,6 +2693,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             </div>
             <audio
               ref={audioRef}
+              preload="metadata"
               key={nativeSrc}
               src={nativeSrc}
               autoPlay={mpPlaying}

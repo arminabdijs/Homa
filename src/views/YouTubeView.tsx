@@ -1264,44 +1264,41 @@ export const YouTubeView: React.FC = () => {
   const [randomTopics, setRandomTopics] = useState<string[]>([]);
   const [showTastePicker, setShowTastePicker] = useState(false);
   const [customInterestInput, setCustomInterestInput] = useState("");
-  const [hideWatched, setHideWatched] = useState(false);
-  const [hideHomePlaylists, setHideHomePlaylists] = useState<boolean>(() => {
-    try { return localStorage.getItem("sb_yt_hide_home_playlists_v1") === "1"; } catch { return false; }
-  });
-  const [hiddenPlaylistIds, setHiddenPlaylistIds] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem("sb_yt_hidden_playlists_v1");
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
-    } catch {
-      return [];
-    }
-  });
+  // Cloud-synced YouTube view preferences (identical across Laptop, Phone & Tablet!)
+  const hideWatched = Boolean(data.settings.ytHideWatched);
+  const setHideWatched = useCallback(
+    (updater: boolean | ((prev: boolean) => boolean)) => {
+      const cur = Boolean(usePlannerStore.getState().data.settings.ytHideWatched);
+      const next = typeof updater === "function" ? updater(cur) : updater;
+      updateSettings({ ytHideWatched: next });
+    },
+    [updateSettings]
+  );
+
+  const hideHomePlaylists = Boolean(data.settings.ytHideHomePlaylists);
+  const hiddenPlaylistIds = data.settings.ytHiddenPlaylistIds || [];
 
   const toggleHideHomePlaylists = useCallback(() => {
-    setHideHomePlaylists((prev) => {
-      const next = !prev;
-      try { localStorage.setItem("sb_yt_hide_home_playlists_v1", next ? "1" : "0"); } catch {}
-      return next;
-    });
-  }, []);
+    const next = !Boolean(usePlannerStore.getState().data.settings.ytHideHomePlaylists);
+    updateSettings({ ytHideHomePlaylists: next });
+    try { localStorage.setItem("sb_yt_hide_home_playlists_v1", next ? "1" : "0"); } catch {}
+  }, [updateSettings]);
 
   const hideSinglePlaylist = useCallback((pid: string, title?: string) => {
     if (!pid) return;
-    setHiddenPlaylistIds((prev) => {
-      if (prev.includes(pid)) return prev;
-      const next = [...prev, pid].slice(-120);
-      try { localStorage.setItem("sb_yt_hidden_playlists_v1", JSON.stringify(next)); } catch {}
-      return next;
-    });
+    const prev = usePlannerStore.getState().data.settings.ytHiddenPlaylistIds || [];
+    if (prev.includes(pid)) return;
+    const next = [...prev, pid].slice(-120);
+    updateSettings({ ytHiddenPlaylistIds: next });
+    try { localStorage.setItem("sb_yt_hidden_playlists_v1", JSON.stringify(next)); } catch {}
     if (title) addToast(`پلی‌لیست «${title.slice(0, 32)}» مخفی شد.`);
-  }, [addToast]);
+  }, [updateSettings, addToast]);
 
   const restoreHiddenPlaylists = useCallback(() => {
-    setHiddenPlaylistIds([]);
+    updateSettings({ ytHiddenPlaylistIds: [] });
     try { localStorage.removeItem("sb_yt_hidden_playlists_v1"); } catch {}
     addToast("همه پلی‌لیست‌های مخفی‌شده دوباره نمایش داده شدند.");
-  }, [addToast]);
+  }, [updateSettings, addToast]);
   const [importPlaylistUrl, setImportPlaylistUrl] = useState("");
   const [importingPlaylist, setImportingPlaylist] = useState(false);
   const takeoutInputRef = useRef<HTMLInputElement>(null);

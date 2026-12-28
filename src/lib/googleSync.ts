@@ -576,8 +576,12 @@ export async function pullAndReconcile(isSignIn = false, userInitiated = false) 
     }
 
     if (remoteTs > lastSyncedTs && localTs > lastSyncedTs && remote.deviceId !== local.deviceId) {
-      emitStatus("conflict", "تغییر هم‌زمان در دستگاه دیگر");
-      callbacks.onConflict(remote);
+      const merged = mergeStates(local, remote);
+      callbacks.replaceState({ ...merged, selectedDate: local.selectedDate || todayKey() }, false);
+      await pushToGoogleNow(true);
+      setSyncMeta({ lastSyncedAt: Date.now() });
+      emitStatus("synced", "همگام‌سازی خودکار بین دستگاه‌ها انجام شد");
+      if (userInitiated) callbacks.onToast("تغییرات هر دو دستگاه به‌صورت خودکار ادغام و همگام شدند.");
       return;
     }
 

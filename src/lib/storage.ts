@@ -231,6 +231,9 @@ export function createDefaultState(): PlannerState {
       examDate: "",
       arenaOptIn: true,
       arenaAvatarColor: "#2563eb",
+      ytHideHomePlaylists: false,
+      ytHiddenPlaylistIds: [],
+      ytHideWatched: false,
     },
     projects: [
       {
@@ -681,22 +684,62 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
   const L = normalizeState(local);
   const R = normalizeState(remote);
   const deletedIds = mergeDeletedIds(L.deletedIds, R.deletedIds);
+
+  // Conflict-free block-level DayData merge: editing on Laptop & Phone on the same day NEVER wipes either device!
   const mergedDays: Record<string, DayData> = { ...R.days };
-  for (const [dKey, dVal] of Object.entries(L.days)) {
-    if (!mergedDays[dKey] || (dVal.updatedAt || 0) >= (mergedDays[dKey].updatedAt || 0)) {
-      mergedDays[dKey] = dVal;
+  for (const [dKey, lDay] of Object.entries(L.days)) {
+    const rDay = mergedDays[dKey];
+    if (!rDay) {
+      mergedDays[dKey] = lDay;
+    } else {
+      const lNewer = (lDay.updatedAt || 0) >= (rDay.updatedAt || 0);
+      const primary = lNewer ? lDay : rDay;
+      const secondary = lNewer ? rDay : lDay;
+      const mergedBlocks = mergeArrayById(lDay.blocks || [], rDay.blocks || [], deletedIds);
+      mergedDays[dKey] = {
+        ...secondary,
+        ...primary,
+        focus: primary.focus?.trim() ? primary.focus : secondary.focus,
+        reflection: primary.reflection?.trim() ? primary.reflection : secondary.reflection,
+        gratitude: primary.gratitude?.trim() ? primary.gratitude : secondary.gratitude,
+        blocks: mergedBlocks,
+        score: Math.max(Number(lDay.score) || 0, Number(rDay.score) || 0),
+        updatedAt: Math.max(Number(lDay.updatedAt) || 0, Number(rDay.updatedAt) || 0),
+      };
     }
   }
+
   const mergedHistory: Record<string, number> = { ...R.history, ...L.history };
   for (const k of Object.keys(mergedHistory)) {
     mergedHistory[k] = Math.max(Number(R.history[k]) || 0, Number(L.history[k]) || 0);
   }
+
+  const localSettingsNewer = (L.updatedAt || 0) >= (R.updatedAt || 0);
+  const sPrimary = localSettingsNewer ? L.settings : R.settings;
+  const sSecondary = localSettingsNewer ? R.settings : L.settings;
+  const mergedSettings: PlannerSettings = {
+    ...sSecondary,
+    ...sPrimary,
+    onboarded: Boolean(L.settings.onboarded || R.settings.onboarded),
+    displayName: sPrimary.displayName?.trim() || sSecondary.displayName?.trim() || "",
+    arenaUid: sPrimary.arenaUid || sSecondary.arenaUid || "",
+    examTitle: sPrimary.examTitle?.trim() || sSecondary.examTitle?.trim() || "",
+    examDate: sPrimary.examDate?.trim() || sSecondary.examDate?.trim() || "",
+    ytHiddenPlaylistIds: Array.from(
+      new Set([...(L.settings.ytHiddenPlaylistIds || []), ...(R.settings.ytHiddenPlaylistIds || [])])
+    ).slice(-120),
+  };
+
+  const mergedYtHistory = mergeArrayById(L.youtubeHistory, R.youtubeHistory, deletedIds)
+    .sort((a, b) => (Number(b.updatedAt || b.addedAt) || 0) - (Number(a.updatedAt || a.addedAt) || 0))
+    .slice(0, 250);
+
   return normalizeState({
     version: 2,
     updatedAt: Date.now(),
     deviceId: getDeviceId(),
     selectedDate: L.selectedDate,
-    settings: (L.updatedAt || 0) >= (R.updatedAt || 0) ? L.settings : R.settings,
+    settings: mergedSettings,
     tasks: mergeArrayById(L.tasks, R.tasks, deletedIds),
     projects: mergeArrayById(L.projects, R.projects, deletedIds),
     goals: mergeArrayById(L.goals, R.goals, deletedIds),
@@ -704,7 +747,7 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
     notes: mergeArrayById(L.notes, R.notes, deletedIds),
     templates: mergeArrayById(L.templates, R.templates, deletedIds),
     playlists: mergeArrayById(L.playlists, R.playlists, deletedIds),
-    youtubeHistory: mergeArrayById(L.youtubeHistory, R.youtubeHistory, deletedIds).slice(0, 200),
+    youtubeHistory: mergedYtHistory,
     youtubeWatchLater: mergeArrayById(L.youtubeWatchLater, R.youtubeWatchLater, deletedIds),
     youtubeSubscriptions: mergeArrayById(L.youtubeSubscriptions, R.youtubeSubscriptions, deletedIds),
     youtubeLikedVideos: mergeArrayById(L.youtubeLikedVideos, R.youtubeLikedVideos, deletedIds),

@@ -277,6 +277,9 @@ export interface PlannerSettings {
   examDate?: string;
   arenaOptIn?: boolean;
   arenaAvatarColor?: string;
+  ytHideHomePlaylists?: boolean;
+  ytHiddenPlaylistIds?: string[];
+  ytHideWatched?: boolean;
 }
 
 export interface PlannerState {
