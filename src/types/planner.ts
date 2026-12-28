@@ -300,6 +300,8 @@ export interface PlannerState {
   youtubeWatchLater: MediaItem[];
   youtubeSubscriptions: YouTubeSubscription[];
   youtubeLikedVideos: MediaItem[];
+  /** Videos from the authenticated channel's system Uploads playlist(s). */
+  youtubeUploads: MediaItem[];
   youtubeInterests: string[];
   youtubeSavedPlaylists: SavedYouTubePlaylist[];
   youtubeWatchProgress: Record<string, VideoWatchProgress>;
