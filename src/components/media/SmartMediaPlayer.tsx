@@ -170,7 +170,7 @@ function chooseInitialProgressiveUrl(stream: ResolvedYouTubeStream): string {
       : /(^|-)3g/.test(connectionType)
         ? 480
         : /(^|-)4g/.test(connectionType)
-          ? 720
+          ? compactDisplay ? 720 : 1080
           : compactDisplay
             ? 720
             : 1080;
@@ -1655,6 +1655,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const activeMediaEl = (): HTMLMediaElement | null => videoRef.current || audioRef.current;
 
+  const ensureNativePlayback = (media: HTMLMediaElement) => {
+    if (!mpPlaying || !media.paused || media.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+    media.play().then(
+      () => setNeedsUserPlay(false),
+      (error: unknown) => {
+        if (error instanceof DOMException && error.name === "NotAllowedError") {
+          setNeedsUserPlay(true);
+        }
+      }
+    );
+  };
+
   useEffect(() => {
     const el = activeMediaEl();
     if (el) {
@@ -2687,6 +2699,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   try { e.currentTarget.currentTime = resumeStartRef.current; } catch {}
                 }
               }}
+              onCanPlay={(e) => ensureNativePlayback(e.currentTarget)}
               onPlay={() => {
                 setNeedsUserPlay(false);
                 setMediaPlaying(true);
@@ -2768,6 +2781,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               src={nativeSrc}
               preload="auto"
               autoPlay={mpPlaying}
+              onCanPlay={(e) => ensureNativePlayback(e.currentTarget)}
               onPlay={() => {
                 setNeedsUserPlay(false);
                 setMediaPlaying(true);
