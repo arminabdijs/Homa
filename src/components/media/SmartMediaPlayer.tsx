@@ -672,6 +672,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const el = playerContainerRef.current;
     if (!el) return;
     const measure = () => {
+      if (window.innerWidth > window.innerHeight) setNeedsLandscapeHint(false);
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         setPlayerStageSize((current) =>
@@ -2632,6 +2633,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               <Loader2 className="w-4 h-4 animate-spin text-accent" />
               <span>{relayBypassing ? "در حال دور زدن محدودیت Embed از طریق سرور رله..." : "در حال اتصال به پخش..."}</span>
             </div>
+          </div>
+        )}
+        {isPlayerFullscreen && needsLandscapeHint && (
+          <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-40 max-w-[90%] rounded-xl border border-white/20 bg-black/85 px-4 py-2 text-center text-xs font-bold text-white shadow-xl">
+            برای نمایش کامل و بدون برش، گوشی را افقی بچرخانید.
           </div>
         )}
 
