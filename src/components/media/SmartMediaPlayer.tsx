@@ -636,7 +636,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [pipActive, setPipActive] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
-  const [needsLandscapeHint, setNeedsLandscapeHint] = useState(false);
+  const [forceLandscapePseudoFullscreen, setForceLandscapePseudoFullscreen] = useState(false);
   const isPlayerFullscreen = isFullscreen || isPseudoFullscreen;
   const [playerStageSize, setPlayerStageSize] = useState({ width: 0, height: 0 });
   const iframeFitWidth = Math.min(playerStageSize.width, playerStageSize.height * (16 / 9));
@@ -672,7 +672,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const el = playerContainerRef.current;
     if (!el) return;
     const measure = () => {
-      if (window.innerWidth > window.innerHeight) setNeedsLandscapeHint(false);
+      if (window.innerWidth > window.innerHeight) setForceLandscapePseudoFullscreen(false);
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         setPlayerStageSize((current) =>
@@ -701,7 +701,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setIsPseudoFullscreen(false);
-        setNeedsLandscapeHint(false);
+        setForceLandscapePseudoFullscreen(false);
         try { getScreenOrientationLock()?.unlock?.(); } catch {}
         portraitLockRequestedRef.current = false;
       }
@@ -1840,7 +1840,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const playerIsFullscreen = Boolean(fsEl && playerContainerRef.current && fsEl === playerContainerRef.current);
       setIsFullscreen(playerIsFullscreen);
       if (playerIsFullscreen) setIsPseudoFullscreen(false);
-      else setNeedsLandscapeHint(false);
+      else setForceLandscapePseudoFullscreen(false);
       if (!playerIsFullscreen && portraitLockRequestedRef.current) {
         try { getScreenOrientationLock()?.unlock?.(); } catch {}
         portraitLockRequestedRef.current = false;
@@ -1886,20 +1886,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
     if (isPseudoFullscreen) {
       setIsPseudoFullscreen(false);
-      setNeedsLandscapeHint(false);
+      setForceLandscapePseudoFullscreen(false);
       try { getScreenOrientationLock()?.unlock?.(); } catch {}
       portraitLockRequestedRef.current = false;
       return;
     }
 
-    // Read the decoded media dimensions, not the page's aspect ratio.
-    // YouTube's cross-origin iframe cannot reveal its dimensions, so standard 16:9 is assumed.
-    const activeVideo = videoRef.current;
-    const sourceRatio = activeVideo?.videoWidth && activeVideo.videoHeight
-      ? activeVideo.videoWidth / activeVideo.videoHeight
-      : 16 / 9;
-    const targetOrientation: "portrait" | "landscape" = sourceRatio > 1.08 ? "landscape" : "portrait";
-
+    // Fullscreen is always landscape, regardless of the video's original aspect ratio.
     try {
       if (el.requestFullscreen) await el.requestFullscreen();
       else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
@@ -1918,7 +1911,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const orientation = getScreenOrientationLock();
     if (orientation?.lock) {
       try {
-        await orientation.lock(targetOrientation);
+        await orientation.lock("landscape");
         portraitLockRequestedRef.current = true;
         orientationLocked = true;
       } catch {
@@ -1926,12 +1919,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     }
 
-    // A landscape source cannot fill a portrait viewport without cropping.
-    // Prefer a real OS orientation lock; if it is rejected, preserve the whole frame
-    // and show a prompt to rotate the handset instead of rotating/cropping the video.
+    // If the browser refuses OS-level rotation, rotate the player canvas itself.
+    // The video remains object-contain, so its original frame is never cropped or stretched.
     const portraitViewport = window.innerHeight > window.innerWidth;
-    setNeedsLandscapeHint(targetOrientation === "landscape" && portraitViewport && !orientationLocked);
-    if (!enteredNativeFullscreen) setIsPseudoFullscreen(true);
+    if (portraitViewport && !orientationLocked) {
+      if (enteredNativeFullscreen) {
+        try {
+          if (document.exitFullscreen) await document.exitFullscreen();
+          else await (document as Document & { webkitExitFullscreen?: () => Promise<void> }).webkitExitFullscreen?.();
+        } catch {}
+        setIsFullscreen(false);
+      }
+      setIsPseudoFullscreen(true);
+      setForceLandscapePseudoFullscreen(true);
+    } else {
+      setForceLandscapePseudoFullscreen(false);
+      if (!enteredNativeFullscreen) setIsPseudoFullscreen(true);
+    }
   };
 
   const getCurrentSec = (): number => {
@@ -2607,6 +2611,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       className={clsx(
         "sb-player-shell relative rounded-2xl overflow-hidden border border-line bg-black shadow-xl select-none",
         isPseudoFullscreen && "sb-player-pseudo-fullscreen",
+        forceLandscapePseudoFullscreen && "sb-player-landscape-pseudo-fullscreen",
         isPlayerFullscreen
           ? "w-screen h-screen rounded-none border-0"
           : compact
@@ -2620,6 +2625,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           EDGE-TO-EDGE VIDEO STAGE (100% Fullscreen — ZERO Squeeze, ZERO Black Side Bars!)
          ========================================================= */}
       <div className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden">
+        {isPlayerFullscreen && posterThumb && (
+          <img
+            src={posterThumb}
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-0 h-full w-full scale-110 object-cover opacity-55 blur-2xl"
+          />
+        )}
         {((useOfficialEmbed && !hasRealVideoStarted && !isAdPlaying && !pipActive) || loading) && posterThumb && (
           <img
             src={posterThumb}
@@ -2636,9 +2649,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             </div>
           </div>
         )}
-        {isPlayerFullscreen && needsLandscapeHint && (
-          <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-40 max-w-[90%] rounded-xl border border-white/20 bg-black/85 px-4 py-2 text-center text-xs font-bold text-white shadow-xl">
-            برای نمایش کامل و بدون برش، گوشی را افقی بچرخانید.
+        {isPlayerFullscreen && forceLandscapePseudoFullscreen && (
+          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 rounded-xl border border-white/15 bg-black/70 px-3 py-1.5 text-center text-[10px] font-bold text-white/75 shadow-xl">
+            حالت افقی تمام‌صفحه
           </div>
         )}
 
@@ -3014,7 +3027,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         ) : useOfficialEmbed && officialEmbedSrc && embedErrorCode === null ? (
           <div
-            className="relative z-10 w-full h-full overflow-hidden bg-black"
+            className="relative z-10 w-full h-full overflow-hidden bg-transparent"
             style={
               isPlayerFullscreen
                 ? { width: "100%", height: "100%", maxWidth: "none", aspectRatio: "auto" }
@@ -3057,7 +3070,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       pointerEvents: "none",
                     }
               }
-              className="border-0 block"
+              className="relative z-10 border-0 block"
             />
 
             {(isAdPaused || manualAdMode || stalledBlackScreen) && (
