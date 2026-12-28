@@ -353,6 +353,7 @@ export function createDefaultState(): PlannerState {
     youtubeWatchLater: [],
     youtubeSubscriptions: [],
     youtubeLikedVideos: [],
+    youtubeUploads: [],
     youtubeInterests: [],
     youtubeSavedPlaylists: [],
     youtubeWatchProgress: {},
@@ -611,6 +612,11 @@ export function normalizeState(raw: any): PlannerState {
           item?.videoId ? { ...item, id: `yt_${item.videoId}` } : item
         )
       : [],
+    youtubeUploads: Array.isArray(raw.youtubeUploads)
+      ? raw.youtubeUploads.map((item: MediaItem) =>
+          item?.videoId ? { ...item, id: `yt_${item.videoId}` } : item
+        )
+      : [],
     youtubeInterests: Array.isArray(raw.youtubeInterests) ? raw.youtubeInterests.filter((x: unknown): x is string => typeof x === "string") : [],
     youtubeSavedPlaylists: Array.isArray(raw.youtubeSavedPlaylists)
       ? raw.youtubeSavedPlaylists.map((item: SavedYouTubePlaylist) =>
@@ -720,6 +726,7 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
     youtubeWatchLater: mergeArrayById(L.youtubeWatchLater, R.youtubeWatchLater, deletedIds),
     youtubeSubscriptions: mergeArrayById(L.youtubeSubscriptions, R.youtubeSubscriptions, deletedIds),
     youtubeLikedVideos: mergeArrayById(L.youtubeLikedVideos, R.youtubeLikedVideos, deletedIds),
+    youtubeUploads: mergeArrayById(L.youtubeUploads, R.youtubeUploads, deletedIds),
     youtubeInterests: Array.from(new Set([...(L.youtubeInterests || []), ...(R.youtubeInterests || [])])),
     youtubeSavedPlaylists: mergeArrayById(L.youtubeSavedPlaylists, R.youtubeSavedPlaylists, deletedIds),
     youtubeWatchProgress: (() => {
