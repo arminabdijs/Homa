@@ -149,7 +149,7 @@ function chooseInitialProgressiveUrl(stream: ResolvedYouTubeStream): string {
     .filter((quality) => quality.url && quality.hasAudio)
     .map((quality) => ({
       ...quality,
-      height: Number(quality.label.match(/\\d+/)?.[0]) || 0,
+      height: Number(quality.label.match(/\d+/)?.[0]) || 0,
     }))
     .filter((quality) => quality.height > 0)
     .sort((a, b) => a.height - b.height);
