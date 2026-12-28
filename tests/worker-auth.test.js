@@ -207,6 +207,82 @@ test("cloud-state endpoint rejects malformed JSON and non-object state", async (
   assert.equal(invalidStateResponse.status, 400);
 });
 
+
+test("Google ID tokens require the configured audience and keep a stable UID when email changes", async () => {
+  const kv = new MemoryKV();
+  const env = {
+    SB_KV: kv,
+    GOOGLE_CLIENT_ID: "test-google-client.apps.googleusercontent.com",
+  };
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => Response.json({
+      iss: "https://accounts.google.com",
+      aud: env.GOOGLE_CLIENT_ID,
+      sub: "stable-google-subject-123",
+      email: "first-address@example.test",
+      email_verified: true,
+      name: "Google Test",
+      picture: "https://lh3.googleusercontent.com/test",
+    });
+
+    const firstResponse = await worker.fetch(
+      makeRequest("/api/auth/google", {
+        method: "POST",
+        body: { credential: "header.payload.signature" },
+      }),
+      env,
+      {}
+    );
+    assert.equal(firstResponse.status, 200);
+    const first = await json(firstResponse);
+    assert.ok(first.token);
+    const firstUid = first.user.uid;
+
+    globalThis.fetch = async () => Response.json({
+      iss: "https://accounts.google.com",
+      aud: env.GOOGLE_CLIENT_ID,
+      sub: "stable-google-subject-123",
+      email: "renamed-address@example.test",
+      email_verified: true,
+      name: "Google Test",
+    });
+
+    const secondResponse = await worker.fetch(
+      makeRequest("/api/auth/google", {
+        method: "POST",
+        body: { credential: "header.payload.signature" },
+      }),
+      env,
+      {}
+    );
+    assert.equal(secondResponse.status, 200);
+    const second = await json(secondResponse);
+    assert.equal(second.user.uid, firstUid);
+    assert.equal(second.user.identifier, "renamed-address@example.test");
+
+    globalThis.fetch = async () => Response.json({
+      iss: "https://accounts.google.com",
+      aud: "another-client.apps.googleusercontent.com",
+      sub: "wrong-audience-subject",
+      email: "wrong-audience@example.test",
+      email_verified: true,
+    });
+
+    const invalidAudienceResponse = await worker.fetch(
+      makeRequest("/api/auth/google", {
+        method: "POST",
+        body: { credential: "header.payload.signature" },
+      }),
+      env,
+      {}
+    );
+    assert.equal(invalidAudienceResponse.status, 401);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("registration rejects passwords shorter than eight characters", async () => {
   const response = await worker.fetch(
     makeRequest("/api/auth/register", {
