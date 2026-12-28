@@ -2604,6 +2604,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             ...fresh,
             id: previous?.id || `yt_${video.videoId}`,
             notes: previous?.notes ?? fresh.notes,
+            publishedAt: video.uploadedText || previous?.publishedAt,
             addedAt: previous?.addedAt || fresh.addedAt,
             updatedAt: now,
           });
