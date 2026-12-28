@@ -710,6 +710,8 @@ export async function fetchYouTubeOAuthSync(
               };
               resourceId?: { videoId?: string };
             };
+            contentDetails?: { videoPublishedAt?: string };
+            };
           }>;
         }>(`playlistItems?${qs.toString()}`, accessToken, userProxyUrl);
 
@@ -734,9 +736,9 @@ export async function fetchYouTubeOAuthSync(
             thumbnail: rawThumbnail && proxy
               ? `${proxy}/api/img?url=${encodeURIComponent(rawThumbnail)}`
               : rawThumbnail || getThumbnailUrl(videoId, proxy, false),
-            uploadedText: entry.snippet?.publishedAt
-              ? entry.snippet.publishedAt.slice(0, 10)
-              : "",
+            uploadedText: (
+              entry.contentDetails?.videoPublishedAt || entry.snippet?.publishedAt || ""
+            ).slice(0, 10),
             shortDescription: entry.snippet?.description || "",
           });
         }
