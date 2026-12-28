@@ -50,6 +50,7 @@ import { playAlarmLoop, stopAlarm } from "../lib/audio";
 import { deleteLocalMediaFile } from "../lib/mediaVault";
 import { fetchYouTubeOAuthSync, sendYouTubeAccountAction, videoCardToMediaItem, type FullYouTubeAccountSyncResult } from "../lib/youtube";
 import { decryptPayload, isEncryptedEnvelope, safeJsonParse } from "../lib/security";
+import { schedulePlaybackProgressSync } from "../lib/playbackSync";
 
 const TIMER_STORAGE_KEY = "sb_os_v2_timer";
 
@@ -1936,6 +1937,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         };
         d.youtubeWatchProgress[videoId] = entry;
       });
+      schedulePlaybackProgressSync(videoId, cleanProg, cleanDur);
     },
 
     importTakeoutHistory(entries) {

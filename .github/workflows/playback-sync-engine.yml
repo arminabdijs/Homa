@@ -1,0 +1,50 @@
+name: Playback Sync Engine CI
+
+on:
+  pull_request:
+    paths:
+      - "sync-engine/**"
+      - "src/**"
+      - "package.json"
+      - "vite.config.ts"
+      - ".github/workflows/playback-sync-engine.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync-engine:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sync-engine
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sync-engine/package.json
+      - name: Install engine dependencies
+        run: npm install --no-audit --no-fund
+      - name: Type-check engine
+        run: npm run typecheck
+      - name: Test engine
+        run: npm test
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install frontend dependencies
+        run: npm install --no-audit --no-fund
+      - name: Type-check frontend (existing baseline issues are reported but do not block the production build)
+        run: npm run typecheck
+        continue-on-error: true
+      - name: Build frontend
+        if: always()
+        run: npm run build
