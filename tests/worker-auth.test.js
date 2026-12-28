@@ -41,8 +41,8 @@ function makeRequest(path, { method = "GET", body, token, ip = "192.0.2.10" } = 
     "CF-Connecting-IP": ip,
   });
   if (body !== undefined) headers.set("Content-Type", "application/json");
-  if (token) headers.set("Authorization", \`Bearer \${token}\`);
-  return new Request(\`https://worker.example.test\${path}\`, {
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  return new Request(`https://worker.example.test${path}`, {
     method,
     headers,
     ...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
@@ -99,7 +99,7 @@ test("cloud account registration, JWT validation, login, and cloud-state round t
   assert.equal(me.user.uid, registration.user.uid);
 
   const tokenParts = registration.token.split(".");
-  tokenParts[2] = \`\${tokenParts[2].slice(0, -1)}\${tokenParts[2].endsWith("A") ? "B" : "A"}\`;
+  tokenParts[2] = `${tokenParts[2].slice(0, -1)}${tokenParts[2].endsWith("A") ? "B" : "A"}`;
   const tamperedResponse = await worker.fetch(
     makeRequest("/api/auth/me", { token: tokenParts.join(".") }),
     env,
