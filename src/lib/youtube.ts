@@ -1908,7 +1908,7 @@ export async function resolveYouTubePlayable(
     try {
       const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
         `${proxy}/api/streams/${encodeURIComponent(videoId)}${bypassCache ? "?fresh=1" : ""}`,
-        6800
+        4600
       );
       if (d?.videoUrl || d?.audioUrl || d?.hlsUrl) {
         const out: ResolvedYouTubeStream = {

@@ -712,24 +712,48 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [qualitySwitchingLabel, setQualitySwitchingLabel] = useState("");
+  const [autoplayMutedFallback, setAutoplayMutedFallback] = useState(false);
+  const bufferingDelayRef = useRef<number | null>(null);
   const bufferingSafetyRef = useRef<number | null>(null);
+  const autoplayTimerRef = useRef<number | null>(null);
+  const preFetchedQualityStreamRef = useRef<ResolvedYouTubeStream | null>(null);
 
-  const startBuffering = (maxMs = 10000) => {
-    setIsBuffering(true);
-    if (bufferingSafetyRef.current) window.clearTimeout(bufferingSafetyRef.current);
-    bufferingSafetyRef.current = window.setTimeout(() => {
+  const startBuffering = (maxMs = 8000, delayMs = 240) => {
+    if (bufferingDelayRef.current) {
+      window.clearTimeout(bufferingDelayRef.current);
+      bufferingDelayRef.current = null;
+    }
+    if (bufferingSafetyRef.current) {
+      window.clearTimeout(bufferingSafetyRef.current);
       bufferingSafetyRef.current = null;
-      setIsBuffering(false);
-    }, maxMs);
+    }
+    const showNow = () => {
+      setIsBuffering(true);
+      bufferingSafetyRef.current = window.setTimeout(() => {
+        bufferingSafetyRef.current = null;
+        setIsBuffering(false);
+      }, maxMs);
+    };
+    if (delayMs <= 0) {
+      showNow();
+    } else {
+      bufferingDelayRef.current = window.setTimeout(() => {
+        bufferingDelayRef.current = null;
+        showNow();
+      }, delayMs);
+    }
   };
 
   const stopBuffering = () => {
+    if (bufferingDelayRef.current) {
+      window.clearTimeout(bufferingDelayRef.current);
+      bufferingDelayRef.current = null;
+    }
     if (bufferingSafetyRef.current) {
       window.clearTimeout(bufferingSafetyRef.current);
       bufferingSafetyRef.current = null;
     }
     setIsBuffering(false);
-    setQualitySwitchingLabel("");
   };
   const [errorMsg, setErrorMsg] = useState("");
   const [embedErrorCode, setEmbedErrorCode] = useState<number | null>(null);
@@ -1098,11 +1122,34 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, ytPrefQualityRef.current),
         });
         setLoading(false);
-        if (mpPlayingRef.current) startBuffering(8500);
+        if (mpPlayingRef.current) startBuffering(6500, 280);
         return;
       }
 
-      if (preResolvedStream && preResolvedStream.videoId === vid && reloadTick === 0) {
+      const readyStream =
+        (preFetchedQualityStreamRef.current && preFetchedQualityStreamRef.current.videoId === vid
+          ? preFetchedQualityStreamRef.current
+          : null) ||
+        (preResolvedStream && preResolvedStream.videoId === vid && reloadTick === 0 ? preResolvedStream : null);
+      if (readyStream) {
+        setYtStream(readyStream);
+        if (readyStream.subtitles?.length) {
+          setSubtitleTracks(readyStream.subtitles);
+          setCaptionsFetched(true);
+        }
+        if (readyStream.hlsUrl) {
+          setPreferHls(true);
+        } else if (readyStream.qualities?.length) {
+          const picked = pickBestQualityForTarget(readyStream.qualities, qualityCodeToHeight(ytPrefQualityRef.current));
+          setSelectedQualityUrl(picked?.url || readyStream.videoUrl || "");
+        } else if (readyStream.videoUrl) {
+          setSelectedQualityUrl(readyStream.videoUrl);
+        }
+        setLoading(false);
+        return;
+      }
+
+      if (false && preResolvedStream && preResolvedStream.videoId === vid && reloadTick === 0) {
         setYtStream(preResolvedStream);
         if (preResolvedStream.subtitles?.length) {
           setSubtitleTracks(preResolvedStream.subtitles);
@@ -1191,8 +1238,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   useEffect(() => {
     autoRelayAttemptedRef.current = false;
+    preFetchedQualityStreamRef.current = null;
     setForceRelayForVid(null);
     setRelayBypassing(false);
+    setAutoplayMutedFallback(false);
+    setQualitySwitchingLabel("");
+    if (autoplayTimerRef.current) { window.clearTimeout(autoplayTimerRef.current); autoplayTimerRef.current = null; }
   }, [item.videoId]);
 
   const pickBestSubtitleTrack = (tracks: YouTubeSubtitleTrack[], targetLang: string): YouTubeSubtitleTrack | null => {
@@ -1393,12 +1444,36 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (msg.event === "onReady") {
         setYtBridgeReady(true);
         setYtIframeLoaded(true);
-        sendYtCommand("setVolume", [Math.round((muted ? 0 : mpVolume) * 100)]);
+        if (muted) sendYtCommand("mute");
+        else {
+          sendYtCommand("unMute");
+          sendYtCommand("setVolume", [Math.round(mpVolume * 100)]);
+        }
         sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
         const prefQ = ytPrefQualityRef.current;
         if (prefQ && prefQ !== "auto") {
           sendYtCommand("setPlaybackQualityRange", [prefQ, prefQ]);
           sendYtCommand("setPlaybackQuality", [prefQ]);
+        }
+        // AUTOMATIC INSTANT AUTOPLAY: trigger playVideo immediately on ready!
+        if (mpPlayingRef.current) {
+          sendYtCommand("playVideo");
+          if (autoplayTimerRef.current) window.clearTimeout(autoplayTimerRef.current);
+          // If browser autoplay policy blocks unmuted start (mobile Chrome/Safari/Brave), auto-retry muted after 750ms!
+          autoplayTimerRef.current = window.setTimeout(() => {
+            autoplayTimerRef.current = null;
+            if (
+              mpPlayingRef.current &&
+              !hasRealStartedLocal &&
+              stateRef.current !== 1 &&
+              stateRef.current !== 3 &&
+              curTimeRef.current <= 0.08
+            ) {
+              sendYtCommand("mute");
+              sendYtCommand("playVideo");
+              setAutoplayMutedFallback(true);
+            }
+          }, 750);
         }
         return;
       }
@@ -1647,8 +1722,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             window.clearTimeout(resumeWatchdogRef.current);
             resumeWatchdogRef.current = null;
           }
-          if (info.currentTime > prevCur + 0.12 && info.playerState !== 2 && info.playerState !== 0) {
+          if (info.currentTime > prevCur + 0.08 && info.playerState !== 2 && info.playerState !== 0) {
             stateRef.current = 1;
+            stopBuffering();
+            if (autoplayTimerRef.current) {
+              window.clearTimeout(autoplayTimerRef.current);
+              autoplayTimerRef.current = null;
+            }
             if (!mpPlayingRef.current) setMediaPlaying(true);
           }
 
@@ -1761,7 +1841,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (resumeStartRef.current > 2) {
             try { videoEl.currentTime = resumeStartRef.current; } catch {}
           }
-          videoEl.play().catch(() => {});
+          videoEl.play().catch(() => {
+            videoEl.muted = true;
+            setAutoplayMutedFallback(true);
+            videoEl.play().catch(() => {});
+          });
         });
 
         hls.on(Hls.Events.LEVEL_SWITCHED, (_evt, data) => {
@@ -1982,7 +2066,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
       if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
       if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
+      if (bufferingDelayRef.current) window.clearTimeout(bufferingDelayRef.current);
       if (bufferingSafetyRef.current) window.clearTimeout(bufferingSafetyRef.current);
+      if (autoplayTimerRef.current) window.clearTimeout(autoplayTimerRef.current);
     };
   }, []);
 
@@ -2120,7 +2206,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }, 750);
   };
 
-  const switchEmbedToManualQuality = (qCode: string) => {
+  const switchEmbedToManualQuality = async (qCode: string) => {
     setYtPreferredQuality(qCode);
     ytPrefQualityRef.current = qCode;
     try { localStorage.setItem(YT_PREF_QUALITY_KEY, qCode); } catch {}
@@ -2128,10 +2214,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setSettingsOpen(false);
 
     if (qCode === "auto") {
+      setQualitySwitchingLabel("");
       if (!useOfficialEmbed && item.videoId) {
         const safeSec = Math.max(0, Math.floor(getCurrentSec()));
         resumeStartRef.current = safeSec;
         qualityRelayFallbackRef.current = false;
+        preFetchedQualityStreamRef.current = null;
         setForceRelayForVid(null);
         setYtStream({
           source: "direct-embed",
@@ -2144,21 +2232,42 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           related: [],
           embedUrl: buildDirectEmbedUrl(item.videoId, item.playlistId, true, safeSec, "auto"),
         });
-        startBuffering(7000);
+        startBuffering(6000, 200);
       }
-      addToast("کیفیت روی حالت خودکار (سریع‌ترین — یوتیوب مستقیم) تنظیم شد.");
+      addToast("کیفیت روی حالت خودکار (یوتیوب مستقیم) تنظیم شد.");
       return;
     }
 
-    if (item.videoId) {
-      const safeSec = Math.max(0, Math.floor(getCurrentSec()));
-      resumeStartRef.current = safeSec;
-      qualityRelayFallbackRef.current = true;
-      setQualitySwitchingLabel(`در حال اعمال کیفیت ${formatYtQualityLabel(qCode)}...`);
-      startBuffering(12000);
-      setPreferHls(true);
-      setRelayBypassing(false);
-      setForceRelayForVid(item.videoId);
+    const vid = item.videoId;
+    if (!vid) return;
+
+    // PRO NON-DESTRUCTIVE PROBE: Keep the current video playing seamlessly while fetching the real multi-res HLS stream!
+    setQualitySwitchingLabel(`در حال آماده‌سازی ${formatYtQualityLabel(qCode)}...`);
+    try {
+      const resolved = await resolveYouTubePlayable(vid, item.playlistId, "proxy", ytProxyUrl, false);
+      if (item.videoId !== vid) return;
+      const targetH = qualityCodeToHeight(qCode);
+      const hasMultiRes = Boolean(
+        resolved.hlsUrl ||
+          (resolved.qualities && resolved.qualities.some((q) => (q.height || parseInt(q.label, 10) || 0) >= Math.min(targetH, 720))) ||
+          (resolved.qualities && resolved.qualities.length > 1)
+      );
+      if (resolved.source === "worker" && hasMultiRes) {
+        const safeSec = Math.max(0, Math.floor(getCurrentSec()));
+        resumeStartRef.current = safeSec;
+        preFetchedQualityStreamRef.current = resolved;
+        qualityRelayFallbackRef.current = true;
+        setPreferHls(Boolean(resolved.hlsUrl));
+        setForceRelayForVid(vid);
+        setQualitySwitchingLabel("");
+        addToast(`کیفیت ${formatYtQualityLabel(qCode)} با استریم مستقیم فعال شد.`);
+      } else {
+        setQualitySwitchingLabel("");
+        addToast("یوتیوب استریم مستقیم چندکیفیتی این ویدیو را روی سرور عمومی محدود کرده است (برای قفل ۱۰۸۰p تضمینی روی همه ویدیوها، آدرس COBALT_API_URL لازم است).", { type: "warn" });
+      }
+    } catch {
+      setQualitySwitchingLabel("");
+      addToast("دریافت استریم دستی برای این ویدیو ممکن نشد؛ پخش بدون قطع روی حالت خودکار ادامه دارد.", { type: "warn" });
     }
   };
 
@@ -2199,7 +2308,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       } else {
         const beforeSec = curTimeRef.current;
         // Show instant animated loader until YouTube confirms state === 1 (PLAYING)!
-        startBuffering(9000);
+        startBuffering(7000, 0);
         sendYtCommand("playVideo");
         setMediaPlaying(true);
         bumpHud(4500);
@@ -2765,38 +2874,57 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           />
         )}
 
+        {/* Sleek Top-Edge Indeterminate Shimmer Bar (Non-blocking feedback during connect or quality prep!) */}
+        {(loading || isBuffering || Boolean(qualitySwitchingLabel)) && !embedErrorCode && !pipActive && !errorMsg && (
+          <div className="pointer-events-none absolute top-0 inset-x-0 z-40 h-[3px] overflow-hidden bg-white/10">
+            <div className="sb-top-shimmer h-full w-1/2 bg-gradient-to-r from-transparent via-[#ff0033] to-transparent" />
+          </div>
+        )}
+
+        {/* Non-blocking Corner Pill when preparing manual quality in background */}
+        {qualitySwitchingLabel && !loading && (
+          <div className="pointer-events-none absolute top-3 right-3 z-40 px-3 py-1.5 rounded-full bg-black/78 backdrop-blur-md border border-white/15 text-[11px] text-white font-bold inline-flex items-center gap-2 shadow-lg animate-fade">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+            <span>{qualitySwitchingLabel}</span>
+          </div>
+        )}
+
+        {/* 1-Tap Unmute Pill ONLY if browser forced muted autoplay on mobile */}
+        {autoplayMutedFallback && !isAdPlaying && !embedErrorCode && !pipActive && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setAutoplayMutedFallback(false);
+              setMuted(false);
+              const el = activeMediaEl();
+              if (el) {
+                el.muted = false;
+                el.volume = mpVolume || 0.85;
+              } else {
+                sendYtCommand("unMute");
+                sendYtCommand("setVolume", [Math.round((mpVolume || 0.85) * 100)]);
+              }
+              bumpHud(4500);
+            }}
+            className="absolute top-3 left-1/2 -translate-x-1/2 z-40 h-8 px-3.5 rounded-full bg-black/82 hover:bg-accent hover:text-accent-fg border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xl animate-pop transition"
+          >
+            <VolumeX className="w-3.5 h-3.5 text-[#ff0033]" />
+            <span>پخش خودکار بی‌صدا — برای وصل صدا لمس کنید</span>
+          </button>
+        )}
+
+        {/* Ultra-Clean Floating Ring Loader (No clunky dark box!) */}
         {(loading || (isBuffering && !isAdPlaying && !embedErrorCode && !pipActive && !errorMsg)) && (
-          <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-2.5 animate-fade">
-            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-black/62 backdrop-blur-sm border border-white/15 flex items-center justify-center shadow-[0_8px_32px_rgba(0,0,0,0.65)]">
-              <svg className="sb-ring-svg w-9 h-9 sm:w-10 sm:h-10" viewBox="0 0 50 50" aria-label="در حال بارگذاری">
-                <circle
-                  cx="25"
-                  cy="25"
-                  r="20"
-                  fill="none"
-                  stroke="rgba(255,255,255,0.16)"
-                  strokeWidth="3.5"
-                />
-                <circle
-                  className="sb-ring-circle"
-                  cx="25"
-                  cy="25"
-                  r="20"
-                  fill="none"
-                  stroke="#ffffff"
-                  strokeWidth="3.5"
-                />
-              </svg>
-            </div>
-            {(loading || qualitySwitchingLabel || relayBypassing) && (
-              <div className="px-3.5 py-1.5 rounded-full bg-black/78 border border-white/12 text-[11px] text-white font-bold shadow-xl">
-                {qualitySwitchingLabel
-                  ? qualitySwitchingLabel
-                  : relayBypassing
-                  ? "در حال اتصال به استریم مستقیم..."
-                  : "در حال بارگذاری ویدیو..."}
-              </div>
-            )}
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center animate-fade">
+            <svg
+              className="sb-ring-svg w-11 h-11 sm:w-12 sm:h-12 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]"
+              viewBox="0 0 50 50"
+              aria-label="در حال بارگذاری"
+            >
+              <circle cx="25" cy="25" r="20" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="3.2" />
+              <circle className="sb-ring-circle" cx="25" cy="25" r="20" fill="none" stroke="#ffffff" strokeWidth="3.2" />
+            </svg>
           </div>
         )}
 
@@ -4080,7 +4208,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <button
                   type="button"
                   title={muted ? "وصل صدا (M)" : "بی‌صدا (M)"}
-                  onClick={() => setMuted((m) => !m)}
+                  onClick={() => { setAutoplayMutedFallback(false); setMuted((m) => !m); }}
                   className="w-7 h-7 rounded-full hover:bg-white/15 text-white/85 hover:text-white inline-flex items-center justify-center transition"
                 >
                   {muted || mpVolume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
