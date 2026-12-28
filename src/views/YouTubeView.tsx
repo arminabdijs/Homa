@@ -2293,7 +2293,7 @@ export const YouTubeView: React.FC = () => {
         .finally(() => {
           if (!cancelled) setLoadingWatchMeta(false);
         });
-    }, 260);
+    }, 420);
 
     return () => {
       cancelled = true;
@@ -2328,7 +2328,7 @@ export const YouTubeView: React.FC = () => {
         .finally(() => {
           if (!cancelled) setLoadingComments(false);
         });
-    }, 750);
+    }, 950);
 
     return () => {
       cancelled = true;

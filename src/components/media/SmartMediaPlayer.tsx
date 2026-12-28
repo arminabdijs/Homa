@@ -751,7 +751,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     typeof window !== "undefined" ? window.innerWidth < 640 : false
   );
   const [fsFillMode, setFsFillMode] = useState<"ambient" | "fill">(() => {
-    try { return localStorage.getItem("sb_yt_fs_fill_v2") === "ambient" ? "ambient" : "fill"; } catch { return "fill"; }
+    try { return localStorage.getItem("sb_yt_fs_fill_v4") === "fill" ? "fill" : "ambient"; } catch { return "ambient"; }
   });
   const lastPointerTypeRef = useRef<string>("mouse");
   const lastTouchAtRef = useRef<number>(0);
@@ -1316,7 +1316,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     adActiveRef.current = false;
     let hasRealStartedLocal = false;
     let confirmedMainVidLocal = false;
-    let lastReportedDurLocal = 0;
     let lockedQualityApplied = false;
     let bestCascadeCodeLocal = "hd1080";
 
@@ -1331,13 +1330,45 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       } catch {}
     };
 
+    let hsAttempts = 0;
     const handshakeTimer = window.setInterval(() => {
-      if (gotFirstMessage) {
+      hsAttempts++;
+      if (gotFirstMessage || hsAttempts > 28) {
         window.clearInterval(handshakeTimer);
         return;
       }
       sendHandshake();
-    }, 320);
+    }, 180);
+
+    // Independent Autoplay Safety Net (works even if `onReady` fired before handshake completed!)
+    const bootAutoplayTimer = window.setTimeout(() => {
+      if (
+        mpPlayingRef.current &&
+        !hasRealStartedLocal &&
+        !adActiveRef.current &&
+        stateRef.current !== 1 &&
+        stateRef.current !== 3 &&
+        curTimeRef.current <= 0.1
+      ) {
+        sendYtCommand("playVideo");
+        if (autoplayTimerRef.current) window.clearTimeout(autoplayTimerRef.current);
+        autoplayTimerRef.current = window.setTimeout(() => {
+          autoplayTimerRef.current = null;
+          if (
+            mpPlayingRef.current &&
+            !hasRealStartedLocal &&
+            !adActiveRef.current &&
+            stateRef.current !== 1 &&
+            stateRef.current !== 3 &&
+            curTimeRef.current <= 0.1
+          ) {
+            sendYtCommand("mute");
+            sendYtCommand("playVideo");
+            setAutoplayMutedFallback(true);
+          }
+        }, 900);
+      }
+    }, 1300);
 
     const onMessage = (ev: MessageEvent) => {
       if (!ev.origin || (!ev.origin.includes("youtube.com") && !ev.origin.includes("youtube-nocookie.com"))) return;
@@ -1521,83 +1552,62 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
         }
 
-        // INSTANT ZERO-FALSE-POSITIVE AD DETECTOR:
-        // - Remembers `lastReportedDurLocal` across ticks (YouTube omits `duration` on routine currentTime ticks!)
-        // - NEVER triggers false ad mode on `videoLoadedFraction: 0` at t=0.0s (fixes needing pause+play to see controls!)
-        // - Still detects real pre-roll & mid-roll ads via explicit flags, videoId mismatch, short-duration mismatch & mid-roll reset!
+        // ZERO-POISONING AD DETECTOR:
+        // - NEVER lets a previous ad's short duration poison `effDur` on subsequent main-video ticks!
+        // - If `reportedCur > 65` (e.g. 5:26) or `deliveredVid === item.videoId` (with isAd !== true), ALWAYS exits ad mode immediately!
         const deliveredVid = info.videoData?.video_id || "";
         const knownMainDur = Math.max(item.durationSec || 0, maxMainDurRef.current);
         const reportedDur = typeof info.duration === "number" && info.duration > 0 ? info.duration : 0;
-        if (reportedDur > 0) {
-          lastReportedDurLocal = reportedDur;
-        }
-        const effDur = reportedDur > 0 ? reportedDur : lastReportedDurLocal || durRef.current;
         const reportedCur = typeof info.currentTime === "number" && Number.isFinite(info.currentTime) ? info.currentTime : -1;
         const pState = typeof info.playerState === "number" ? info.playerState : stateRef.current;
 
         let detectedAd: boolean | null = null;
 
-        // 1. Explicit ad signals
-        if (
+        // 1. Explicit high-confidence ad signals ONLY
+        const explicitAdSignal = Boolean(
           info.videoData?.isAd === true ||
-          info.adState === 1 ||
-          Boolean(info.adVideoId) ||
-          (deliveredVid && item.videoId && deliveredVid !== item.videoId) ||
-          (typeof info.videoUrl === "string" && info.videoUrl.includes("watch?v=") && item.videoId && !info.videoUrl.includes(item.videoId))
-        ) {
-          detectedAd = true;
-        }
-
-        // 2. Duration mismatch signal:
-        //    (a) Short ad duration <= 65s while main video is > 75s
-        //    (b) Classic pre-roll ad (<= 32s like 0:00/0:09) before main video starts when knownMainDur wasn't loaded yet!
-        const isShortAdDuration = Boolean(
-          (effDur > 0 && effDur <= 65 && knownMainDur > 75 && Math.abs(effDur - knownMainDur) > 25) ||
-          (!hasRealStartedLocal && knownMainDur === 0 && reportedDur > 0 && reportedDur <= 32 && reportedCur <= 0.5)
+            info.adState === 1 ||
+            Boolean(info.adVideoId) ||
+            (deliveredVid && item.videoId && deliveredVid !== item.videoId) ||
+            (typeof info.videoUrl === "string" && info.videoUrl.includes("watch?v=") && item.videoId && !info.videoUrl.includes(item.videoId))
         );
-        if (detectedAd === null && isShortAdDuration) {
+
+        // 2. Short ad duration ONLY when reported on THIS tick AND currentTime is within short ad window (<= 65s)
+        const isShortAdDuration = Boolean(
+          reportedDur > 0 &&
+            reportedDur <= 62 &&
+            (reportedCur < 0 || reportedCur <= 65) &&
+            ((knownMainDur > 85 && Math.abs(reportedDur - knownMainDur) > 25) ||
+              (!hasRealStartedLocal && knownMainDur === 0 && reportedDur <= 32 && reportedCur <= 1))
+        );
+
+        if (explicitAdSignal) {
           detectedAd = true;
-        }
-
-        // 3. Mid-roll sudden reset to 0s without user seek
-        if (
-          detectedAd === null &&
-          hasRealStartedLocal &&
-          !adActiveRef.current &&
-          curTimeRef.current > 12 &&
-          reportedCur >= 0 &&
-          reportedCur < 2.2 &&
-          Date.now() - lastSeekAtRef.current > 2500
-        ) {
+        } else if (isShortAdDuration) {
           detectedAd = true;
-        }
-
-        // 4. Confirming main video is playing (works even on ticks that omit `duration` because we use `effDur`!)
-        if (detectedAd === null) {
-          const explicitAdEnded = info.videoData?.isAd === false || info.adState === 0;
-          const durMatchesMain =
-            knownMainDur > 75
-              ? effDur > 65 && Math.abs(effDur - knownMainDur) <= Math.max(22, knownMainDur * 0.16)
-              : effDur > 0 || knownMainDur > 0;
-
-          if (explicitAdEnded && pState === 1) {
+        } else {
+          // 3. Guaranteed Ad-Exit signals: main video ID match, explicit ad end, duration > 65s, OR playback position > 65s!
+          const explicitMainVideo = Boolean(
+            info.videoData?.isAd === false ||
+              info.adState === 0 ||
+              (deliveredVid && item.videoId && deliveredVid === item.videoId && info.videoData?.isAd !== true) ||
+              reportedDur > 65 ||
+              reportedCur > 65
+          );
+          if (explicitMainVideo) {
             confirmedMainVidLocal = true;
             detectedAd = false;
-          } else if (durMatchesMain && pState === 1 && (reportedCur > 0.18 || curTimeRef.current > 0.18)) {
+          } else if (!adActiveRef.current && pState === 1 && reportedCur > 0.25) {
             confirmedMainVidLocal = true;
             detectedAd = false;
           }
-        }
-
-        // Never drop out of ad mode while paused (prevents paused-ad freeze!)
-        if (detectedAd === false && pState === 2 && adActiveRef.current) {
-          detectedAd = null;
         }
 
         if (detectedAd !== null && detectedAd !== adActiveRef.current) {
           adActiveRef.current = detectedAd;
           setIsAdPlaying(detectedAd);
           if (!detectedAd) {
+            setIsAdPaused(false);
             setManualAdMode(false);
           }
         }
@@ -1693,6 +1703,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     document.addEventListener("visibilitychange", flushBeforeHide);
     return () => {
       window.clearInterval(handshakeTimer);
+      window.clearTimeout(bootAutoplayTimer);
       window.removeEventListener("message", onMessage);
       document.removeEventListener("visibilitychange", flushBeforeHide);
       if (!adActiveRef.current && item.videoId && curTimeRef.current > 1.5) {
@@ -1904,7 +1915,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const toggleFsFillMode = () => {
     setFsFillMode((prev) => {
       const next = prev === "ambient" ? "fill" : "ambient";
-      try { localStorage.setItem("sb_yt_fs_fill_v2", next); } catch {}
+      try { localStorage.setItem("sb_yt_fs_fill_v4", next); } catch {}
       showOsdBadge(next === "fill" ? "پر کردن کامل صفحه" : "نسبت اصلی (بدون برش)");
       return next;
     });
@@ -2628,7 +2639,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           !hasRealVideoStarted &&
           !stalledBlackScreen &&
           mpPlaying &&
-          (ytPlayerState === -1 || ytPlayerState === 3)))
+          ytPlayerState !== 2 &&
+          ytPlayerState !== 0))
   );
   const ccAnyActive = subtitlesEnabled || ytNativeCcActive;
 
@@ -3119,11 +3131,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 : { position: "relative", width: "100%", height: "100%" }
             }
           >
-            {/* Zero-Crop Vertical Overflow Clip (mounted from t=0 -> ZERO startup resize & ZERO black flash!):
-                In a strictly 16:9 wrapper, extending iframe height by +440px (top: -220px) keeps the 16:9 video
-                100% pixel-exact & uncropped in the center while clipping YouTube's top title, channel avatar,
-                (i) AI disclosure badge, bottom Share/Watch Later icons, YouTube logo, and More Videos shelf
-                completely out of view! Only snaps back to 100% during a detected ad (`adPassThrough`) so Skip Ad works. */}
+            {/* Strict 100% x 100% Zero-Resize Official YouTube Iframe:
+                NEVER resizes vertically (eliminates Android Chrome GPU black screen & iOS/tablet aspect bugs!).
+                Only toggles `pointerEvents` between startup/ad pass-through and Madar's Cinema HUD gesture layer. */}
             <iframe
               ref={ytIframeRef}
               key={`${item.videoId}-${reloadTick}`}
@@ -3137,21 +3147,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 if (win) {
                   try {
                     win.postMessage(JSON.stringify({ event: "listening", id: widgetIdRef.current, channel: "widget" }), "*");
+                    win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: widgetIdRef.current }), "*");
+                    win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: widgetIdRef.current }), "*");
                   } catch {}
                 }
               }}
-              style={
-                allowDirectIframeAccess
-                  ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
-                  : {
-                      position: "absolute",
-                      left: 0,
-                      width: "100%",
-                      top: "-220px",
-                      height: "calc(100% + 440px)",
-                      pointerEvents: "none",
-                    }
-              }
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                pointerEvents: allowDirectIframeAccess ? "auto" : "none",
+              }}
               className="border-0 block"
             />
 
@@ -3188,7 +3195,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       <span>پخش بدون تبلیغ</span>
                     </button>
                   )}
-                  {manualAdMode && (
+                  {(manualAdMode || isAdPlaying) && (
                     <button
                       type="button"
                       onClick={() => {
@@ -3229,7 +3236,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 onPointerDown={handleStagePointerDown}
                 onPointerUp={handleStagePointerUp}
                 onMouseMove={handleMouseMove}
-                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/45 animate-fade"
+                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/58 backdrop-blur-[2px] animate-fade"
               >
                 <button
                   type="button"
