@@ -3105,6 +3105,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setYtPreferredQuality("auto");
+                      ytPrefQualityRef.current = "auto";
+                      try { localStorage.setItem(YT_PREF_QUALITY_KEY, "auto"); } catch {}
                       setSelectedHlsLevel(-1);
                       if (hlsRef.current) {
                         hlsRef.current.currentLevel = -1;
@@ -3117,22 +3120,51 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     <span>خودکار (Auto)</span>
                     {selectedHlsLevel === -1 && <Check className="w-4 h-4 text-accent" />}
                   </button>
-                  {hlsLevels.map((lv) => (
+                  {hlsLevels.length > 0 ? hlsLevels.map((lv) => (
                     <button
                       key={lv.index}
                       type="button"
                       onClick={() => {
+                        const height = Number.parseInt(lv.label, 10);
+                        const qualityCode =
+                          height >= 2160 ? "hd2160" :
+                          height >= 1440 ? "hd1440" :
+                          height >= 1080 ? "hd1080" :
+                          height >= 720 ? "hd720" :
+                          height >= 480 ? "large" :
+                          height >= 360 ? "medium" :
+                          height >= 240 ? "small" : "tiny";
+                        setYtPreferredQuality(qualityCode);
+                        ytPrefQualityRef.current = qualityCode;
+                        try { localStorage.setItem(YT_PREF_QUALITY_KEY, qualityCode); } catch {}
                         setSelectedHlsLevel(lv.index);
                         if (hlsRef.current) {
                           hlsRef.current.currentLevel = lv.index;
                           hlsRef.current.nextLevel = lv.index;
                         }
                         setSettingsPanel("root");
+                        addToast(`کیفیت ${lv.label} انتخاب شد؛ در حال تغییر واقعی سطح استریم...`);
                       }}
                       className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between font-en"
                     >
                       <span>{lv.label}</span>
                       {selectedHlsLevel === lv.index && <Check className="w-4 h-4 text-accent" />}
+                    </button>
+                  )) : (ytStream?.qualities || []).map((q) => (
+                    <button
+                      key={q.url}
+                      type="button"
+                      onClick={() => {
+                        resumeStartRef.current = Math.max(0, Math.floor(getCurrentSec()));
+                        setPreferHls(false);
+                        setSelectedQualityUrl(q.url);
+                        setSettingsPanel("root");
+                        addToast(`کیفیت ${q.label} انتخاب شد؛ در حال تغییر منبع ویدیو...`);
+                      }}
+                      className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between font-en"
+                    >
+                      <span>{q.label}</span>
+                      {selectedQualityUrl === q.url && <Check className="w-4 h-4 text-accent" />}
                     </button>
                   ))}
                 </>
