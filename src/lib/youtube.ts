@@ -444,7 +444,7 @@ async function ytOAuthFetch<T>(
 
 /**
  * Official Google OAuth YouTube sync (YouTube Data API v3).
- * Reads all pages exposed by the API for subscriptions, user-created playlists, and liked videos.
+ * Reads all pages exposed by the API for subscriptions, user-created playlists, liked videos, and channel uploads.
  * The API does not expose a user's private watch history or exact playback progress.
  */
 export async function fetchYouTubeOAuthSync(
