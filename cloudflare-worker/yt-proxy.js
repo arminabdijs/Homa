@@ -1940,14 +1940,37 @@ async function resolveBestStream(vid, originBase, env) {
   // direct format are not beaten by Cobalt's intentionally phone-friendly 720p fallback.
   const cobaltProbe = probes.find((p) => p.name === "cobalt-bridge");
   const nativeProbes = probes.filter((p) => p.name !== "cobalt-bridge");
+  const verifiedCandidates = [];
   const verifiedRuns = nativeProbes.map(async (p) => {
     const raw = await p.run();
-    return await verifyAndRefineStream(raw);
+    const candidate = await verifyAndRefineStream(raw);
+    verifiedCandidates.push(candidate);
+    return candidate;
   });
 
   let nativeError = null;
   try {
-    return await Promise.any(verifiedRuns);
+    const firstCandidate = await Promise.any(verifiedRuns);
+
+    // Do not wait for every client indefinitely. Give the other native probes a short
+    // head start to return a better adaptive HLS manifest or a higher-resolution stream.
+    if (!firstCandidate.hlsUrl) {
+      await Promise.race([
+        Promise.allSettled(verifiedRuns),
+        new Promise((resolve) => setTimeout(resolve, 450)),
+      ]);
+    }
+
+    const candidates = verifiedCandidates.length ? verifiedCandidates : [firstCandidate];
+    const score = (candidate) => {
+      const maxHeight = (candidate.qualities || []).reduce((best, quality) => {
+        const height = Number(String(quality.label || "").match(/\\d+/)?.[0]) || 0;
+        return Math.max(best, height);
+      }, 0);
+      // Prefer a verified adaptive manifest; use resolution as the tiebreaker.
+      return (candidate.hlsUrl ? 10000 : 0) + maxHeight;
+    };
+    return candidates.reduce((best, candidate) => score(candidate) > score(best) ? candidate : best, firstCandidate);
   } catch (error) {
     nativeError = error;
   }
