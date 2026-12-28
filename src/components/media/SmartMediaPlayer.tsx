@@ -637,6 +637,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
   const isPlayerFullscreen = isFullscreen || isPseudoFullscreen;
+  const [playerStageSize, setPlayerStageSize] = useState({ width: 0, height: 0 });
+  const iframeCoverWidth = Math.max(playerStageSize.width, playerStageSize.height * (16 / 9));
+  const iframeCoverHeight = Math.max(playerStageSize.height, playerStageSize.width * (9 / 16));
   const [hudVisible, setHudVisible] = useState(true);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -662,6 +665,31 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const spaceHeldRef = useRef<boolean>(false);
   const suppressStageClickRef = useRef<boolean>(false);
   const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(null);
+
+  useEffect(() => {
+    const el = playerContainerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setPlayerStageSize((current) =>
+          Math.abs(current.width - rect.width) < 1 && Math.abs(current.height - rect.height) < 1
+            ? current
+            : { width: rect.width, height: rect.height }
+        );
+      }
+    };
+    measure();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    observer?.observe(el);
+    window.addEventListener("resize", measure);
+    window.addEventListener("orientationchange", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("orientationchange", measure);
+    };
+  }, [isPlayerFullscreen, compact, theaterMode]);
 
   useEffect(() => {
     if (!isPseudoFullscreen) return;
@@ -810,7 +838,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (!settingsOpenRef.current && !quickNoteOpenRef.current && !isScrubbingRef.current && mpPlayingRef.current) {
         setHudVisible(false);
       }
-    }, 2200);
+    }, (typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches) ? 4800 : 2200);
   };
 
   useEffect(() => {
@@ -2029,6 +2057,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
 
   const handleStageClick = (e?: React.MouseEvent<HTMLElement>) => {
+    const nativeClick = e?.nativeEvent as (MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }) | undefined;
+    const touchActivation = Boolean(
+      nativeClick?.sourceCapabilities?.firesTouchEvents ||
+      (typeof navigator !== "undefined" &&
+        navigator.maxTouchPoints > 0 &&
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(pointer: coarse)").matches)
+    );
+    if (touchActivation) {
+      // On phones, tapping the picture reveals the time/progress controls only.
+      // Playback changes exclusively through the explicit Play/Pause control.
+      bumpHud();
+      return;
+    }
     if (suppressStageClickRef.current) {
       suppressStageClickRef.current = false;
       return;
@@ -2844,8 +2886,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 }
               }}
               className={clsx(
-                "w-full h-full bg-black cursor-pointer",
-                isPlayerFullscreen ? "object-cover" : "object-contain",
+                "w-full h-full object-cover bg-black cursor-pointer",
                 useHlsPlayback && mpAudioOnly && "opacity-0 pointer-events-none"
               )}
             >
@@ -2944,68 +2985,50 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               style={
                 adPassThrough
                   ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
-                  : isPlayerFullscreen
-                  ? { position: "absolute", left: "50%", top: "50%", width: "max(100vw, 177.7778dvh)", height: "max(100dvh, 56.25vw)", transform: "translate(-50%, -50%)", pointerEvents: "none" }
                   : {
                       position: "absolute",
-                      left: 0,
-                      width: "100%",
-                      top: "-220px",
-                      height: "calc(100% + 440px)",
+                      left: "50%",
+                      top: "50%",
+                      width: playerStageSize.width > 0 ? `${Math.ceil(iframeCoverWidth)}px` : "100%",
+                      height: playerStageSize.height > 0 ? `${Math.ceil(iframeCoverHeight)}px` : "100%",
+                      transform: "translate(-50%, -50%)",
                       pointerEvents: "none",
                     }
               }
               className="border-0 block"
             />
 
-            {(isAdPlaying || isAdPaused || manualAdMode || stalledBlackScreen) && (
-              <div className="absolute top-2.5 left-2.5 right-2.5 z-30 flex items-center justify-between gap-2 pointer-events-none">
-                <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
-                  {(isAdPaused || stalledBlackScreen) && (
-                    <button
-                      type="button"
-                      onClick={() => recoverFromPausedAd(true)}
-                      className="h-8 px-3.5 rounded-full bg-[#ff0033] hover:bg-[#e0002d] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-[0_4px_20px_rgba(255,0,51,0.5)] animate-pop transition"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>ادامه پخش (رفع گیر تبلیغ)</span>
-                    </button>
-                  )}
+            {(isAdPaused || manualAdMode || stalledBlackScreen) && (
+              <div className="absolute top-2.5 left-2.5 right-2.5 z-30 flex items-center gap-2 pointer-events-none">
+                {isAdPaused && (
                   <button
                     type="button"
                     onClick={() => recoverFromPausedAd(true)}
-                    title="بارگذاری مجدد پلیر در همین ثانیه"
-                    className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-white/20 border border-white/20 text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
+                    className="pointer-events-auto h-8 px-3.5 rounded-full bg-black/80 hover:bg-[#ff0033] border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-lg transition"
                   >
-                    <RefreshCw className="w-3 h-3" />
-                    <span>بارگذاری مجدد</span>
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>ادامه تبلیغ</span>
                   </button>
-                  {item.videoId && (
-                    <button
-                      type="button"
-                      onClick={() => triggerRelayBypass("انتقال به پخش مستقیم سرور رله (بدون تبلیغ)...")}
-                      title="انتقال این ویدیو به سرور رله (بدون تبلیغ)"
-                      className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
-                    >
-                      <ShieldCheck className="w-3 h-3" />
-                      <span>پخش بدون تبلیغ</span>
-                    </button>
-                  )}
-                  {manualAdMode && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        adActiveRef.current = false;
-                        setIsAdPlaying(false);
-                        setIsAdPaused(false);
-                        setManualAdMode(false);
-                      }}
-                      className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 text-white text-[10.5px] font-bold shadow-lg transition"
-                    >
-                      بازگشت به پلیر
-                    </button>
-                  )}
-                </div>
+                )}
+                {stalledBlackScreen && !isAdPaused && (
+                  <div className="rounded-full bg-black/75 border border-white/15 px-3 py-1.5 text-[11px] text-white/80">
+                    اتصال ناپایدار است؛ موقعیت پخش حفظ شده است.
+                  </div>
+                )}
+                {manualAdMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      adActiveRef.current = false;
+                      setIsAdPlaying(false);
+                      setIsAdPaused(false);
+                      setManualAdMode(false);
+                    }}
+                    className="pointer-events-auto h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 text-white text-[10.5px] font-bold shadow-lg transition"
+                  >
+                    بازگشت به پلیر
+                  </button>
+                )}
               </div>
             )}
 
