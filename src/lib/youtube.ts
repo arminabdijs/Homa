@@ -622,7 +622,6 @@ export async function fetchYouTubeOAuthSync(
 
   // 4. Fetch videos from each authenticated channel's system Uploads playlist.
   // This is distinct from private watch history and is supported by the official Data API.
-  let uploadTotal = 0;
   try {
     const uploadSources: Array<{ playlistId: string; channelId: string; channelName: string }> = [];
     let channelPageToken = "";
@@ -750,7 +749,6 @@ export async function fetchYouTubeOAuthSync(
         }
       }
 
-      uploadTotal += playlistReportedTotal;
       if (playlistReportedTotal > playlistEntryCount) {
         throw new Error(
           `YouTube reports ${playlistReportedTotal} uploaded videos for channel ${source.channelName} but only ${playlistEntryCount} playlist entries were returned.`
