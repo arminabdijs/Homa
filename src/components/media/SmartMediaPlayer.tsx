@@ -1092,6 +1092,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const useNativeYtVideo = Boolean(
     isYouTube && wantRelayStream && ((!mpAudioOnly && (ytHasDirectVideo || ytHasHls)) || useHlsPlayback)
   );
+  // Quality selection is bound to the active HLS rendition and never to iframe preferences.
   // Cross-origin YouTube iframe controls cannot be reliably hidden or replaced.
   // YouTube items must use our native HTML5/HLS renderer exclusively.
   const useOfficialEmbed = false;
