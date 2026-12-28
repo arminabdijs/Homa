@@ -58,6 +58,17 @@ function jsonResponse(data, request, status = 200, cacheSec = 120) {
   });
 }
 
+function authRateLimitResponse(request, retryAfterSeconds) {
+  const response = jsonResponse(
+    { error: "RATE_LIMITED", message: "تعداد تلاش‌ها بیش از حد مجاز است. کمی بعد دوباره تلاش کنید." },
+    request,
+    429,
+    0
+  );
+  response.headers.set("Retry-After", String(retryAfterSeconds));
+  return response;
+}
+
 function isAllowedHost(rawUrl, extraHost = "") {
   try {
     const u = new URL(rawUrl);
@@ -2096,21 +2107,32 @@ function b64urlDecodeToBytes(str) {
 }
 
 async function getJwtSecret(env) {
-  if (env?.AUTH_SECRET && String(env.AUTH_SECRET).trim().length >= 16) {
-    return String(env.AUTH_SECRET).trim();
+  const configured = String(env?.AUTH_SECRET || "").trim();
+  if (configured && configured.length < 32) {
+    throw new Error("AUTH_SECRET must contain at least 32 characters.");
   }
+
   if (env?.SB_KV) {
+    // The persistent KV value is the signing-key source of truth. This preserves existing sessions.
     let stored = await env.SB_KV.get("sys:jwt_secret");
-    if (!stored) {
+    if (stored) return stored;
+
+    if (!configured) {
       const rnd = new Uint8Array(32);
       crypto.getRandomValues(rnd);
       stored = b64urlEncode(rnd);
-      await env.SB_KV.put("sys:jwt_secret", stored);
+    } else {
+      stored = configured;
     }
+    await env.SB_KV.put("sys:jwt_secret", stored);
     return stored;
   }
-  return "sb-fallback-dev-secret-change-me";
+
+  if (configured) return configured;
+  // Never sign tokens with a public, hard-coded development secret.
+  throw new Error("Cloud authentication requires SB_KV or a private AUTH_SECRET binding.");
 }
+
 
 async function hashPasswordPBKDF2(password, saltB64 = "") {
   const salt = saltB64 ? b64urlDecodeToBytes(saltB64) : crypto.getRandomValues(new Uint8Array(16));
@@ -2152,24 +2174,41 @@ async function signJwt(payload, secret) {
 }
 
 async function verifyJwt(token, secret) {
-  const parts = String(token || "").split(".");
+  if (typeof token !== "string" || token.length > 4096) return null;
+  const parts = token.split(".");
   if (parts.length !== 3) return null;
-  const [header, body, sig] = parts;
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const expectedSig = b64urlEncode(
-    new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${header}.${body}`)))
-  );
-  if (!constantTimeEq(sig, expectedSig)) return null;
+
   try {
-    const payload = JSON.parse(new TextDecoder().decode(b64urlDecodeToBytes(body)));
-    if (payload.exp && Date.now() / 1000 > payload.exp) return null;
-    return payload;
+    const [headerPart, bodyPart, signaturePart] = parts;
+    const header = JSON.parse(new TextDecoder().decode(b64urlDecodeToBytes(headerPart)));
+    if (header?.alg !== "HS256" || header?.typ !== "JWT") return null;
+
+    const payload = JSON.parse(new TextDecoder().decode(b64urlDecodeToBytes(bodyPart)));
+    if (
+      !payload ||
+      typeof payload.uid !== "string" ||
+      !payload.uid.trim() ||
+      !Number.isFinite(payload.exp) ||
+      payload.exp <= Math.floor(Date.now() / 1000)
+    ) {
+      return null;
+    }
+
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["verify"]
+    );
+    const signature = b64urlDecodeToBytes(signaturePart);
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      signature,
+      new TextEncoder().encode(`${headerPart}.${bodyPart}`)
+    );
+    return valid ? payload : null;
   } catch {
     return null;
   }
@@ -2177,6 +2216,21 @@ async function verifyJwt(token, secret) {
 
 function normalizeIdentifier(raw) {
   return String(raw || "").trim().toLowerCase().replace(/\s+/g, "");
+}
+
+// KV-backed best-effort auth throttling. Hash the client address/subject so raw IPs
+// and identifiers are not written into the key names. KV counters are not atomic.
+async function consumeAuthRateLimit(env, request, scope, limit, windowSeconds, subject = "") {
+  if (!env?.SB_KV) return true;
+  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  const material = `${scope}: ${clientIp}: ${String(subject || "").slice(0, 120)}`;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material)));
+  const windowId = Math.floor(Date.now() / (windowSeconds * 1000));
+  const key = `rl:auth:${scope}:${windowId}:${b64urlEncode(digest).slice(0, 32)}`;
+  const attempts = Number(await env.SB_KV.get(key)) || 0;
+  if (attempts >= limit) return false;
+  await env.SB_KV.put(key, String(attempts + 1), { expirationTtl: windowSeconds * 2 });
+  return true;
 }
 
 async function authenticateCloudRequest(request, env) {
@@ -2361,6 +2415,9 @@ export default {
         if (!env?.SB_KV) {
           return jsonResponse({ error: "KV_NOT_BOUND", message: "فضای ابری Cloudflare KV (SB_KV) هنوز متصل نشده است." }, request, 503, 0);
         }
+        if (!(await consumeAuthRateLimit(env, request, "register-ip", 8, 3600))) {
+          return authRateLimitResponse(request, 3600);
+        }
         const body = await request.json().catch(() => ({}));
         const identifier = normalizeIdentifier(body.identifier || body.email || body.username);
         const password = String(body.password || "");
@@ -2369,8 +2426,11 @@ export default {
         if (!identifier || identifier.length < 3 || identifier.length > 100) {
           return jsonResponse({ error: "INVALID_ID", message: "نام کاربری یا ایمیل باید حداقل ۳ کاراکتر باشد." }, request, 400, 0);
         }
-        if (password.length < 6) {
-          return jsonResponse({ error: "WEAK_PASSWORD", message: "رمز عبور باید حداقل ۶ کاراکتر باشد." }, request, 400, 0);
+        if (password.length < 8) {
+          return jsonResponse({ error: "WEAK_PASSWORD", message: "رمز عبور باید حداقل ۸ کاراکتر باشد." }, request, 400, 0);
+        }
+        if (!(await consumeAuthRateLimit(env, request, "register-id", 3, 86400, identifier))) {
+          return authRateLimitResponse(request, 86400);
         }
 
         const userKey = `user:${identifier}`;
@@ -2408,11 +2468,17 @@ export default {
         if (!env?.SB_KV) {
           return jsonResponse({ error: "KV_NOT_BOUND", message: "فضای ابری Cloudflare KV (SB_KV) هنوز متصل نشده است." }, request, 503, 0);
         }
+        if (!(await consumeAuthRateLimit(env, request, "login-ip", 30, 900))) {
+          return authRateLimitResponse(request, 900);
+        }
         const body = await request.json().catch(() => ({}));
         const identifier = normalizeIdentifier(body.identifier || body.email || body.username);
         const password = String(body.password || "");
         if (!identifier || !password) {
           return jsonResponse({ error: "MISSING_FIELDS", message: "نام کاربری/ایمیل و رمز عبور را وارد کنید." }, request, 400, 0);
+        }
+        if (!(await consumeAuthRateLimit(env, request, "login-id", 12, 900, identifier))) {
+          return authRateLimitResponse(request, 900);
         }
 
         const rawUser = await env.SB_KV.get(`user:${identifier}`);
@@ -2451,6 +2517,9 @@ export default {
         if (!env?.SB_KV) {
           return jsonResponse({ error: "KV_NOT_BOUND", message: "فضای ابری Cloudflare KV (SB_KV) هنوز متصل نشده است." }, request, 503, 0);
         }
+        if (!(await consumeAuthRateLimit(env, request, "google-ip", 20, 900))) {
+          return authRateLimitResponse(request, 900);
+        }
         const body = await request.json().catch(() => ({}));
         const credential = String(body.credential || "").trim();
         const accessToken = String(body.accessToken || "").trim();
@@ -2467,6 +2536,20 @@ export default {
             return jsonResponse({ error: "INVALID_GOOGLE_ID_TOKEN", message: "توکن شناسایی گوگل معتبر نیست." }, request, 401, 0);
           }
           info = await tRes.json();
+          const expectedClientId = String(
+            env?.GOOGLE_CLIENT_ID || "267999996837-osv7fm7dnm4q679qrsnc6603ojm8gfn2.apps.googleusercontent.com"
+          ).trim();
+          const validIssuer = ["accounts.google.com", "https://accounts.google.com"].includes(String(info.iss || ""));
+          const validAudience = String(info.aud || "") === expectedClientId;
+          const verifiedEmail = !info.email || info.email_verified === true || info.email_verified === "true";
+          if (!validIssuer || !validAudience || !verifiedEmail) {
+            return jsonResponse(
+              { error: "GOOGLE_IDENTITY_MISMATCH", message: "توکن گوگل برای این برنامه معتبر نیست یا ایمیل آن تأیید نشده است." },
+              request,
+              401,
+              0
+            );
+          }
         } else if (accessToken && accessToken.length >= 16) {
           const uRes = await fetchWithTimeout(
             "https://www.googleapis.com/oauth2/v3/userinfo",
@@ -2482,12 +2565,21 @@ export default {
         }
         const email = normalizeIdentifier(info.email || "");
         const sub = String(info.sub || "").trim();
-        if (!email && !sub) {
+        if (!sub || sub.length > 128 || (!email && !sub)) {
           return jsonResponse({ error: "INVALID_PROFILE", message: "اطلاعات حساب گوگل کامل نیست." }, request, 400, 0);
         }
-        const canonicalKey = email || sub;
-        const hashHex = await sha1Hex(`madar_google_uid:${canonicalKey}`);
-        const uidVal = `g_${hashHex.slice(0, 20)}`;
+
+        // Google "sub" remains stable when a user changes their email. Reuse an existing
+        // subject mapping, or preserve the previous email-hash UID on first migration.
+        const subjectKey = `google-sub:${sub}`;
+        const mappedUid = await env.SB_KV.get(subjectKey);
+        let uidVal = mappedUid && /^g_[a-f0-9]{20}$/.test(mappedUid) ? mappedUid : "";
+        if (!uidVal) {
+          const legacyKey = email || sub;
+          const legacyHash = await sha1Hex(`madar_google_uid:${legacyKey}`);
+          uidVal = `g_${legacyHash.slice(0, 20)}`;
+          await env.SB_KV.put(subjectKey, uidVal);
+        }
         const displayName = String(info.name || email.split("@")[0] || "کاربر مدار").trim().slice(0, 48);
         const picture = typeof info.picture === "string" && info.picture.startsWith("https://") ? info.picture.slice(0, 320) : "";
 
@@ -2537,11 +2629,22 @@ export default {
         const session = await authenticateCloudRequest(request, effEnv);
         if (!session) return jsonResponse({ error: "UNAUTHORIZED" }, request, 401, 0);
         const bodyText = await request.text();
-        if (bodyText.length > 5 * 1024 * 1024) {
+        if (new TextEncoder().encode(bodyText).byteLength > 5 * 1024 * 1024) {
           return jsonResponse({ error: "PAYLOAD_TOO_LARGE", message: "حجم داده‌ها بیش از حد مجاز است." }, request, 413, 0);
         }
-        const parsed = JSON.parse(bodyText);
-        const payload = JSON.stringify({ ok: true, state: parsed.state ?? parsed, updatedAt: Date.now() });
+        let parsed;
+        try {
+          parsed = JSON.parse(bodyText);
+        } catch {
+          return jsonResponse({ error: "INVALID_JSON", message: "بدنهٔ درخواست JSON معتبر نیست." }, request, 400, 0);
+        }
+        const state = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (Object.prototype.hasOwnProperty.call(parsed, "state") ? parsed.state : parsed)
+          : null;
+        if (!state || typeof state !== "object" || Array.isArray(state)) {
+          return jsonResponse({ error: "INVALID_STATE", message: "ساختار وضعیت ارسالی معتبر نیست." }, request, 400, 0);
+        }
+        const payload = JSON.stringify({ ok: true, state, updatedAt: Date.now() });
         await env.SB_KV.put(`state:${session.uid}`, payload);
 
         // Maintain up to 5 lightweight daily cloud snapshots
