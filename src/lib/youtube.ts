@@ -1541,6 +1541,8 @@ export interface FullYouTubeAccountSyncResult {
   syncedAt?: number;
   subscriptions: YouTubeChannelCard[];
   playlists: YouTubePlaylistCard[];
+  /** Videos in the authenticated channel's system Uploads playlist(s). */
+  uploads: YouTubeVideoCard[];
   watchLater: YouTubeVideoCard[];
   likedVideos: YouTubeVideoCard[];
   history: YouTubeVideoCard[];
