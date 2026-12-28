@@ -1848,12 +1848,19 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           updatedAt: Date.now(),
         };
         d.youtubeHistory = [merged, ...d.youtubeHistory.filter((x) => !keyMatch(x))].slice(0, 2500);
+        if (d.deletedIds) delete d.deletedIds[merged.id];
       });
     },
 
     clearYouTubeHistory() {
-      commit((d) => { d.youtubeHistory = []; }, { undoLabel: "پاکسازی تاریخچه پخش" });
-      get().addToast("تاریخچه پخش پاک شد.", { canUndo: true });
+      const now = Date.now();
+      commit((d) => {
+        for (const item of d.youtubeHistory) {
+          if (item.id) d.deletedIds = { ...(d.deletedIds || {}), [item.id]: now };
+        }
+        d.youtubeHistory = [];
+      }, { undoLabel: "پاکسازی تاریخچه پخش" });
+      get().addToast("تاریخچه پخش پاک شد و حذف آن در همگام‌سازی بعدی به دستگاه‌های دیگر منتقل می‌شود.", { canUndo: true });
     },
     async toggleYouTubeSubscription(channel) {
       const channelId = channel.channelId;
@@ -2080,6 +2087,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             historyItem,
             ...d.youtubeHistory.filter((item) => item.videoId !== videoId),
           ].slice(0, 2500);
+          if (d.deletedIds) delete d.deletedIds[historyItem.id];
 
           const channelName = (activeItem.channel || "").trim().toLowerCase();
           d.youtubeSubscriptions = (d.youtubeSubscriptions || []).map((sub) => {
@@ -2130,7 +2138,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           }
           if (!existingHistIds.has(e.videoId) && newHistItems.length < 2500) {
             existingHistIds.add(e.videoId);
-            newHistItems.push({
+            const importedItem: MediaItem = {
               id: `yt_${e.videoId}`,
               kind: "youtube",
               title: e.title,
@@ -2139,7 +2147,9 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
               url: `https://www.youtube.com/watch?v=${e.videoId}`,
               addedAt: e.watchedAt,
               updatedAt: e.watchedAt,
-            });
+            };
+            newHistItems.push(importedItem);
+            if (d.deletedIds) delete d.deletedIds[importedItem.id];
           }
         }
         d.youtubeHistory = [...d.youtubeHistory, ...newHistItems]
