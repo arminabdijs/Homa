@@ -673,6 +673,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (!el) return;
     const measure = () => {
       if (window.innerWidth > window.innerHeight) setForceLandscapePseudoFullscreen(false);
+      if (forceLandscapePseudoFullscreen && window.innerHeight > window.innerWidth) {
+        // The root is rotated with CSS; use its unrotated landscape layout dimensions.
+        setPlayerStageSize({ width: window.innerHeight, height: window.innerWidth });
+        return;
+      }
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         setPlayerStageSize((current) =>
