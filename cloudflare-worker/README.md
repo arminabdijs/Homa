@@ -50,6 +50,6 @@ Never put AUTH_SECRET, Cloudflare API tokens, service credentials, or other priv
 
 ## YouTube API limits
 
-The official YouTube Data API exposes user subscriptions, user-created playlists, liked videos, and playlist items when the user grants OAuth access. It does not expose a user's private watch history or the system-managed Watch Later playlist. The app tracks progress in its own state when its player receives playback-time updates. Google Takeout can import historical watch entries, but does not provide a precise watch percentage for each item.
+The official YouTube Data API exposes user subscriptions, user-created playlists, liked videos, the authenticated channel's system Uploads playlist, and playlist items when the user grants OAuth access. It does not expose a user's private watch history or the system-managed Watch Later playlist. The app tracks progress in its own state when its player receives playback-time updates. Google Takeout can import historical watch entries, but does not provide a precise watch percentage for each item.
 
 A successful static build or Worker unit/integration test does not replace testing against a real Google account, a deployed Worker/KV namespace, and physical mobile/desktop browsers.
