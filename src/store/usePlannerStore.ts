@@ -650,6 +650,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       });
     },
 
+    connectGoogleYouTube: () => connectYouTubeAccount(),
+    registerUniversal: (input) => registerUniversalAccount(input),
+    loginUniversal: (input) => loginUniversalAccount(input),
+    logoutUniversal: () => logoutUniversalAccount(),
+
     setRoute(r) {
       const curHash = window.location.hash || "";
       const keepSubPath = r === "youtube" && curHash.startsWith("#youtube/");
