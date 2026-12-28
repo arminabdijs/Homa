@@ -604,9 +604,19 @@ export function normalizeState(raw: any): PlannerState {
     youtubeHistory: Array.isArray(raw.youtubeHistory) ? raw.youtubeHistory : [],
     youtubeWatchLater: Array.isArray(raw.youtubeWatchLater) ? raw.youtubeWatchLater : [],
     youtubeSubscriptions: Array.isArray(raw.youtubeSubscriptions) ? raw.youtubeSubscriptions : [],
-    youtubeLikedVideos: Array.isArray(raw.youtubeLikedVideos) ? raw.youtubeLikedVideos : [],
+    youtubeLikedVideos: Array.isArray(raw.youtubeLikedVideos)
+      ? raw.youtubeLikedVideos.map((item: MediaItem) =>
+          item?.videoId ? { ...item, id: `yt_${item.videoId}` } : item
+        )
+      : [],
     youtubeInterests: Array.isArray(raw.youtubeInterests) ? raw.youtubeInterests.filter((x: unknown): x is string => typeof x === "string") : [],
-    youtubeSavedPlaylists: Array.isArray(raw.youtubeSavedPlaylists) ? raw.youtubeSavedPlaylists : [],
+    youtubeSavedPlaylists: Array.isArray(raw.youtubeSavedPlaylists)
+      ? raw.youtubeSavedPlaylists.map((item: SavedYouTubePlaylist) =>
+          item?.syncedFromAccount && item.playlistId
+            ? { ...item, id: `ytpl_${item.playlistId}` }
+            : item
+        )
+      : [],
     youtubeWatchProgress: raw.youtubeWatchProgress && typeof raw.youtubeWatchProgress === "object" ? raw.youtubeWatchProgress : {},
     youtubeVideoNotes: raw.youtubeVideoNotes && typeof raw.youtubeVideoNotes === "object" ? raw.youtubeVideoNotes : {},
     focusSessions: Array.isArray(raw.focusSessions) ? raw.focusSessions : [],
