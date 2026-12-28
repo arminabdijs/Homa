@@ -1341,6 +1341,7 @@ export const YouTubeView: React.FC = () => {
   const [savingSmartPlId, setSavingSmartPlId] = useState<string | null>(null);
   const [showManualCreatePl, setShowManualCreatePl] = useState(false);
   const [showPersonalPlaylists, setShowPersonalPlaylists] = useState(false);
+  const [uploadsDisplayLimit, setUploadsDisplayLimit] = useState(24);
   const [showSaveToYtPl, setShowSaveToYtPl] = useState(false);
   const [newPlTitle, setNewPlTitle] = useState("");
   const [newPlPrivacy, setNewPlPrivacy] = useState<"PRIVATE" | "UNLISTED" | "PUBLIC">("PRIVATE");
@@ -5628,6 +5629,61 @@ export const YouTubeView: React.FC = () => {
          ========================================================= */}
       {page === "myPlaylists" && (
         <section className="flex flex-col gap-6">
+          {oauthConnected && (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center">
+                    <Video className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-ink-1">
+                      ویدئوهای آپلودشدهٔ کانال شما ({toFaDigits(data.youtubeUploads.length)})
+                    </h3>
+                    <p className="text-[11px] text-ink-3">
+                      از فهرست رسمی Uploads کانال متصل دریافت می‌شوند؛ این فهرست تاریخچهٔ تماشا نیست.
+                    </p>
+                  </div>
+                </div>
+                {data.youtubeUploads.length > 0 && (
+                  <span className="text-[11px] text-ink-3">
+                    نمایش {toFaDigits(Math.min(uploadsDisplayLimit, data.youtubeUploads.length))} از {toFaDigits(data.youtubeUploads.length)}
+                  </span>
+                )}
+              </div>
+
+              {data.youtubeUploads.length > 0 ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
+                    {data.youtubeUploads.slice(0, uploadsDisplayLimit).map((item) =>
+                      renderCard({
+                        videoId: item.videoId || item.id,
+                        title: item.title,
+                        channel: item.channel || "کانال شما",
+                        durationSec: item.durationSec || 0,
+                        thumbnail: item.thumbnail || getFastThumbnailUrl(item.videoId || "", ytMode, data.settings.ytProxyUrl),
+                        uploadedText: item.updatedAt ? new Date(item.updatedAt).toISOString().slice(0, 10) : "",
+                      })
+                    )}
+                  </div>
+                  {uploadsDisplayLimit < data.youtubeUploads.length && (
+                    <button
+                      type="button"
+                      onClick={() => setUploadsDisplayLimit((current) => Math.min(current + 24, data.youtubeUploads.length))}
+                      className="self-center h-9 px-4 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
+                    >
+                      نمایش ویدئوهای بیشتر
+                    </button>
+                  )}
+                </>
+              ) : (
+                <div className="rounded-2xl surface-card p-5 text-xs text-ink-3">
+                  هنوز ویدئویی در فهرست Uploads کانال متصل پیدا نشده است. دکمهٔ «تازه‌سازی» را برای دریافت دوباره امتحان کنید.
+                </div>
+              )}
+            </div>
+          )}
+
           {/* 1. Smart Playlist Studio Header & On-Demand Generator */}
           <div className="rounded-2xl surface-card p-4 sm:p-5 flex flex-col gap-4">
             <div className="flex items-center justify-between gap-3 flex-wrap">
