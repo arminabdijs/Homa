@@ -917,17 +917,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const vid = item.videoId;
 
       if (!wantRelayStream) {
-        setYtStream({
-          source: "direct-embed",
-          videoId: vid,
-          title: item.title,
-          channel: item.channel || "",
-          durationSec: item.durationSec || 0,
-          thumbnail: posterThumb,
-          qualities: [],
-          related: [],
-          embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current),
-        });
+        setRelayErrorMsg("پخش ویدیوهای YouTube فقط از مسیر Native سرور انجام می‌شود.");
+        setEmbedErrorCode(150);
         setLoading(false);
         return;
       }
@@ -971,32 +962,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           onResolvedStream?.(resolved);
         })
         .catch((error: unknown) => {
-          if (!cancelled) {
-            const relayWasRequested = wantRelayStream;
-            setRelayBypassing(false);
-            if (relayWasRequested) {
-              setRelayErrorMsg(
-                error instanceof Error
-                  ? error.message.slice(0, 220)
-                  : "درخواست سرور رله ناموفق بود."
-              );
-              setForceRelayForVid(null);
-              setEmbedErrorCode(150);
-              return;
-            }
-            // Silent graceful fallback to instant Official Embed
-            setYtStream({
-              source: "direct-embed",
-              videoId: vid,
-              title: item.title,
-              channel: item.channel || "",
-              durationSec: item.durationSec || 0,
-              thumbnail: posterThumb,
-              qualities: [],
-              related: [],
-              embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current),
-            });
-          }
+          if (cancelled) return;
+          setRelayBypassing(false);
+          setRelayErrorMsg(
+            error instanceof Error
+              ? error.message.slice(0, 220)
+              : "درخواست سرور رله ناموفق بود."
+          );
+          setEmbedErrorCode(150);
         })
         .finally(() => {
           if (!cancelled) setLoading(false);
