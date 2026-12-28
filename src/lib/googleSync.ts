@@ -277,8 +277,8 @@ async function ensureTokenClient(scopeStr = GOOGLE_BASIC_SCOPES): Promise<TokenC
 function requestToken(promptMode = "", scopeStr = GOOGLE_BASIC_SCOPES): Promise<string> {
   if (activeAuthPromise) return activeAuthPromise;
 
-  let requestPromise: Promise<string>;
-  requestPromise = (async () => {
+  let requestPromise: Promise<string> | null = null;
+  const pendingRequest = (async () => {
     try {
       const client = await ensureTokenClient(scopeStr);
       if (!client) {
@@ -339,12 +339,13 @@ function requestToken(promptMode = "", scopeStr = GOOGLE_BASIC_SCOPES): Promise<
         }
       });
     } finally {
-      if (activeAuthPromise === requestPromise) activeAuthPromise = null;
+      if (requestPromise && activeAuthPromise === requestPromise) activeAuthPromise = null;
     }
   })();
 
-  activeAuthPromise = requestPromise;
-  return requestPromise;
+  requestPromise = pendingRequest;
+  activeAuthPromise = pendingRequest;
+  return pendingRequest;
 }
 
 async function getValidToken(interactive = false, forceConsent = false): Promise<string | null> {
