@@ -2046,7 +2046,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
           .slice(0, 2500);
       });
-      get().addToast(`${addedCount || entries.length} ویدیوی دیده‌شده از تاریخچه یوتیوب شما وارد و همگام‌سازی شد!`);
+      get().addToast(`${addedCount || entries.length} رکورد از تاریخچهٔ Google Takeout در مدار وارد شد. برای همگام‌سازی بین دستگاه‌ها، با حساب ابری مدار وارد شوید.`);
       return addedCount || entries.length;
     },
 
