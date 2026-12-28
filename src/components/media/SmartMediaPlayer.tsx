@@ -593,6 +593,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [relayErrorMsg, setRelayErrorMsg] = useState("");
   const [embedErrorCode, setEmbedErrorCode] = useState<number | null>(null);
   const [localUrl, setLocalUrl] = useState<string | null>(null);
   const [ytStream, setYtStream] = useState<ResolvedYouTubeStream | null>(null);
@@ -761,6 +762,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setManualAdMode(false);
     setEmbedErrorCode(null);
     setErrorMsg("");
+    setRelayErrorMsg("");
     setRelayBypassing(true);
     setForceRelayForVid(item.videoId);
     if (reasonToast) addToast(reasonToast);
@@ -832,6 +834,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   useEffect(() => {
     let cancelled = false;
     setErrorMsg("");
+    setRelayErrorMsg("");
     setEmbedErrorCode(null);
     setShortcutsOpen(false);
     setBoost2xActive(false);
@@ -945,6 +948,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           const hasPlayable = Boolean(resolved.videoUrl || resolved.audioUrl || resolved.hlsUrl);
           setRelayBypassing(false);
           if (!hasPlayable && forceRelayForVid === vid) {
+            setRelayErrorMsg(
+              resolved.relayError ||
+              "سرور رله نتوانست استریم قابل پخش برگرداند."
+            );
             setForceRelayForVid(null);
             setEmbedErrorCode(150);
             return;
@@ -961,11 +968,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
           onResolvedStream?.(resolved);
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (!cancelled) {
             const wasAutoBypass = forceRelayForVid === vid;
             setRelayBypassing(false);
             if (wasAutoBypass) {
+              setRelayErrorMsg(
+                error instanceof Error
+                  ? error.message.slice(0, 220)
+                  : "درخواست سرور رله ناموفق بود."
+              );
               setForceRelayForVid(null);
               setEmbedErrorCode(150);
               return;
@@ -2513,7 +2525,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   : "در بارگذاری پخش این ویدیو خطا رخ داد"}
               </div>
               <p className="text-xs text-ink-2 leading-6">
-                می‌توانید مجدداً از سرور رله (پخش مستقیم بدون محدودیت) تلاش کنید یا ویدیو را در پنجره شناور یوتیوب باز کنید.
+                {relayErrorMsg
+                  ? `جزئیات خطای مسیر جایگزین: ${relayErrorMsg}`
+                  : "این ویدئو در پلیر رسمی داخل برنامه اجرا نشد. مسیر جایگزین را امتحان کنید یا آن را مستقیماً در یوتیوب باز کنید."}
               </p>
             </div>
             <div className="relative z-10 flex items-center flex-wrap justify-center gap-2 pt-1">
