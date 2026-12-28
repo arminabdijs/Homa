@@ -82,6 +82,8 @@ export interface SavedYouTubePlaylist {
   videosCount?: number;
   isMix?: boolean;
   startVideoId?: string;
+  /** True when this playlist came from the authenticated user's YouTube account. */
+  syncedFromAccount?: boolean;
   addedAt: number;
   updatedAt: number;
 }
