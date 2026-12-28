@@ -2276,22 +2276,29 @@ export const YouTubeView: React.FC = () => {
     setDescExpanded(false);
     setNoteCapturedSec(null);
     setCommentsSort("top");
-    fetchWatchDetails(vid, data.settings.ytProxyUrl, "", watchRefreshNonce > 0)
-      .then((meta) => {
-        if (!cancelled && meta) {
-          setWatchMeta(meta);
-          setRelatedContinuation(meta.relatedContinuation || "");
-          if (meta.related?.length) syncYouTubeWatchedCards(meta.related, false);
-          if (meta.channelId && subById.get(meta.channelId)?.hasNewContent) {
-            markSubscriptionSeen(meta.channelId, vid);
+    // Yield initial 260ms so the video iframe connects and fetches first video segments at full speed!
+    const metaDelayId = window.setTimeout(() => {
+      if (cancelled) return;
+      fetchWatchDetails(vid, data.settings.ytProxyUrl, "", watchRefreshNonce > 0)
+        .then((meta) => {
+          if (!cancelled && meta) {
+            setWatchMeta(meta);
+            setRelatedContinuation(meta.relatedContinuation || "");
+            if (meta.related?.length) syncYouTubeWatchedCards(meta.related, false);
+            if (meta.channelId && subById.get(meta.channelId)?.hasNewContent) {
+              markSubscriptionSeen(meta.channelId, vid);
+            }
           }
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingWatchMeta(false);
-      });
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingWatchMeta(false);
+        });
+    }, 260);
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      window.clearTimeout(metaDelayId);
+    };
   }, [page, watchItem?.videoId, watchRefreshNonce, data.settings.ytProxyUrl]);
 
   // Fast Comments Effect: waits briefly for watchMeta.commentsToken (saves a full InnerTube round-trip!)
@@ -2321,7 +2328,7 @@ export const YouTubeView: React.FC = () => {
         .finally(() => {
           if (!cancelled) setLoadingComments(false);
         });
-    }, 150);
+    }, 750);
 
     return () => {
       cancelled = true;
