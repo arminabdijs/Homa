@@ -456,6 +456,7 @@ export async function fetchYouTubeOAuthSync(
   let apiError = "";
 
   // 1. Fetch every page of the authenticated user's subscriptions.
+  let subscriptionTotal = 0;
   try {
     let pageToken = "";
     const seenPageTokens = new Set<string>();
@@ -469,6 +470,7 @@ export async function fetchYouTubeOAuthSync(
       });
       const d = await ytOAuthFetch<{
         nextPageToken?: string;
+        pageInfo?: { totalResults?: number };
         items?: Array<{
           snippet?: {
             title?: string;
@@ -479,6 +481,7 @@ export async function fetchYouTubeOAuthSync(
         }>;
       }>(`subscriptions?${qs.toString()}`, accessToken, userProxyUrl);
 
+      subscriptionTotal = Math.max(subscriptionTotal, Number(d.pageInfo?.totalResults) || 0);
       for (const it of d.items || []) {
         const cid = it.snippet?.resourceId?.channelId;
         if (!cid) continue;
@@ -501,9 +504,13 @@ export async function fetchYouTubeOAuthSync(
         throw new Error("YouTube pagination safety limit reached; this account snapshot is incomplete.");
       }
     }
+    if (subscriptionTotal > subscriptions.length) {
+      throw new Error(`YouTube reports ${subscriptionTotal} subscriptions but only ${subscriptions.length} were returned; account snapshot is incomplete.`);
+    }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
   // 2. Fetch every page of user-created playlists (including private and unlisted).
+  let playlistTotal = 0;
   try {
     let pageToken = "";
     const seenPageTokens = new Set<string>();
@@ -516,6 +523,7 @@ export async function fetchYouTubeOAuthSync(
       });
       const d = await ytOAuthFetch<{
         nextPageToken?: string;
+        pageInfo?: { totalResults?: number };
         items?: Array<{
           id?: string;
           snippet?: {
@@ -527,6 +535,7 @@ export async function fetchYouTubeOAuthSync(
         }>;
       }>(`playlists?${qs.toString()}`, accessToken, userProxyUrl);
 
+      playlistTotal = Math.max(playlistTotal, Number(d.pageInfo?.totalResults) || 0);
       for (const it of d.items || []) {
         if (!it.id) continue;
         const rawThumb =
@@ -549,9 +558,13 @@ export async function fetchYouTubeOAuthSync(
         throw new Error("YouTube pagination safety limit reached; this account snapshot is incomplete.");
       }
     }
+    if (playlistTotal > playlists.length) {
+      throw new Error(`YouTube reports ${playlistTotal} playlists but only ${playlists.length} were returned; account snapshot is incomplete.`);
+    }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
   // 3. Fetch every page of liked videos. A like is not proof of a complete watch.
+  let likedVideoTotal = 0;
   try {
     let pageToken = "";
     const seenPageTokens = new Set<string>();
@@ -564,6 +577,7 @@ export async function fetchYouTubeOAuthSync(
       });
       const d = await ytOAuthFetch<{
         nextPageToken?: string;
+        pageInfo?: { totalResults?: number };
         items?: Array<{
           id?: string;
           snippet?: {
@@ -577,6 +591,7 @@ export async function fetchYouTubeOAuthSync(
         }>;
       }>(`videos?${qs.toString()}`, accessToken, userProxyUrl);
 
+      likedVideoTotal = Math.max(likedVideoTotal, Number(d.pageInfo?.totalResults) || 0);
       for (const it of d.items || []) {
         if (!it.id || it.id.length !== 11) continue;
         const durSec = parseIsoDurationSec(it.contentDetails?.duration);
@@ -598,6 +613,9 @@ export async function fetchYouTubeOAuthSync(
       if (page === 999) {
         throw new Error("YouTube pagination safety limit reached; this account snapshot is incomplete.");
       }
+    }
+    if (likedVideoTotal > likedVideos.length) {
+      throw new Error(`YouTube reports ${likedVideoTotal} liked videos (the API may cap this list at 1,000) but only ${likedVideos.length} were returned; account snapshot is incomplete.`);
     }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
