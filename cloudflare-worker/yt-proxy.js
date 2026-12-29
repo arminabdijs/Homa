@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.18.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.19.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -1384,52 +1384,94 @@ function polishPersianText(raw, isFa = true) {
   return s;
 }
 
-function isAlreadyInTargetLang(cues, targetLang, knownSrcLang = "") {
+function isTextAlreadyPersian(joined) {
+  const txt = String(joined || "").trim();
+  if (!txt) return false;
+  const allLetters = txt.replace(/\P{L}/gu, "");
+  if (allLetters.length < 4) return false;
+  const arabicScript = txt.replace(/[^\u0600-\u06FF]/g, "");
+  if (arabicScript.length / allLetters.length < 0.5) return false;
+
+  // Immediately reject Urdu, Pashto & Kurdish Sorani (which share Persian script & even پ چ ژ گ!)
+  if (/[ٹڈڑںےہۂۃھ]/u.test(txt)) return false;
+  if (/[ټځڅډړږښګڼېۍ]/u.test(txt)) return false;
+  if (/[ڵڕۆێە]/u.test(txt)) return false;
+
+  // Distinguish Arabic vs genuine Persian using script-unique chars + high-frequency stop words
+  const arChars = (txt.match(/[ةىأإؤئك]/g) || []).length;
+  const arWords = (
+    txt.match(
+      /(?:^|[\s،؛:.!؟«»(\["'])(?:في|على|هذا|هذه|التي|الذي|إلى|ذلك|تلك|لكن|حتى|فقط|كيف|لماذا|ماذا|أين|نحن|أنتم|ليس|كان|كانت|يكون|تكون|مع|عن|بين|بعد|قبل|عند|منها|فيها|عليها|الآن|جداً|جدا|أيضاً|ايضا|هو|هي|أو|كل|أن|إن|لم|لن|قد|ثم|من\s+أجل|يمكن|يجب)(?=$|[\s،؛:.!؟«»)\]"'])/g
+    ) || []
+  ).length;
+  const faChars = (txt.match(/[پچژگ]/g) || []).length;
+  const faWords = (
+    txt.match(
+      /(?:^|[\s،؛:.!؟«»(\["'])(?:است|هست|نیست|برای|اینکه|چون|اگر|ولی|خیلی|بسیار|یک|های|هایی|شود|می‌شود|می‌کند|می‌کنم|می‌خواهم|می‌توانید|می‌توانیم|نمی‌شود|نمی‌کنم|کرد|کردن|دارد|ندارد|دارم|داریم|بود|شد|باید|شما|خود|همه|همین|آنها|اینجا|آنجا|چطور|چرا|کجا|درباره|توسط|روی|زیر|داخل|که|را|از|در|به|با|این|آن|می|نمی|هستند|بودند|می‌گوید)(?=$|[\s،؛:.!؟«»)\]"'])/g
+    ) || []
+  ).length;
+
+  const arScore = arChars * 2 + arWords * 3;
+  const faScore = faChars * 2 + faWords * 3;
+  if (arScore > 0 && arScore >= faScore) return false;
+  const words = txt.split(/\s+/).filter(Boolean);
+  if (words.length >= 6 && faScore === 0) return false;
+  return true;
+}
+
+function isTextsAlreadyInTargetLang(texts, targetLang, knownSrcLang = "") {
   const tl = String(targetLang || "").trim().toLowerCase();
   const src = String(knownSrcLang || "").trim().toLowerCase();
-  if (!tl || tl === "off" || !Array.isArray(cues) || !cues.length) return true;
-  if (src && src !== "auto" && src.startsWith(tl)) return true;
+  if (!tl || tl === "off" || !Array.isArray(texts) || !texts.length) return true;
+  if (src && src !== "auto" && src !== "local" && src.startsWith(tl)) return true;
 
-  // Evenly sample up to 24 cues across start, middle & end of the video
-  const step = Math.max(1, Math.floor(cues.length / 24));
+  const step = Math.max(1, Math.floor(texts.length / 24));
   const samples = [];
-  for (let i = 0; i < cues.length && samples.length < 24; i += step) {
-    const t = String(cues[i]?.text || "").trim();
+  for (let i = 0; i < texts.length && samples.length < 24; i += step) {
+    const t = String(texts[i] || "").trim();
     if (t) samples.push(t);
   }
   const joined = samples.join(" ");
-  const letters = joined.replace(/[^a-zA-Z\u0600-\u06FF\u0400-\u04FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/g, "");
-  if (letters.length < 10) return false;
+  const allLetters = joined.replace(/\P{L}/gu, "");
+  if (allLetters.length < 4) return true; // pure numbers/music symbols
 
   if (tl.startsWith("fa")) {
-    if (src && src !== "auto" && !src.startsWith("fa")) {
-      // Known non-Persian source language (e.g. "en", "ar", "tr") -> check if cues ALREADY got translated to Persian!
-      const rtl = joined.replace(/[^\u0600-\u06FF]/g, "");
-      if (src.startsWith("ar")) {
-        const faOnly = (joined.match(/[پچژگیک]/g) || []).length;
-        const arOnly = (joined.match(/[ةىيك]/g) || []).length;
-        return faOnly > arOnly * 2 && rtl.length / letters.length > 0.5;
-      }
-      return rtl.length / letters.length >= 0.45;
-    }
-    const rtl = joined.replace(/[^\u0600-\u06FF]/g, "");
-    const arOnly = (joined.match(/[ةى]/g) || []).length;
-    const faOnly = (joined.match(/[پچژگ]/g) || []).length;
-    if (arOnly >= 4 && faOnly === 0) return false;
-    return rtl.length / letters.length >= 0.45;
+    return isTextAlreadyPersian(joined);
   }
-
   if (tl.startsWith("ar")) {
     const rtl = joined.replace(/[^\u0600-\u06FF]/g, "");
-    return rtl.length / letters.length >= 0.45;
+    return rtl.length / allLetters.length >= 0.5 && !isTextAlreadyPersian(joined);
   }
-
-  if (tl.startsWith("ru")) {
+  if (tl.startsWith("ru") || tl.startsWith("uk")) {
     const cyr = joined.replace(/[^\u0400-\u04FF]/g, "");
-    return cyr.length / letters.length >= 0.45;
+    return cyr.length / allLetters.length >= 0.5;
   }
-
+  if (tl.startsWith("ja")) {
+    const jp = joined.replace(/[^\u3040-\u30FF\u4E00-\u9FFF]/g, "");
+    return jp.length / allLetters.length >= 0.45;
+  }
+  if (tl.startsWith("ko")) {
+    const ko = joined.replace(/[^\uAC00-\uD7AF]/g, "");
+    return ko.length / allLetters.length >= 0.45;
+  }
+  if (tl.startsWith("zh")) {
+    const zh = joined.replace(/[^\u4E00-\u9FFF]/g, "");
+    return zh.length / allLetters.length >= 0.45;
+  }
+  if (tl.startsWith("hi")) {
+    const hi = joined.replace(/[^\u0900-\u097F]/g, "");
+    return hi.length / allLetters.length >= 0.45;
+  }
   return false;
+}
+
+function isAlreadyInTargetLang(cues, targetLang, knownSrcLang = "") {
+  if (!Array.isArray(cues) || !cues.length) return true;
+  return isTextsAlreadyInTargetLang(
+    cues.map((c) => c?.text || ""),
+    targetLang,
+    knownSrcLang
+  );
 }
 
 function dedupeAndSmoothCues(rawCues) {
@@ -1478,23 +1520,27 @@ function dedupeAndSmoothCues(rawCues) {
   return out;
 }
 
-// Merge fragmented 1-2s YouTube ASR chunks into complete natural clauses (<=104 chars, <=6.2s)
+// Merge fragmented 1-2s YouTube ASR chunks into complete natural clauses for ALL scripts (Latin, CJK, Thai, Arabic, Indic, Cyrillic)
 // -> 3x fewer chunks + dramatically more fluent Persian verb placement & grammar!
 function coalesceShortCues(rawCues) {
   const clean = dedupeAndSmoothCues(rawCues);
   if (clean.length < 2) return clean;
+  const isNoSpaceScript = (s) => /[\u3040-\u30FF\u4E00-\u9FFF\u0E00-\u0E7F]/.test(s);
   const out = [];
   for (const cur of clean) {
     const prev = out[out.length - 1];
+    const noSp = prev ? isNoSpaceScript(prev.text) || isNoSpaceScript(cur.text) : false;
+    const minPrevLen = noSp ? 24 : 58;
+    const maxJoinLen = noSp ? 48 : 104;
     if (
       prev &&
-      prev.text.length < 58 &&
-      !/[.!?؟…\n]$/.test(prev.text) &&
+      prev.text.length < minPrevLen &&
+      !/[.!?؟…\n。！？।]$/.test(prev.text) &&
       cur.startMs - prev.endMs <= 550 &&
       cur.endMs - prev.startMs <= 6200 &&
-      prev.text.length + 1 + cur.text.length <= 104
+      prev.text.length + (noSp ? 0 : 1) + cur.text.length <= maxJoinLen
     ) {
-      prev.text = `${prev.text} ${cur.text}`.replace(/[ \t]{2,}/g, " ").trim();
+      prev.text = (noSp ? `${prev.text}${cur.text}` : `${prev.text} ${cur.text}`).replace(/[ \t]{2,}/g, " ").trim();
       prev.endMs = Math.max(prev.endMs, cur.endMs);
       continue;
     }
@@ -1954,7 +2000,7 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
       if (txt && txt.trim().startsWith("{")) {
         const rawCues = parseJson3ToRawCues(JSON.parse(txt));
         if (rawCues.length) {
-          const out = await translateSubtitleCues(rawCues, tl);
+          const out = await translateSubtitleCues(rawCues, tl, { srcLang: srcCode });
           const vtt = cuesToWebVtt(out);
           if (vtt) {
             if (diag) diag[name] = `OK gtranslate (${rawCues.length} cues, xpe=${hasXpe})`;
@@ -1978,7 +2024,7 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
       const xCues = parseYouTubeXmlToCues(txt);
       if (xCues.length) {
         const alreadyTr = Boolean(needTr && u.searchParams.get("tlang") && res.url.includes("tlang="));
-        const out = needTr && !alreadyTr ? await translateSubtitleCues(xCues, tl) : coalesceShortCues(xCues);
+        const out = needTr && !alreadyTr ? await translateSubtitleCues(xCues, tl, { srcLang: srcCode }) : coalesceShortCues(xCues);
         const vtt = cuesToWebVtt(out);
         if (vtt) {
           if (diag) diag[name] = `OK xml (${xCues.length} cues, xpe=${hasXpe})`;
@@ -2282,8 +2328,9 @@ async function translateSubtitleCues(cues, targetLang, opts = {}) {
   const baseCues = preserveCount ? cues.map((c) => ({ ...c })) : coalesceShortCues(cues);
   if (!baseCues.length) return cues;
 
-  // Instant 0ms skip + Persian typography polish if text is ALREADY in target language!
-  if (isAlreadyInTargetLang(baseCues, tl, knownSrc)) {
+  // Instant 0ms skip ONLY if known source explicitly equals target language (e.g. `fa` -> `fa`)!
+  // Otherwise inspect per-batch so partially translated or Arabic/Urdu/Hindi/CJK/etc. tracks are NEVER skipped!
+  if (knownSrc && knownSrc !== "auto" && knownSrc !== "local" && knownSrc.startsWith(tl)) {
     return isFa ? baseCues.map((c) => ({ ...c, text: polishPersianText(c.text, true) })) : baseCues;
   }
 
@@ -2314,10 +2361,16 @@ async function translateSubtitleCues(cues, targetLang, opts = {}) {
     await Promise.all(
       wave.map(async (batch) => {
         try {
-          const outArr = await translateTextBatchGoogle(
-            batch.map((b) => b.text),
-            tl
-          );
+          const rawTexts = batch.map((b) => b.text);
+          if (isTextsAlreadyInTargetLang(rawTexts, tl, knownSrc)) {
+            if (isFa) {
+              for (let k = 0; k < batch.length; k++) {
+                translated[batch[k].idx].text = polishPersianText(rawTexts[k], true);
+              }
+            }
+            return;
+          }
+          const outArr = await translateTextBatchGoogle(rawTexts, tl);
           if (!Array.isArray(outArr)) return;
           for (let k = 0; k < batch.length; k++) {
             if (outArr[k]) translated[batch[k].idx].text = outArr[k];
@@ -3693,8 +3746,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.18.0",
-            engine: "bordar-subs-fa-pro-v7.18.0",
+            version: "7.19.0",
+            engine: "bordar-subs-all-lang-v7.19.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -4922,7 +4975,7 @@ export default {
                   const rawCues = parseJson3ToRawCues(JSON.parse(origTxt));
                   if (!rawCues.length) throw new Error("0 cues orig json3");
                   await delay(220);
-                  const trOut = await translateSubtitleCues(rawCues, tlang);
+                  const trOut = await translateSubtitleCues(rawCues, tlang, { srcLang });
                   const vtt = cuesToWebVtt(trOut);
                   if (!vtt) throw new Error("0 vtt orig gtranslate");
                   return { vtt, engine: "timedtext-orig-gtranslate" };
@@ -4952,7 +5005,7 @@ export default {
           const directTxt = await fetchTimedText(rawTarget, "", false, 3000, false).catch(() => "");
           const directCues = parseVttOrSrtToCues(directTxt);
           if (directCues.length) {
-            const outCues = needTranslate ? await translateSubtitleCues(directCues, tlang) : coalesceShortCues(directCues);
+            const outCues = needTranslate ? await translateSubtitleCues(directCues, tlang, { srcLang }) : coalesceShortCues(directCues);
             finalVtt = cuesToWebVtt(outCues);
             didTranslate = needTranslate;
             engineUsed = needTranslate ? "direct-vtt-gtranslate" : "direct-vtt";
@@ -5001,7 +5054,7 @@ export default {
           if (fed && fed.cues.length) {
             const alreadyTarget = Boolean(tlang && fed.srcCode.toLowerCase().startsWith(tlang.toLowerCase()));
             const shouldTr = Boolean(tlang && !alreadyTarget);
-            const outCues = shouldTr ? await translateSubtitleCues(fed.cues, tlang) : coalesceShortCues(fed.cues);
+            const outCues = shouldTr ? await translateSubtitleCues(fed.cues, tlang, { srcLang: fed.srcCode }) : coalesceShortCues(fed.cues);
             finalVtt = cuesToWebVtt(outCues);
             didTranslate = shouldTr;
             engineUsed = shouldTr ? `${fed.engine}-gtranslate` : fed.engine;
@@ -5014,8 +5067,12 @@ export default {
         if (finalVtt && tlang && tlang !== "off") {
           const outCues = parseVttOrSrtToCues(finalVtt);
           if (outCues.length) {
-            if (!isAlreadyInTargetLang(outCues, tlang, srcLang)) {
-              const trCues = await translateSubtitleCues(outCues, tlang, { srcLang });
+            // Check BOTH opening AND tail slices so partially-translated or non-Persian outputs (Arabic, Urdu, Hindi, CJK, etc.) ALWAYS get translated!
+            const tailStart = Math.max(0, outCues.length - Math.min(20, Math.ceil(outCues.length / 3)));
+            const headOk = isAlreadyInTargetLang(outCues.slice(0, Math.min(24, outCues.length)), tlang, "");
+            const tailOk = isAlreadyInTargetLang(outCues.slice(tailStart), tlang, "");
+            if (!headOk || !tailOk) {
+              const trCues = await translateSubtitleCues(outCues, tlang, { srcLang: "" });
               const trVtt = cuesToWebVtt(trCues);
               if (trVtt) {
                 finalVtt = trVtt;
@@ -5057,7 +5114,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.18.0",
+            workerVersion: "7.19.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,

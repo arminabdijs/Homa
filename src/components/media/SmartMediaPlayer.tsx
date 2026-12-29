@@ -923,6 +923,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const subFileInputRef = useRef<HTMLInputElement | null>(null);
   const [loadingSubCues, setLoadingSubCues] = useState(false);
   const [subTranslatingBg, setSubTranslatingBg] = useState(false);
+  const [localSubNonce, setLocalSubNonce] = useState(0);
   const rawLocalSubCuesRef = useRef<{ vid: string; cues: SubtitleCue[]; code?: string } | null>(null);
   const subTransJobIdRef = useRef(0);
 
@@ -988,6 +989,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
     let firstChunkDelivered = false;
     await translateSubtitleCuesProgressively(cues, tl, ytProxyUrl, {
+      sourceCode: opts?.sourceCode,
       cacheKey: opts?.cacheTag || item.videoId || "local",
       priorityTimeSec: curTimeRef.current || 0,
       isCancelled: isStale,
@@ -1029,7 +1031,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setSelectedSubCode("local");
       setCaptionsFetched(true);
       updateSubtitlesEnabled(true);
-      void deliverCuesWithFluentTranslation(cues, [], translateLang, { sourceCode: "local", cacheTag: `file:${file.name}` });
+      setLocalSubNonce((n) => n + 1);
       addToast(`زیرنویس محلی (${file.name}) با ${cues.length} خط بارگذاری شد.`);
     }).catch(() => {
       addToast("خواندن فایل زیرنویس ممکن نشد.", { type: "error" });
@@ -1551,11 +1553,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             }]);
             setSelectedSubCode("auto");
             setCaptionsFetched(true);
-            await deliverCuesWithFluentTranslation(cues, origCues, translateLang, {
-              sourceCode: srcCode,
-              cacheTag: `direct:${vid}`,
-              isCancelled: () => cancelled,
-            });
+            setLocalSubNonce((n) => n + 1);
           } else {
             setCaptionsFetched(true);
           }
@@ -1672,7 +1670,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setLoadingSubCues(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subtitlesEnabled, effectiveSubtitleUrl, subBilingual, isSubtitleTranslated, item.videoId, translateLang, ytProxyUrl]);
+  }, [subtitlesEnabled, effectiveSubtitleUrl, subBilingual, isSubtitleTranslated, item.videoId, translateLang, ytProxyUrl, localSubNonce]);
 
   const isLocalOrDirectAudio = item.kind === "local-audio" || item.kind === "audio-url";
   const isLocalOrDirectVideo = item.kind === "local-video" || item.kind === "video-url";
@@ -2962,10 +2960,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }]);
           setSelectedSubCode("auto");
           setCaptionsFetched(true);
-          await deliverCuesWithFluentTranslation(directCues, origCues, translateLang, {
-            sourceCode: fbCode,
-            cacheTag: `toggle:${item.videoId}:${fbCode}`,
-          });
+          setLocalSubNonce((n) => n + 1);
           return;
         }
       } finally {
@@ -4247,7 +4242,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         videoRef={videoRef}
         audioRef={audioRef}
         offsetSec={subOffsetSec}
-        forceRtl={isSubtitleTranslated ? /^(fa|ar|he|ku|ur)/.test(translateLang) : undefined}
+        forceRtl={translateLang && translateLang !== "off" && /^(fa|ar|he|ku|ur)/.test(translateLang) ? true : undefined}
         loading={loadingCaptions || loadingSubCues}
       />
 
