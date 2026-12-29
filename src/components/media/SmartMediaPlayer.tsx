@@ -1532,15 +1532,25 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
         setLoadingSubCues(true);
         try {
-          let cues = await fetchDirectFallbackSubtitles(vid, translateLang, ytProxyUrl);
+          let cues: SubtitleCue[] = [];
           let origCues: SubtitleCue[] = [];
           let srcCode = "";
-          if (!cues.length && !cancelled) {
-            const br = await fetchBrowserDirectSubtitles(vid, translateLang, ytProxyUrl);
-            cues = br.cues;
-            origCues = br.origCues;
-            srcCode = br.code || "";
-          }
+          // Race Browser-IP Invidious/Piped (immune to Cloudflare LOGIN_REQUIRED!) in parallel with Worker direct fallback!
+          try {
+            const winFb = await Promise.any([
+              fetchBrowserDirectSubtitles(vid, translateLang, ytProxyUrl).then((br) => {
+                if (!br.cues.length) throw new Error("0 br");
+                return { cues: br.cues, origCues: br.origCues, code: br.code || "" };
+              }),
+              fetchDirectFallbackSubtitles(vid, translateLang, ytProxyUrl).then((wc) => {
+                if (!wc.length) throw new Error("0 worker");
+                return { cues: wc, origCues: [] as SubtitleCue[], code: "" };
+              }),
+            ]);
+            cues = winFb.cues;
+            origCues = winFb.origCues;
+            srcCode = winFb.code;
+          } catch {}
           if (cancelled) return;
           if (cues.length > 0) {
             rawLocalSubCuesRef.current = { vid, cues, code: srcCode || "auto" };
@@ -2940,15 +2950,24 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (item.videoId) {
       setLoadingSubCues(true);
       try {
-        let directCues = await fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl);
+        let directCues: SubtitleCue[] = [];
         let origCues: SubtitleCue[] = [];
         let fbCode = "";
-        if (!directCues.length) {
-          const br = await fetchBrowserDirectSubtitles(item.videoId, translateLang, ytProxyUrl);
-          directCues = br.cues;
-          origCues = br.origCues;
-          fbCode = br.code || "";
-        }
+        try {
+          const winFb = await Promise.any([
+            fetchBrowserDirectSubtitles(item.videoId, translateLang, ytProxyUrl).then((br) => {
+              if (!br.cues.length) throw new Error("0 br");
+              return { cues: br.cues, origCues: br.origCues, code: br.code || "" };
+            }),
+            fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl).then((wc) => {
+              if (!wc.length) throw new Error("0 worker");
+              return { cues: wc, origCues: [] as SubtitleCue[], code: "" };
+            }),
+          ]);
+          directCues = winFb.cues;
+          origCues = winFb.origCues;
+          fbCode = winFb.code;
+        } catch {}
         if (directCues.length > 0) {
           rawLocalSubCuesRef.current = { vid: item.videoId, cues: directCues, code: fbCode || "auto" };
           setSubtitleTracks([{

@@ -12,6 +12,8 @@ export const PUBLIC_PIPED_INSTANCES = [
   "https://pipedapi.adminforge.de",
   "https://pipedapi.r4fo.com",
   "https://api.piped.private.coffee",
+  "https://pipedapi.leptons.xyz",
+  "https://pipedapi.ducks.party",
 ];
 
 export const PUBLIC_INVIDIOUS_INSTANCES = [
@@ -19,6 +21,9 @@ export const PUBLIC_INVIDIOUS_INSTANCES = [
   "https://yewtu.be",
   "https://invidious.nerdvpn.de",
   "https://invidious.perennialte.ch",
+  "https://inv.perditum.com",
+  "https://invidious.f5.si",
+  "https://iv.melmac.space",
 ];
 
 export function normalizeBaseUrl(raw?: string): string {

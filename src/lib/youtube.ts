@@ -1174,7 +1174,7 @@ export async function fetchYouTubeCaptions(
 ): Promise<YouTubeSubtitleTrack[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
-  const ck = `captions13:${videoId}:${proxy}`;
+  const ck = `captions14:${videoId}:${proxy}`;
   const cached = cacheGet<YouTubeSubtitleTrack[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {
@@ -1263,7 +1263,7 @@ export function parseWebVttCues(vttRaw: string): SubtitleCue[] {
 
 export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> {
   if (!vttUrl) return [];
-  const ck = `vtt14:${vttUrl}`;
+  const ck = `vtt15:${vttUrl}`;
   const cached = cacheGet<SubtitleCue[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {
@@ -1338,8 +1338,12 @@ export function polishPersianSubtitleText(raw: string): string {
   s = s
     .replace(/(^|[\s،؛:.!؟«»(\["'])(ن?می)\s+(?=[\u0600-\u06FF]{2,})/g, "$1$2\u200c")
     .replace(/([\u0600-\u06FF]{2,})\s+(های|هایی|ترین)(?=$|[\s،؛:.!؟«»)\]"'])/g, "$1\u200c$2")
+    .replace(/([\u0600-\u06FF]ه)\s+(تر|ترین|ای|اش|ام|ایم|اید|اند)(?=$|[\s،؛:.!؟«»)\]"'])/g, "$1\u200c$2")
+    .replace(/(^|[\s،؛:.!؟«»(\[])(بزرگ|کوچک|مهم|سریع|عمیق|جالب|واضح|راحت|دقیق|قوی|قدیمی|جدید|کوتاه|بلند|زیبا|آسان|سخت|ارزان|گران|نزدیک|دور|به|کم|بیش)\s+تر(?=$|[\s،؛:.!؟«»)\]"'])/g, "$1$2\u200cتر")
     .replace(/(^|[\s،؛:.!؟«»(\[])(آن|این|همه)\s+ها(?=$|[\s،؛:.!؟«»)\]])/g, "$1$2\u200cها")
-    .replace(/([\u0600-\u06FF]ه)\s+(ام|ای|ایم|اید|اند)(?=$|[\s،؛:.!؟«»)\]])/g, "$1\u200c$2")
+    .replace(/(^|[\s،؛:.!؟])(در|به|از|با|که|و|تا|یا|را)\s+\2(?=$|[\s،؛:.!؟])/g, "$1$2")
+    .replace(/([A-Za-z0-9+#])(?=[\u0600-\u06FF])/g, "$1 ")
+    .replace(/([\u0600-\u06FF])(?=[A-Za-z])/g, "$1 ")
     .replace(/([\u0600-\u06FF])\s*,\s*(?=[\u0600-\u06FF])/g, "$1، ")
     .replace(/([\u0600-\u06FF])\s*\?/g, "$1؟")
     .replace(/\s+([،؛:.!؟])/g, "$1")
@@ -1348,34 +1352,124 @@ export function polishPersianSubtitleText(raw: string): string {
   return s;
 }
 
-// Merge short fragmented 1-2s ASR cues into complete natural clauses for ALL world scripts (Latin, CJK, Thai, Arabic, Indic, Cyrillic)
-// -> dramatically improves Persian fluency, verb order & cuts total translation requests by 3x!
+const CLIENT_ORPHAN_TAIL_RX =
+  /(?:^|\s)((?:in|on|at|to|of|for|with|from|by|about|into|onto|over|under|through|between|and|or|but|so|if|when|while|because|although|though|that|which|who|where|as|than|the|a|an|this|these|those|my|your|our|their|his|her|its|is|are|was|were|be|been|being|am|will|would|shall|should|can|could|may|might|must|have|has|had|do|does|did|don't|doesn't|didn't|won't|can't|we|you|they|he|she|it|i|we'll|you'll|they'll|i'll|we're|you're|they're|i'm|it's|that's|not|no|very|just|also|still|even|only|really|actually|basically|now|then|here|there)(?:\s+(?:the|a|an|this|that|these|those|my|your|our|their|in|on|to|of|for|with|be|have))?)\s*$/i;
+const CLIENT_SENT_MID_RX = /^(.*[.!?؟。！？।])(\s+)(.{1,65})$/;
+
+// Sentence-Boundary Re-Segmentation + Coalescing BEFORE translation for ALL world scripts!
 export function coalesceSubtitleCuesClient(rawCues: SubtitleCue[]): SubtitleCue[] {
   if (!Array.isArray(rawCues) || rawCues.length < 2) {
     return Array.isArray(rawCues) ? rawCues.map((c) => ({ ...c })) : [];
   }
+  const clean: SubtitleCue[] = rawCues
+    .map((c) => ({ start: c.start, end: c.end, text: String(c.text || "").replace(/\s+/g, " ").trim() }))
+    .filter((c) => Boolean(c.text));
+
+  // Pass 1: Shift dangling post-sentence fragments & orphan trailing words onto the next cue
+  for (let i = 0; i < clean.length - 1; i++) {
+    const cur = clean[i];
+    const nxt = clean[i + 1];
+    if (nxt.start - cur.end > 0.9) continue;
+    const txt = cur.text;
+    const sm = txt.match(CLIENT_SENT_MID_RX);
+    if (sm && sm[1].trim().length >= 10) {
+      const head = sm[1].trim();
+      const tail = sm[3].trim();
+      const ratio = head.length / Math.max(1, txt.length);
+      const dur = Math.max(0.24, cur.end - cur.start);
+      const splitSec = cur.start + dur * ratio;
+      cur.text = head;
+      cur.end = Math.max(cur.start + 0.3, splitSec);
+      nxt.start = Math.min(nxt.start, cur.end);
+      nxt.text = `${tail} ${nxt.text}`.replace(/[ \t]{2,}/g, " ").trim();
+      continue;
+    }
+    if (!/[.!?؟…。！？।]$/.test(txt)) {
+      const om = txt.match(CLIENT_ORPHAN_TAIL_RX);
+      if (om && typeof om.index === "number") {
+        const head = txt.slice(0, om.index).trim();
+        const tail = om[1].trim();
+        if (head.length >= 12 && tail.length >= 1 && tail.length <= 24) {
+          const ratio = head.length / Math.max(1, txt.length);
+          const dur = Math.max(0.24, cur.end - cur.start);
+          const splitSec = cur.start + dur * ratio;
+          cur.text = head;
+          cur.end = Math.max(cur.start + 0.3, splitSec);
+          nxt.start = Math.min(nxt.start, cur.end);
+          nxt.text = `${tail} ${nxt.text}`.replace(/[ \t]{2,}/g, " ").trim();
+        }
+      }
+    }
+  }
+
+  // Pass 2: Merge incomplete clauses into complete natural sentences
   const isNoSpaceScript = (s: string) => /[\u3040-\u30FF\u4E00-\u9FFF\u0E00-\u0E7F]/.test(s);
   const out: SubtitleCue[] = [];
-  for (const cur of rawCues) {
-    const cleanText = String(cur.text || "").replace(/\s+/g, " ").trim();
-    if (!cleanText) continue;
+  for (const cur of clean) {
     const prev = out[out.length - 1];
-    const noSp = prev ? isNoSpaceScript(prev.text) || isNoSpaceScript(cleanText) : false;
-    const minPrevLen = noSp ? 24 : 58;
-    const maxJoinLen = noSp ? 48 : 104;
+    const noSp = prev ? isNoSpaceScript(prev.text) || isNoSpaceScript(cur.text) : false;
+    const minPrevLen = noSp ? 36 : 82;
+    const maxJoinLen = noSp ? 64 : 138;
     if (
       prev &&
       prev.text.length < minPrevLen &&
       !/[.!?؟…\n。！？।]$/.test(prev.text) &&
-      cur.start - prev.end <= 0.55 &&
-      cur.end - prev.start <= 6.2 &&
-      prev.text.length + (noSp ? 0 : 1) + cleanText.length <= maxJoinLen
+      cur.start - prev.end <= 0.65 &&
+      cur.end - prev.start <= 7.5 &&
+      prev.text.length + (noSp ? 0 : 1) + cur.text.length <= maxJoinLen
     ) {
-      prev.text = (noSp ? `${prev.text}${cleanText}` : `${prev.text} ${cleanText}`).replace(/[ \t]{2,}/g, " ").trim();
+      prev.text = (noSp ? `${prev.text}${cur.text}` : `${prev.text} ${cur.text}`).replace(/[ \t]{2,}/g, " ").trim();
       prev.end = Math.max(prev.end, cur.end);
       continue;
     }
-    out.push({ start: cur.start, end: cur.end, text: cleanText });
+    out.push({ start: cur.start, end: cur.end, text: cur.text });
+  }
+  return out;
+}
+
+function splitLongTranslatedCuesClient(cues: SubtitleCue[]): SubtitleCue[] {
+  const out: SubtitleCue[] = [];
+  for (const c of cues) {
+    const txt = String(c.text || "").replace(/\s+/g, " ").trim();
+    const dur = c.end - c.start;
+    if (!txt) continue;
+    if (txt.length <= 86 || dur < 3.8) {
+      out.push({ start: c.start, end: c.end, text: txt });
+      continue;
+    }
+    const mid = Math.floor(txt.length / 2);
+    let splitIdx = -1;
+    let bestDist = 999;
+    const punctRx = /[،؛.!؟]\s+|\s+و\s+/g;
+    let pm: RegExpExecArray | null;
+    while ((pm = punctRx.exec(txt)) !== null) {
+      const candidate = pm[0].trim().startsWith("و") ? pm.index : pm.index + pm[0].length;
+      if (candidate >= 24 && candidate <= txt.length - 20) {
+        const dist = Math.abs(candidate - mid);
+        if (dist < bestDist) {
+          bestDist = dist;
+          splitIdx = candidate;
+        }
+      }
+    }
+    if (splitIdx === -1) {
+      for (let d = 0; d < 28; d++) {
+        if (mid + d < txt.length - 16 && txt[mid + d] === " ") { splitIdx = mid + d; break; }
+        if (mid - d > 16 && txt[mid - d] === " ") { splitIdx = mid - d; break; }
+      }
+    }
+    if (splitIdx > 14 && splitIdx < txt.length - 14) {
+      const p1 = txt.slice(0, splitIdx).trim();
+      const p2 = txt.slice(splitIdx).trim();
+      if (p1 && p2) {
+        const ratio = p1.length / (p1.length + p2.length);
+        const midSec = c.start + dur * ratio;
+        out.push({ start: c.start, end: midSec, text: p1 });
+        out.push({ start: midSec, end: c.end, text: p2 });
+        continue;
+      }
+    }
+    out.push({ start: c.start, end: c.end, text: txt });
   }
   return out;
 }
@@ -1673,10 +1767,10 @@ export async function translateSubtitleCuesProgressively(
     return { cues: out, origCues: [] };
   }
 
-  const fullCacheKey = opts?.cacheKey ? `tr_full_v3:${opts.cacheKey}:${tl}:${merged.length}` : "";
+  const fullCacheKey = opts?.cacheKey ? `tr_full_v4:${opts.cacheKey}:${tl}:${merged.length}` : "";
   if (fullCacheKey) {
     const hit = cacheGet<SubtitleCue[]>(fullCacheKey);
-    if (hit && hit.length === merged.length && !cuesNeedTranslation(hit, tl, "")) {
+    if (hit && hit.length >= merged.length && !cuesNeedTranslation(hit, tl, "")) {
       opts?.onProgress?.(hit, merged, true);
       return { cues: hit, origCues: merged };
     }
@@ -1757,7 +1851,7 @@ export async function translateSubtitleCuesProgressively(
   if (opts?.isCancelled?.()) return { cues: result, origCues: merged };
 
   const allDoneAfterFirst = firstWaveCount >= order.length;
-  opts?.onProgress?.([...result], merged, allDoneAfterFirst);
+  opts?.onProgress?.(splitLongTranslatedCuesClient(result), merged, allDoneAfterFirst);
 
   // Remaining batches: smooth waves of 2 across the ENTIRE video!
   for (let pos = firstWaveCount; pos < order.length; pos += 2) {
@@ -1765,13 +1859,14 @@ export async function translateSubtitleCuesProgressively(
     const wave = order.slice(pos, pos + 2);
     await Promise.all(wave.map((bIdx) => runBatch(bIdx)));
     if (opts?.isCancelled?.()) return { cues: result, origCues: merged };
-    opts?.onProgress?.([...result], merged, pos + 2 >= order.length);
+    opts?.onProgress?.(splitLongTranslatedCuesClient(result), merged, pos + 2 >= order.length);
   }
 
+  const finalSplit = splitLongTranslatedCuesClient(result);
   if (fullCacheKey && translatedBatches > 0) {
-    cacheSet(fullCacheKey, [...result], 20 * 60 * 1000);
+    cacheSet(fullCacheKey, finalSplit, 20 * 60 * 1000);
   }
-  return { cues: result, origCues: merged };
+  return { cues: finalSplit, origCues: merged };
 }
 
 export async function translateSubtitleCuesViaWorker(
