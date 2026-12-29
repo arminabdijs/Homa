@@ -51,8 +51,11 @@ import {
   getEffectiveProxyUrl,
   formatDuration,
   getFastThumbnailUrl,
+  cuesNeedTranslation,
   fetchBrowserDirectSubtitles,
   parseWebVttCues,
+  polishPersianSubtitleText,
+  translateSubtitleCuesProgressively,
   resolveYouTubePlayable,
   type ResolvedYouTubeStream,
   type SubtitleCue,
@@ -90,7 +93,7 @@ type SubtitleSize = "sm" | "md" | "lg";
 type SubtitleBgStyle = "youtube" | "solid" | "outline";
 type SubtitleColor = "white" | "yellow" | "cyan" | "lime" | "amber" | "pink";
 
-const SUB_TLANG_KEY = "sb_yt_sub_tlang_v1";
+const SUB_TLANG_KEY = "sb_yt_sub_tlang_v2";
 const SUB_ENABLED_KEY = "sb_yt_sub_enabled_v1";
 const SUB_SIZE_KEY = "sb_yt_sub_size_v1";
 const SUB_BG_KEY = "sb_yt_sub_bg_v1";
@@ -874,7 +877,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const next = !prev;
       try { localStorage.setItem("sb_yt_relay_first_v1", next ? "1" : "0"); } catch {}
       if (next && item.kind === "youtube" && item.videoId) {
-        triggerRelayBypass("حالت پخش مستقل مدار (بدون یوتیوب و تبلیغ) فعال شد...");
+        triggerRelayBypass("حالت پخش مستقل بُردار (بدون یوتیوب و تبلیغ) فعال شد...");
       } else if (!next && item.kind === "youtube" && item.videoId) {
         const safeSec = Math.max(0, Math.floor(curTimeRef.current || 0));
         resumeStartRef.current = safeSec;
@@ -919,6 +922,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [subOffsetSec, setSubOffsetSec] = useState<number>(0);
   const subFileInputRef = useRef<HTMLInputElement | null>(null);
   const [loadingSubCues, setLoadingSubCues] = useState(false);
+  const [subTranslatingBg, setSubTranslatingBg] = useState(false);
+  const rawLocalSubCuesRef = useRef<{ vid: string; cues: SubtitleCue[]; code?: string } | null>(null);
+  const subTransJobIdRef = useRef(0);
 
   const updateSubtitlesEnabled = (next: boolean) => {
     setSubtitlesEnabled(next);
@@ -951,6 +957,58 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     try { localStorage.setItem(SUB_BILINGUAL_KEY, next ? "1" : "0"); } catch {}
   };
 
+  const deliverCuesWithFluentTranslation = async (
+    cues: SubtitleCue[],
+    origCues: SubtitleCue[],
+    targetLang: string,
+    opts?: { sourceCode?: string; cacheTag?: string; isCancelled?: () => boolean }
+  ) => {
+    const jobId = ++subTransJobIdRef.current;
+    const isStale = () => Boolean(opts?.isCancelled?.() || subTransJobIdRef.current !== jobId);
+    const tl = (targetLang || "").trim().toLowerCase();
+    const isFa = tl.startsWith("fa");
+
+    killYtNativeCaptions();
+
+    if (!tl || tl === "off" || !cuesNeedTranslation(cues, tl, opts?.sourceCode || "")) {
+      const ready = isFa ? cues.map((c) => ({ ...c, text: polishPersianSubtitleText(c.text) })) : cues;
+      if (!isStale()) {
+        setSubTranslatingBg(false);
+        setSubtitleCues(ready);
+        setOriginalSubtitleCues(origCues);
+      }
+      return;
+    }
+
+    // Cues are NOT yet in target language (e.g. English video while Persian is active!) ->
+    // Translate progressively to fluent Persian (current timestamp + start in ~0.6s, rest of video seamlessly in background!)
+    if (!isStale()) {
+      setSubTranslatingBg(true);
+      setLoadingSubCues(true);
+    }
+    let firstChunkDelivered = false;
+    await translateSubtitleCuesProgressively(cues, tl, ytProxyUrl, {
+      cacheKey: opts?.cacheTag || item.videoId || "local",
+      priorityTimeSec: curTimeRef.current || 0,
+      isCancelled: isStale,
+      onProgress: (partialTranslated, cleanOrig, done) => {
+        if (isStale()) return;
+        killYtNativeCaptions();
+        setSubtitleCues(partialTranslated);
+        setOriginalSubtitleCues(origCues.length ? origCues : cleanOrig);
+        if (!firstChunkDelivered) {
+          firstChunkDelivered = true;
+          setLoadingSubCues(false);
+        }
+        if (done) setSubTranslatingBg(false);
+      },
+    });
+    if (!isStale()) {
+      setLoadingSubCues(false);
+      setSubTranslatingBg(false);
+    }
+  };
+
   const handleLocalSubtitleFile = (file: File | null) => {
     if (!file) return;
     file.text().then((raw) => {
@@ -967,11 +1025,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         isTranslatable: false,
         url: "local://file",
       }]);
+      rawLocalSubCuesRef.current = { vid: item.videoId || "local", cues, code: "local" };
       setSelectedSubCode("local");
-      setOriginalSubtitleCues([]);
-      setSubtitleCues(cues);
       setCaptionsFetched(true);
       updateSubtitlesEnabled(true);
+      void deliverCuesWithFluentTranslation(cues, [], translateLang, { sourceCode: "local", cacheTag: `file:${file.name}` });
       addToast(`زیرنویس محلی (${file.name}) با ${cues.length} خط بارگذاری شد.`);
     }).catch(() => {
       addToast("خواندن فایل زیرنویس ممکن نشد.", { type: "error" });
@@ -1474,25 +1532,30 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         try {
           let cues = await fetchDirectFallbackSubtitles(vid, translateLang, ytProxyUrl);
           let origCues: SubtitleCue[] = [];
+          let srcCode = "";
           if (!cues.length && !cancelled) {
             const br = await fetchBrowserDirectSubtitles(vid, translateLang, ytProxyUrl);
             cues = br.cues;
             origCues = br.origCues;
+            srcCode = br.code || "";
           }
           if (cancelled) return;
           if (cues.length > 0) {
-            killYtNativeCaptions();
+            rawLocalSubCuesRef.current = { vid, cues, code: srcCode || "auto" };
             setSubtitleTracks([{
               code: "auto",
               label: "زیرنویس خودکار",
               isAuto: true,
-              isTranslatable: false,
+              isTranslatable: true,
               url: "local://direct",
             }]);
             setSelectedSubCode("auto");
-            setSubtitleCues(cues);
-            setOriginalSubtitleCues(origCues);
             setCaptionsFetched(true);
+            await deliverCuesWithFluentTranslation(cues, origCues, translateLang, {
+              sourceCode: srcCode,
+              cacheTag: `direct:${vid}`,
+              isCancelled: () => cancelled,
+            });
           } else {
             setCaptionsFetched(true);
           }
@@ -1530,15 +1593,30 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     [translateLang]
   );
 
-  // Fetch cues for selected track exclusively into Madar's custom BilingualSubtitleOverlay
+  // Fetch cues for selected track & enforce fluent Persian translation into Bordar's custom BilingualSubtitleOverlay
   useEffect(() => {
     if (!subtitlesEnabled) {
+      subTransJobIdRef.current++;
+      setSubTranslatingBg(false);
       setSubtitleCues([]);
       setOriginalSubtitleCues([]);
       setLoadingSubCues(false);
       return;
     }
-    if (!effectiveSubtitleUrl || effectiveSubtitleUrl.startsWith("local://")) return;
+    if (!effectiveSubtitleUrl) return;
+    if (effectiveSubtitleUrl.startsWith("local://")) {
+      const saved = rawLocalSubCuesRef.current;
+      if (saved && saved.cues.length > 0 && (!item.videoId || saved.vid === item.videoId || saved.vid === "local")) {
+        let cancelledLocal = false;
+        void deliverCuesWithFluentTranslation(saved.cues, [], translateLang, {
+          sourceCode: saved.code,
+          cacheTag: `local:${saved.vid}`,
+          isCancelled: () => cancelledLocal,
+        });
+        return () => { cancelledLocal = true; };
+      }
+      return;
+    }
     let cancelled = false;
     setLoadingSubCues(true);
     const needOrig = Boolean(subBilingual && isSubtitleTranslated && activeSubtitleTrack?.url && activeSubtitleTrack.url !== effectiveSubtitleUrl);
@@ -1549,16 +1627,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       .then(async ([cues, origCues]) => {
         if (cancelled) return;
         if (cues.length > 0) {
-          killYtNativeCaptions();
-          setSubtitleCues(cues);
-          setOriginalSubtitleCues(origCues);
+          await deliverCuesWithFluentTranslation(cues, origCues, translateLang, {
+            sourceCode: activeSubtitleTrack?.code,
+            cacheTag: `yt:${item.videoId || ""}:${activeSubtitleTrack?.code || ""}`,
+            isCancelled: () => cancelled,
+          });
           return;
         }
         // Fast Non-Redundant Fallback: Worker already ran all server stages when `vid=` was present!
-        // Skip duplicate 20s Worker retries and jump straight to Browser-IP Invidious/Piped (~3.5s) -> YouTube Official Fallback!
         if (item.videoId) {
           let fbCues: SubtitleCue[] = [];
           let fbOrig: SubtitleCue[] = [];
+          let fbCode = "";
           if (!effectiveSubtitleUrl.includes("vid=") && !cancelled) {
             fbCues = await fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl);
           }
@@ -1566,12 +1646,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             const br = await fetchBrowserDirectSubtitles(item.videoId, translateLang, ytProxyUrl);
             fbCues = br.cues;
             fbOrig = br.origCues;
+            fbCode = br.code || "";
           }
           if (cancelled) return;
           if (fbCues.length > 0) {
-            killYtNativeCaptions();
-            setSubtitleCues(fbCues);
-            setOriginalSubtitleCues(fbOrig);
+            rawLocalSubCuesRef.current = { vid: item.videoId, cues: fbCues, code: fbCode || "auto" };
+            await deliverCuesWithFluentTranslation(fbCues, fbOrig, translateLang, {
+              sourceCode: fbCode,
+              cacheTag: `fb:${item.videoId}:${fbCode}`,
+              isCancelled: () => cancelled,
+            });
             return;
           }
         }
@@ -2860,24 +2944,28 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       try {
         let directCues = await fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl);
         let origCues: SubtitleCue[] = [];
+        let fbCode = "";
         if (!directCues.length) {
           const br = await fetchBrowserDirectSubtitles(item.videoId, translateLang, ytProxyUrl);
           directCues = br.cues;
           origCues = br.origCues;
+          fbCode = br.code || "";
         }
         if (directCues.length > 0) {
-          killYtNativeCaptions();
+          rawLocalSubCuesRef.current = { vid: item.videoId, cues: directCues, code: fbCode || "auto" };
           setSubtitleTracks([{
             code: "auto",
             label: "زیرنویس خودکار",
             isAuto: true,
-            isTranslatable: false,
+            isTranslatable: true,
             url: "local://direct",
           }]);
           setSelectedSubCode("auto");
-          setSubtitleCues(directCues);
-          setOriginalSubtitleCues(origCues);
           setCaptionsFetched(true);
+          await deliverCuesWithFluentTranslation(directCues, origCues, translateLang, {
+            sourceCode: fbCode,
+            cacheTag: `toggle:${item.videoId}:${fbCode}`,
+          });
           return;
         }
       } finally {
@@ -3488,7 +3576,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </span>
               </div>
               <p className="text-xs text-ink-2 leading-6">
-                برای تماشای این ویدیو بدون خروج از مدار و بدون نیاز به ورود در یوتیوب، یکی از حالت‌های پخش مستقل زیر را بزنید:
+                برای تماشای این ویدیو بدون خروج از بُردار و بدون نیاز به ورود در یوتیوب، یکی از حالت‌های پخش مستقل زیر را بزنید:
               </p>
             </div>
             <div className="relative z-10 flex items-center flex-wrap justify-center gap-2 pt-1">
@@ -3538,7 +3626,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     const top = Math.max(0, Math.round((window.screen.height - h) / 2));
                     window.open(
                       `https://www.youtube.com/watch?v=${item.videoId}`,
-                      "madar_yt_popup",
+                      "bordar_yt_popup",
                       `width=${w},height=${h},left=${left},top=${top},noopener,noreferrer`
                     );
                   }}
@@ -3927,7 +4015,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     type="button"
                     onClick={() => {
                       setStartupBypassed(false);
-                      triggerRelayBypass("در حال اتصال به پخش مستقل مدار (بدون ورود یوتیوب)...");
+                      triggerRelayBypass("در حال اتصال به پخش مستقل بُردار (بدون ورود یوتیوب)...");
                     }}
                     className="h-7 px-2.5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-[10.5px] font-bold inline-flex items-center gap-1 shadow transition"
                   >
@@ -4496,7 +4584,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               {loadingCaptions || loadingSubCues ? (
                 <div className="px-3.5 py-3 flex items-center justify-center gap-2 text-[11px] text-white/70">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
-                  <span>{loadingSubCues ? "در حال ترجمه و بارگذاری زیرنویس..." : "در حال دریافت زیرنویس‌ها..."}</span>
+                  <span>{loadingSubCues || subTranslatingBg ? "در حال ترجمه روان به فارسی..." : "در حال دریافت زیرنویس‌ها..."}</span>
                 </div>
               ) : subtitleTracks.length > 0 ? (
                 subtitleTracks.map((tr) => {

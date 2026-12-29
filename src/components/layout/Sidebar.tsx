@@ -133,7 +133,7 @@ export const Sidebar: React.FC = () => {
             <div className="w-7 h-7 rounded-lg bg-accent text-accent-fg flex items-center justify-center shrink-0">
               <BrandLogo className="w-6 h-6" />
             </div>
-            <span className="text-[14.5px] font-bold text-ink-1 tracking-tight truncate">مدار</span>
+            <span className="text-[14.5px] font-bold text-ink-1 tracking-tight truncate">بُردار</span>
           </div>
 
           <button

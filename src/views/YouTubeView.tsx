@@ -776,7 +776,7 @@ const VideoNotesStudio: React.FC<{
             className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-accent-soft border border-accent-border text-accent hover:bg-accent hover:text-accent-fg text-[11px] font-bold transition"
           >
             <FileDown className="w-3.5 h-3.5" />
-            <span>ذخیره در یادداشت‌های مدار</span>
+            <span>ذخیره در یادداشت‌های بُردار</span>
           </button>
         )}
       </div>
@@ -3486,7 +3486,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v7.17.0)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v7.18.0)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -6162,7 +6162,7 @@ export const YouTubeView: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-xs sm:text-sm font-bold text-ink-1">
-                    پلی‌لیست‌های هوشمند پیشنهادی مدار ({toFaDigits(smartPlaylists.length)})
+                    پلی‌لیست‌های هوشمند پیشنهادی بُردار ({toFaDigits(smartPlaylists.length)})
                   </h3>
                   <p className="text-[11px] text-ink-3">
                     ساخته‌شده خودکار بر اساس ویدیوهای لایک‌شده، کانال‌ها و فعالیت اخیر شما (قابل ثبت در یوتیوب)
@@ -6388,7 +6388,7 @@ export const YouTubeView: React.FC = () => {
                 <span>وارد کردن تاریخچه واقعی گذشته از اکانت یوتیوب (Google Takeout)</span>
               </h3>
               <p className="text-xs text-ink-2 leading-6 mt-1">
-                تمام ویدیوهایی که در مدار می‌بینید به‌صورت خودکار با درصد دقیق و ثانیه توقف روی حساب ابری شما بین همه دستگاه‌ها همگام می‌شوند. برای آوردن تاریخچه سال‌های گذشته از یوتیوب، فایل <code className="px-1.5 py-0.5 rounded bg-surface-2 font-en" dir="ltr">watch-history.json</code> را از <span className="font-en" dir="ltr">takeout.google.com</span> اینجا آپلود کنید.
+                تمام ویدیوهایی که در بُردار می‌بینید به‌صورت خودکار با درصد دقیق و ثانیه توقف روی حساب ابری شما بین همه دستگاه‌ها همگام می‌شوند. برای آوردن تاریخچه سال‌های گذشته از یوتیوب، فایل <code className="px-1.5 py-0.5 rounded bg-surface-2 font-en" dir="ltr">watch-history.json</code> را از <span className="font-en" dir="ltr">takeout.google.com</span> اینجا آپلود کنید.
               </p>
             </div>
 

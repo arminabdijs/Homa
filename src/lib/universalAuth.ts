@@ -289,7 +289,7 @@ export async function bridgeGoogleIdTokenToCloud(
       const user: UniversalUser = {
         uid: data.user.uid,
         identifier: data.user.identifier || "",
-        displayName: data.user.displayName || "کاربر مدار",
+        displayName: data.user.displayName || "کاربر بُردار",
         mode: "cloud",
       };
       const profile = {
@@ -322,7 +322,7 @@ export async function bridgeGoogleToUniversalCloud(
       const user: UniversalUser = {
         uid: data.user.uid,
         identifier: data.user.identifier || profile?.email || "",
-        displayName: data.user.displayName || profile?.name || "کاربر مدار",
+        displayName: data.user.displayName || profile?.name || "کاربر بُردار",
         mode: "cloud",
       };
       saveSession({ user, token: data.token });

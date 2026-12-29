@@ -1533,7 +1533,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             })();
       set({ timer: nextTimer });
       saveTimerSnapshot(nextTimer);
-      document.title = "مدار — فضای هوشمند زمان، تمرکز و یوتیوب";
+      document.title = "بُردار — فضای هوشمند زمان، تمرکز و یوتیوب";
     },
 
     setTimerCustomMin(mins) {
@@ -1598,7 +1598,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             force: true,
           }).catch(() => {});
         }
-        document.title = "مدار — فضای هوشمند زمان، تمرکز و یوتیوب";
+        document.title = "بُردار — فضای هوشمند زمان، تمرکز و یوتیوب";
         const stPause = get();
         if (stPause.data.settings.arenaOptIn !== false) {
           syncArenaStats(stPause.data, stPause.universalUser, stPause.googleProfile, { status: "idle", force: true }).catch(() => {});
@@ -1630,7 +1630,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       };
       set({ timer: nextTimer });
       saveTimerSnapshot(nextTimer);
-      document.title = "مدار — فضای هوشمند زمان، تمرکز و یوتیوب";
+      document.title = "بُردار — فضای هوشمند زمان، تمرکز و یوتیوب";
     },
 
     finishStopwatch() {
@@ -1681,7 +1681,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           };
           set({ timer: nextTimer });
           saveTimerSnapshot(nextTimer);
-          document.title = "پایان زمان تمرکز · مدار";
+          document.title = "پایان زمان تمرکز · بُردار";
           return;
         }
         set({ timer: { ...timer, remainingSec: rem } });
