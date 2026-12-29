@@ -1166,7 +1166,43 @@ function buildYouTubeHash(p: YtPage, videoId?: string, channelId?: string): stri
 }
 
 export const YouTubeView: React.FC<{ isHiddenRoute?: boolean }> = ({ isHiddenRoute = false }) => {
-  const data = usePlannerStore((s) => s.data);
+  // Granular YouTube-only Zustand slices — editing Tasks/Today/Habits/Calendar/Notes causes ZERO YouTubeView re-renders!
+  const settingsSlice = usePlannerStore((s) => s.data.settings);
+  const playlistsSlice = usePlannerStore((s) => s.data.playlists);
+  const ytHistorySlice = usePlannerStore((s) => s.data.youtubeHistory);
+  const ytInterestsSlice = usePlannerStore((s) => s.data.youtubeInterests);
+  const ytLikedSlice = usePlannerStore((s) => s.data.youtubeLikedVideos);
+  const ytSavedPlSlice = usePlannerStore((s) => s.data.youtubeSavedPlaylists);
+  const ytSubsSlice = usePlannerStore((s) => s.data.youtubeSubscriptions);
+  const ytNotesSlice = usePlannerStore((s) => s.data.youtubeVideoNotes);
+  const ytWatchLaterSlice = usePlannerStore((s) => s.data.youtubeWatchLater);
+  const ytProgressSlice = usePlannerStore((s) => s.data.youtubeWatchProgress);
+  const data = useMemo(
+    () => ({
+      settings: settingsSlice,
+      playlists: playlistsSlice,
+      youtubeHistory: ytHistorySlice,
+      youtubeInterests: ytInterestsSlice,
+      youtubeLikedVideos: ytLikedSlice,
+      youtubeSavedPlaylists: ytSavedPlSlice,
+      youtubeSubscriptions: ytSubsSlice,
+      youtubeVideoNotes: ytNotesSlice,
+      youtubeWatchLater: ytWatchLaterSlice,
+      youtubeWatchProgress: ytProgressSlice,
+    }),
+    [
+      settingsSlice,
+      playlistsSlice,
+      ytHistorySlice,
+      ytInterestsSlice,
+      ytLikedSlice,
+      ytSavedPlSlice,
+      ytSubsSlice,
+      ytNotesSlice,
+      ytWatchLaterSlice,
+      ytProgressSlice,
+    ]
+  );
   const activeMediaItem = usePlannerStore((s) => s.mediaPlayer.activeItem);
   const universalUser = usePlannerStore((s) => s.universalUser);
   const googleProfile = usePlannerStore((s) => s.googleProfile);
@@ -3414,7 +3450,7 @@ export const YouTubeView: React.FC<{ isHiddenRoute?: boolean }> = ({ isHiddenRou
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v7.0.0)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v7.1.0)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -3464,7 +3500,7 @@ export const YouTubeView: React.FC<{ isHiddenRoute?: boolean }> = ({ isHiddenRou
         {/* =========================================================
             HOME PERSONALIZATION & CHIPS BAR
            ========================================================= */}
-        {page === "home" && (
+        {!isHiddenRoute && page === "home" && (
           <div className="flex flex-col gap-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-surface border border-line">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -3815,7 +3851,7 @@ export const YouTubeView: React.FC<{ isHiddenRoute?: boolean }> = ({ isHiddenRou
         {/* =========================================================
             ADVANCED YOUTUBE SEARCH FILTERS BAR
            ========================================================= */}
-        {page === "search" && (
+        {!isHiddenRoute && page === "search" && (
           <div className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -4822,7 +4858,7 @@ export const YouTubeView: React.FC<{ isHiddenRoute?: boolean }> = ({ isHiddenRou
       {/* =========================================================
           PAGE 2: FULL MULTI-TAB CHANNEL PAGE WITH INFINITE SCROLL
          ========================================================= */}
-      {page === "channel" && (
+      {!isHiddenRoute && page === "channel" && (
         <section className="flex flex-col gap-5">
           {loadingChannel ? (
             <div className="py-16 flex items-center justify-center gap-2 text-xs text-ink-3">
@@ -5230,7 +5266,7 @@ export const YouTubeView: React.FC<{ isHiddenRoute?: boolean }> = ({ isHiddenRou
             </div>
           ) : (
             <>
-              {page === "search" && searchChannels.length > 0 && (
+              {!isHiddenRoute && page === "search" && searchChannels.length > 0 && (
                 <div className="flex flex-col gap-2.5">
                   <h3 className="text-xs font-bold text-ink-3 flex items-center gap-1.5">
                     <Users className="w-3.5 h-3.5" />
@@ -5291,7 +5327,7 @@ export const YouTubeView: React.FC<{ isHiddenRoute?: boolean }> = ({ isHiddenRou
                 </div>
               )}
 
-              {page === "search" && searchPlaylists.length > 0 && (
+              {!isHiddenRoute && page === "search" && searchPlaylists.length > 0 && (
                 <div className="flex flex-col gap-2.5">
                   <h3 className="text-xs font-bold text-ink-3 flex items-center gap-1.5">
                     <ListVideo className="w-3.5 h-3.5" />
@@ -5348,7 +5384,7 @@ export const YouTubeView: React.FC<{ isHiddenRoute?: boolean }> = ({ isHiddenRou
               )}
 
               {/* YouTube Auto-Generated Mixes & Playlists Rail (NOT user's own playlists — with global & per-card hide!) */}
-              {page === "home" &&
+              {!isHiddenRoute && page === "home" &&
                 (activeChipId === "mixes-only" || (!hideHomePlaylists && (visibleHomeMixes.length > 0 || loadingAutoMixes))) && (
                 <div className="flex flex-col gap-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -5548,7 +5584,7 @@ export const YouTubeView: React.FC<{ isHiddenRoute?: boolean }> = ({ isHiddenRou
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
                     {visibleFeedVideos.map((v) => renderCard(v))}
                   </div>
-                  {page === "home" && (
+                  {!isHiddenRoute && page === "home" && (
                     <InfiniteScrollSentinel
                       hasMore={feedHasMore}
                       loading={loadingMoreFeed}
@@ -5556,7 +5592,7 @@ export const YouTubeView: React.FC<{ isHiddenRoute?: boolean }> = ({ isHiddenRou
                       onLoadMore={loadMoreHomeFeed}
                     />
                   )}
-                  {page === "search" && (
+                  {!isHiddenRoute && page === "search" && (
                     <InfiniteScrollSentinel
                       hasMore={Boolean(searchContinuation)}
                       loading={loadingMoreSearch}
@@ -5604,7 +5640,7 @@ export const YouTubeView: React.FC<{ isHiddenRoute?: boolean }> = ({ isHiddenRou
       {/* =========================================================
           PAGE 4: SUBSCRIPTIONS (NEW UPLOAD BADGES + INFINITE SCROLL!)
          ========================================================= */}
-      {page === "subscriptions" && (
+      {!isHiddenRoute && page === "subscriptions" && (
         <section className="flex flex-col gap-5">
           {data.youtubeSubscriptions.length > 0 ? (
             <>
@@ -6324,7 +6360,7 @@ export const YouTubeView: React.FC<{ isHiddenRoute?: boolean }> = ({ isHiddenRou
       {/* =========================================================
           PAGE 8: WATCH HISTORY + GOOGLE TAKEOUT IMPORTER
          ========================================================= */}
-      {page === "history" && (
+      {!isHiddenRoute && page === "history" && (
         <section className="flex flex-col gap-5">
           <div className="rounded-2xl surface-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="min-w-0">

@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.0.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.1.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -2084,26 +2084,26 @@ async function buildStreamProbes(vid, originBase, env, ctx = null) {
           playbackContext,
           context: {
             client: {
-              clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-              clientVersion: "2.0",
+              clientName: "TVHTML5",
+              clientVersion: "7.20250101.00.00",
               hl: "en",
               gl: "US",
               ...(rtCfg.visitorData ? { visitorData: rtCfg.visitorData } : {}),
             },
-            thirdParty: { embedUrl: "https://www.youtube.com/" },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
         {
-          "X-YouTube-Client-Name": "85",
-          "X-YouTube-Client-Version": "2.0",
+          "User-Agent": "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+          "X-YouTube-Client-Name": "7",
+          "X-YouTube-Client-Version": "7.20250101.00.00",
           ...(rtCfg.visitorData ? { "X-Goog-Visitor-Id": rtCfg.visitorData } : {}),
         },
         4500,
         true
       );
-      return parsePlayerResponse(data, vid, "tv-embed", originBase);
+      return parsePlayerResponse(data, vid, "tv-livingroom", originBase);
     },
   });
 
@@ -2763,8 +2763,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.0.0",
-            engine: "madar-native-v7.0.0",
+            version: "7.1.0",
+            engine: "madar-ultra-v7.1.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),

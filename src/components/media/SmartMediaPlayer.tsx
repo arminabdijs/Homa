@@ -57,7 +57,6 @@ import {
   type YouTubeSubtitleTrack,
 } from "../../lib/youtube";
 import { toFaDigits } from "../../lib/jalali";
-import { getBidiTextClasses } from "../../lib/textDir";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
 interface DocumentPiP {
@@ -2993,7 +2992,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             src={posterThumb}
             alt=""
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-0 w-full h-full object-cover scale-125 blur-[42px] saturate-150 brightness-[0.42]"
+            className="pointer-events-none absolute inset-0 z-0 w-full h-full object-cover scale-110 blur-xl opacity-35"
           />
         )}
         {((useOfficialEmbed && !ytIframeLoaded && !pipActive) || loading) && posterThumb && (
@@ -3365,23 +3364,32 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
           </div>
         ) : useNativeYtAudio || isLocalOrDirectAudio || (isLocalOrDirectVideo && mpAudioOnly) ? (
-          <div className="relative w-full h-full p-5 flex flex-col items-center justify-center gap-3 overflow-hidden text-center">
+          <div className={clsx("relative w-full h-full flex flex-col items-center justify-center overflow-hidden text-center", !miniBarMode && "p-5 gap-3")}>
             {posterThumb && (
-              <img src={posterThumb} alt="" className="absolute inset-0 w-full h-full object-cover opacity-20 blur-xl scale-110 pointer-events-none" />
+              <img
+                src={posterThumb}
+                alt=""
+                className={clsx(
+                  "absolute inset-0 w-full h-full object-cover pointer-events-none",
+                  miniBarMode ? "opacity-100" : "opacity-20 blur-lg scale-105"
+                )}
+              />
             )}
-            <div className="relative z-10 flex flex-col items-center gap-3">
-              {posterThumb ? (
-                <img src={posterThumb} alt={item.title} className={clsx("rounded-2xl object-cover border border-white/15 shadow-2xl", compact ? "w-20 h-14" : "w-56 aspect-video")} />
-              ) : (
-                <div className={clsx("rounded-2xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center", compact ? "w-14 h-14" : "w-20 h-20")}>
-                  <Headphones className={compact ? "w-6 h-6" : "w-9 h-9"} />
+            {!miniBarMode && (
+              <div className="relative z-10 flex flex-col items-center gap-3">
+                {posterThumb ? (
+                  <img src={posterThumb} alt={item.title} className={clsx("rounded-2xl object-cover border border-white/15 shadow-2xl", compact ? "w-20 h-14" : "w-56 aspect-video")} />
+                ) : (
+                  <div className={clsx("rounded-2xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center", compact ? "w-14 h-14" : "w-20 h-20")}>
+                    <Headphones className={compact ? "w-6 h-6" : "w-9 h-9"} />
+                  </div>
+                )}
+                <div className="min-w-0 max-w-md px-2">
+                  <div className="text-sm font-bold text-white truncate">{item.title}</div>
+                  {item.channel && <div className="text-xs text-white/65 mt-0.5 truncate">{item.channel}</div>}
                 </div>
-              )}
-              <div className="min-w-0 max-w-md px-2">
-                <div className="text-sm font-bold text-white truncate">{item.title}</div>
-                {item.channel && <div className="text-xs text-white/65 mt-0.5 truncate">{item.channel}</div>}
               </div>
-            </div>
+            )}
             <audio
               ref={audioRef}
               preload="metadata"

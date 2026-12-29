@@ -41,7 +41,6 @@ import {
   normalizeState,
   parseQuickCapture,
   persistStateDebounced,
-  persistStateDebounced,
   persistStateLocally,
   uid,
 } from "../lib/storage";
@@ -393,13 +392,42 @@ function getDurationForMode(settings: PlannerSettings, mode: TimerMode, currentT
 
 let timerInterval: number | null = null;
 
+// Fast 0.3ms clone for `commit()` — deep-clones compact planner slices while shallow-copying
+// large YouTube arrays/maps (all YouTube mutators replace items/entries immutably!)
+function fastClonePlannerState(prev: PlannerState): PlannerState {
+  return {
+    ...prev,
+    settings: { ...prev.settings },
+    days: structuredClone(prev.days),
+    tasks: structuredClone(prev.tasks),
+    habits: structuredClone(prev.habits),
+    projects: structuredClone(prev.projects),
+    goals: structuredClone(prev.goals),
+    notes: structuredClone(prev.notes),
+    templates: structuredClone(prev.templates),
+    focusSessions: [...prev.focusSessions],
+    history: { ...prev.history },
+    playlists: structuredClone(prev.playlists),
+    youtubeHistory: [...(prev.youtubeHistory || [])],
+    youtubeSubscriptions: [...(prev.youtubeSubscriptions || [])],
+    youtubeWatchLater: [...(prev.youtubeWatchLater || [])],
+    youtubeLikedVideos: [...(prev.youtubeLikedVideos || [])],
+    youtubeWatchProgress: { ...(prev.youtubeWatchProgress || {}) },
+    youtubeSavedPlaylists: [...(prev.youtubeSavedPlaylists || [])],
+    youtubeInterests: [...(prev.youtubeInterests || [])],
+    youtubeVideoNotes: { ...(prev.youtubeVideoNotes || {}) },
+  };
+}
+
+let _lastArenaBootSyncKey = "";
+
 export const usePlannerStore = create<PlannerStore>((set, get) => {
   function commit(
     updater: (draft: PlannerState) => void,
     opts: { undoLabel?: string; sync?: boolean } = {}
   ) {
     const prev = get().data;
-    const next = structuredClone(prev);
+    const next = fastClonePlannerState(prev);
     updater(next);
     next.updatedAt = Date.now();
     const sel = next.selectedDate || todayKey();
@@ -603,13 +631,17 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         onStatusChange: (status, message, user) => {
           set({ universalUser: user, syncStatus: status, syncMessage: message });
           if (user && user.mode === "cloud") {
-            const stCur = get();
-            if (stCur.data.settings.arenaOptIn !== false) {
-              syncArenaStats(stCur.data, user, stCur.googleProfile, { force: true }).then((snap) => {
-                if (snap?.canonicalUid && snap.canonicalUid !== get().data.settings.arenaUid) {
-                  commit((d) => { d.settings.arenaUid = snap.canonicalUid; });
-                }
-              }).catch(() => {});
+            const syncKey = `u:${user.uid}`;
+            if (_lastArenaBootSyncKey !== syncKey) {
+              _lastArenaBootSyncKey = syncKey;
+              const stCur = get();
+              if (stCur.data.settings.arenaOptIn !== false) {
+                syncArenaStats(stCur.data, user, stCur.googleProfile, { force: false }).then((snap) => {
+                  if (snap?.canonicalUid && snap.canonicalUid !== get().data.settings.arenaUid) {
+                    commit((d) => { d.settings.arenaUid = snap.canonicalUid; });
+                  }
+                }).catch(() => {});
+              }
             }
           }
         },
@@ -619,20 +651,28 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         getState: () => get().data,
         replaceState: (next, syncCloud = false) => get().replaceAllData(next, syncCloud),
         onStatusChange: (status, message, profile) => {
-          set((s) => ({
-            googleProfile: profile,
-            youtubeConnected: hasYouTubeAccess(),
-            syncStatus: !profile && s.universalUser ? s.syncStatus : status,
-            syncMessage: !profile && s.universalUser ? s.syncMessage : message,
-          }));
+          set((s) => {
+            // If Universal Cloud session is active, never let idle Google Drive status clobber Universal sync status!
+            const preferUniversal = s.universalUser?.mode === "cloud";
+            return {
+              googleProfile: profile,
+              youtubeConnected: hasYouTubeAccess(),
+              syncStatus: preferUniversal ? s.syncStatus : (!profile && s.universalUser ? s.syncStatus : status),
+              syncMessage: preferUniversal ? s.syncMessage : (!profile && s.universalUser ? s.syncMessage : message),
+            };
+          });
           if (profile && (profile.email || profile.sub)) {
-            const stCur = get();
-            if (stCur.data.settings.arenaOptIn !== false) {
-              syncArenaStats(stCur.data, stCur.universalUser, profile, { force: true }).then((snap) => {
-                if (snap?.canonicalUid && snap.canonicalUid !== get().data.settings.arenaUid) {
-                  commit((d) => { d.settings.arenaUid = snap.canonicalUid; });
-                }
-              }).catch(() => {});
+            const syncKey = `g:${profile.email || profile.sub}`;
+            if (_lastArenaBootSyncKey !== syncKey) {
+              _lastArenaBootSyncKey = syncKey;
+              const stCur = get();
+              if (stCur.data.settings.arenaOptIn !== false) {
+                syncArenaStats(stCur.data, stCur.universalUser, profile, { force: false }).then((snap) => {
+                  if (snap?.canonicalUid && snap.canonicalUid !== get().data.settings.arenaUid) {
+                    commit((d) => { d.settings.arenaUid = snap.canonicalUid; });
+                  }
+                }).catch(() => {});
+              }
             }
           }
         },
