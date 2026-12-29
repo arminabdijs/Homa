@@ -479,7 +479,9 @@ input[type="range"].sb-range::-webkit-slider-thumb {
   background: #000 !important;
 }
 
-.sb-player-shell-force-landscape {
+.sb-player-shell.sb-player-shell-force-landscape,
+.sb-player-shell.sb-player-shell-force-landscape:fullscreen,
+.sb-player-shell.sb-player-shell-force-landscape:-webkit-full-screen {
   position: fixed !important;
   top: 50% !important;
   left: 50% !important;

@@ -701,6 +701,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const setMediaProgress = usePlannerStore((s) => s.setMediaProgress);
 
   const playerContainerRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const hudTimerRef = useRef<number | null>(null);
   const clickTimerRef = useRef<number | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -833,8 +834,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     typeof window !== "undefined" ? window.innerWidth < 640 : false
   );
   const [fsFillMode, setFsFillMode] = useState<"ambient" | "fill">(() => {
-    try { return localStorage.getItem("sb_yt_fs_fill_v4") === "fill" ? "fill" : "ambient"; } catch { return "ambient"; }
+    try { return localStorage.getItem("sb_yt_fs_fill_v5") === "ambient" ? "ambient" : "fill"; } catch { return "fill"; }
   });
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const lastPointerTypeRef = useRef<string>("mouse");
   const lastTouchAtRef = useRef<number>(0);
   const hudVisibleRef = useRef<boolean>(true);
@@ -2340,11 +2342,32 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const toggleFsFillMode = () => {
     setFsFillMode((prev) => {
       const next = prev === "ambient" ? "fill" : "ambient";
-      try { localStorage.setItem("sb_yt_fs_fill_v4", next); } catch {}
-      showOsdBadge(next === "fill" ? "پر کردن کامل صفحه" : "نسبت اصلی (بدون برش)");
+      try { localStorage.setItem("sb_yt_fs_fill_v5", next); } catch {}
+      showOsdBadge(next === "fill" ? "پر کردن کامل ویوپرت (بدون برش)" : "نسبت اصلی ۱۶:۹ (بدون برش)");
       return next;
     });
   };
+
+  // Track exact unrotated stage layout dimensions (`clientWidth` × `clientHeight`) for 0px-crop full-viewport fill!
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const w = el.clientWidth || 0;
+      const h = el.clientHeight || 0;
+      if (w > 0 && h > 0) {
+        setStageSize((prev) => (Math.abs(prev.w - w) > 1 || Math.abs(prev.h - h) > 1 ? { w, h } : prev));
+      }
+    };
+    syncSize();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(syncSize);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener("resize", syncSize);
+    return () => window.removeEventListener("resize", syncSize);
+  }, [effectiveFullscreen, theaterMode, forceLandscapeCss]);
 
   useEffect(() => {
     const updateViewportMetrics = () => {
@@ -3076,6 +3099,54 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   );
   const showTopShimmer = Boolean(showVisualLoader || (showStartupCurtain && !startupNeedsTap && !stalledBlackScreen));
   const showMidBufferingRing = Boolean(showVisualLoader && !showStartupCurtain);
+  // ZERO-CROP Embed Video Frame Geometry:
+  // - Always sizes the inner clip box to exact 16:9 (`fitW × fitH`) so YouTube's `-180px` vertical chrome clip crops 0px of video!
+  // - In `fill` mode, scales that exact uncropped 16:9 frame to `stageSize.w × stageSize.h` (fills 100% of viewport with 0px crop!)
+  // - Startup Curtain, Subtitles & HUD sit OUTSIDE this scaled box so UI elements remain 100% crisp & unstretched!
+  const embedIframeFrameStyle = useMemo<React.CSSProperties>(() => {
+    if (allowDirectIframeAccess) {
+      return { position: "relative", width: "100%", height: "100%" };
+    }
+    const sw = stageSize.w;
+    const sh = stageSize.h;
+    if (effectiveFullscreen) {
+      if (sw > 0 && sh > 0) {
+        const fitW = Math.min(sw, (sh * 16) / 9);
+        const fitH = Math.min(sh, (sw * 9) / 16);
+        if (fsFillMode === "fill") {
+          const sx = fitW > 0 ? sw / fitW : 1;
+          const sy = fitH > 0 ? sh / fitH : 1;
+          const needsScale = Math.abs(sx - 1) > 0.002 || Math.abs(sy - 1) > 0.002;
+          return {
+            position: "relative",
+            width: `${fitW}px`,
+            height: `${fitH}px`,
+            ...(needsScale ? { transform: `scale(${sx.toFixed(5)}, ${sy.toFixed(5)})`, transformOrigin: "center center" } : {}),
+          };
+        }
+        return { position: "relative", width: `${fitW}px`, height: `${fitH}px` };
+      }
+      return {
+        position: "relative",
+        width: "min(100cqw, calc(100cqh * 16 / 9))",
+        height: "min(100cqh, calc(100cqw * 9 / 16))",
+      };
+    }
+    if (theaterMode) {
+      if (sw > 0 && sh > 0) {
+        const fitW = Math.min(sw, (sh * 16) / 9);
+        const fitH = Math.min(sh, (sw * 9) / 16);
+        return { position: "relative", width: `${fitW}px`, height: `${fitH}px` };
+      }
+      return {
+        position: "relative",
+        width: "min(100cqw, calc(100cqh * 16 / 9))",
+        height: "min(100cqh, calc(100cqw * 9 / 16))",
+      };
+    }
+    return { position: "relative", width: "100%", height: "100%" };
+  }, [effectiveFullscreen, theaterMode, fsFillMode, allowDirectIframeAccess, stageSize.w, stageSize.h]);
+
   const ccAnyActive = subtitlesEnabled;
 
   return (
@@ -3104,6 +3175,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     >
       {/* FULL-VIEWPORT VIDEO STAGE */}
       <div
+        ref={stageRef}
         className={clsx(
           "absolute inset-0 flex items-center justify-center bg-black overflow-hidden",
           (effectiveFullscreen || theaterMode) && "sb-player-stage-cq"
@@ -3545,7 +3617,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 }
               }}
               className={clsx(
-                clsx("relative z-10 w-full h-full cursor-pointer", effectiveFullscreen && fsFillMode === "fill" ? "object-cover" : "object-contain", !effectiveFullscreen && "bg-black"),
+                clsx("relative z-10 w-full h-full cursor-pointer", effectiveFullscreen && fsFillMode === "fill" ? "object-fill" : "object-contain", !effectiveFullscreen && "bg-black"),
                 useHlsPlayback && mpAudioOnly && "opacity-0 pointer-events-none"
               )}
             >
@@ -3609,77 +3681,51 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             </button>
           </div>
         ) : useOfficialEmbed && officialEmbedSrc && embedErrorCode === null ? (
-          <div
-            className="z-10 overflow-hidden bg-black shrink-0"
-            style={
-              effectiveFullscreen
-                ? fsFillMode === "fill" && !allowDirectIframeAccess
-                  ? {
-                      position: "absolute",
-                      top: "50%",
-                      left: "50%",
-                      transform: "translate(-50%, -50%)",
-                      width: "max(100cqw, calc(100cqh * 16 / 9))",
-                      height: "max(100cqh, calc(100cqw * 9 / 16))",
-                    }
-                  : {
-                      position: "relative",
-                      width: "min(100cqw, calc(100cqh * 16 / 9))",
-                      height: "min(100cqh, calc(100cqw * 9 / 16))",
-                    }
-                : theaterMode
-                ? {
-                    position: "relative",
-                    width: "min(100cqw, calc(100cqh * 16 / 9))",
-                    height: "min(100cqh, calc(100cqw * 9 / 16))",
-                  }
-                : { position: "relative", width: "100%", height: "100%" }
-            }
-          >
-            {/* Persistent Warm YouTube IFrame with Static Zero-Crop Vertical Chrome Clip:
-                - Persistent key (`yt-persist-${reloadTick}-${iframeEpoch}`): switching videos uses instant `loadVideoById` (~300ms)!
-                - `top: -180px; height: calc(100% + 360px)` (NO `scale(0.5)`, NO mid-playback resize):
-                  keeps the 16:9 video 100% pixel-exact 1:1 while clipping YouTube's title bar, channel avatar,
-                  Share/Watch Later icons, YouTube logo & More Videos shelf completely out of view!
-                - Snaps to 100% ONLY during a real Ad (`adPassThrough`) so native Skip Ad works cleanly. */}
-            <iframe
-              ref={ytIframeRef}
-              key={`yt-persist-${reloadTick}-${iframeEpoch}`}
-              src={officialEmbedSrc}
-              aria-label={item.title}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-              referrerPolicy="strict-origin-when-cross-origin"
-              onLoad={() => {
-                setYtIframeLoaded(true);
-                const ping = () => {
-                  const win = ytIframeRef.current?.contentWindow;
-                  if (!win) return;
-                  try {
-                    win.postMessage(JSON.stringify({ event: "listening", id: widgetIdRef.current, channel: "widget" }), "*");
-                    win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: widgetIdRef.current }), "*");
-                    win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: widgetIdRef.current }), "*");
-                    win.postMessage(JSON.stringify({ event: "command", func: "setOption", args: ["captions", "track", {}], id: widgetIdRef.current }), "*");
-                    win.postMessage(JSON.stringify({ event: "command", func: "unloadModule", args: ["captions"], id: widgetIdRef.current }), "*");
-                    win.postMessage(JSON.stringify({ event: "command", func: "unloadModule", args: ["cc"], id: widgetIdRef.current }), "*");
-                  } catch {}
-                };
-                ping();
-                window.setTimeout(ping, 400);
-              }}
-              style={
-                adPassThrough || startupBypassed
-                  ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
-                  : {
-                      position: "absolute",
-                      left: 0,
-                      width: "100%",
-                      top: "-180px",
-                      height: "calc(100% + 360px)",
-                      pointerEvents: allowDirectIframeAccess ? "auto" : "none",
-                    }
-              }
-              className="border-0 block"
-            />
+          <div className="relative z-10 w-full h-full flex items-center justify-center overflow-hidden bg-black">
+            {/* ZERO-CROP Full-Viewport IFrame Frame:
+                - Exact 16:9 clip box (`fitW × fitH`) with `-180px` vertical chrome clip -> 0px of video ever cropped!
+                - In Fullscreen Fill mode, scales cleanly to 100% of viewport (`stageSize.w × stageSize.h`) with ZERO cropping!
+                - Startup Curtain & Ad HUD sit as siblings outside this scaled box so buttons/spinners stay 100% crisp! */}
+            <div className="overflow-hidden bg-black shrink-0" style={embedIframeFrameStyle}>
+              <iframe
+                ref={ytIframeRef}
+                key={`yt-persist-${reloadTick}-${iframeEpoch}`}
+                src={officialEmbedSrc}
+                aria-label={item.title}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                referrerPolicy="strict-origin-when-cross-origin"
+                onLoad={() => {
+                  setYtIframeLoaded(true);
+                  const ping = () => {
+                    const win = ytIframeRef.current?.contentWindow;
+                    if (!win) return;
+                    try {
+                      win.postMessage(JSON.stringify({ event: "listening", id: widgetIdRef.current, channel: "widget" }), "*");
+                      win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: widgetIdRef.current }), "*");
+                      win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: widgetIdRef.current }), "*");
+                      win.postMessage(JSON.stringify({ event: "command", func: "setOption", args: ["captions", "track", {}], id: widgetIdRef.current }), "*");
+                      win.postMessage(JSON.stringify({ event: "command", func: "unloadModule", args: ["captions"], id: widgetIdRef.current }), "*");
+                      win.postMessage(JSON.stringify({ event: "command", func: "unloadModule", args: ["cc"], id: widgetIdRef.current }), "*");
+                    } catch {}
+                  };
+                  ping();
+                  window.setTimeout(ping, 400);
+                }}
+                style={
+                  adPassThrough || startupBypassed
+                    ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
+                    : {
+                        position: "absolute",
+                        left: 0,
+                        width: "100%",
+                        top: "-180px",
+                        height: "calc(100% + 360px)",
+                        pointerEvents: allowDirectIframeAccess ? "auto" : "none",
+                      }
+                }
+                className="border-0 block"
+              />
+            </div>
 
             {/* MADAR SEAMLESS CINEMA STARTUP CURTAIN:
                 100% hides YouTube's red Play button & boot frames until real video frame #1 or an Ad starts! */}
@@ -4203,7 +4249,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   <span>نمای تمام‌صفحه</span>
                 </span>
                 <span className="text-[11px] text-white/70">
-                  {fsFillMode === "fill" ? "پر کردن کامل ویوپرت" : "نسبت اصلی 16:9"}
+                  {fsFillMode === "fill" ? "پر کردن کامل (بدون برش)" : "نسبت اصلی 16:9"}
                 </span>
               </button>
 
@@ -4802,7 +4848,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={toggleFsFillMode}
-                  title={fsFillMode === "fill" ? "نسبت اصلی بدون برش + نور محیطی" : "پر کردن کامل صفحه (Zoom to Fill)"}
+                  title={fsFillMode === "fill" ? "تغییر به نسبت اصلی ۱۶:۹ (بدون برش)" : "پر کردن کامل ویوپرت (بدون برش)"}
                   className={clsx(
                     "w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center transition",
                     fsFillMode === "fill" ? "text-accent bg-white/15" : "text-white/85 hover:text-white"
