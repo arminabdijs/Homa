@@ -8,6 +8,7 @@ const SESSION_KEY = "sb_universal_session_v1";
 const LOCAL_USERS_KEY = "sb_local_accounts_v1";
 const LAST_SYNC_KEY = "sb_universal_last_sync_v1";
 const LAST_REMOTE_TS_KEY = "sb_universal_remote_ts_v1";
+const LAST_HASH_KEY = "sb_universal_last_hash_v1";
 
 interface StoredSession {
   user: UniversalUser;
@@ -31,7 +32,7 @@ export interface UniversalSyncCallbacks {
 
 let cbs: UniversalSyncCallbacks | null = null;
 let pushTimer: number | null = null;
-let lastUploadedHash = "";
+let lastUploadedHash = (() => { try { return localStorage.getItem(LAST_HASH_KEY) || ""; } catch { return ""; } })();
 let cloudPassphrase = "";
 let inFlightPush = false;
 let pendingPushAfterCurrent = false;
@@ -410,6 +411,7 @@ export async function pushUniversalCloudNow(force = false, precomputedHash = "")
     }
 
     lastUploadedHash = contentHash;
+    try { localStorage.setItem(LAST_HASH_KEY, contentHash); } catch {}
     lastAutoPushAt = Date.now();
     kvQuotaBlockedUntil = 0;
     const srvTs = Number(data?.updatedAt || data?.syncedAt) || Date.now();
@@ -532,6 +534,7 @@ export async function pullUniversalCloud(isSignIn = false, userInitiated = false
         if (userInitiated) cbs.onToast("همه ویدیوها و اطلاعات بین دستگاه‌ها همگام‌سازی شدند.");
       } else {
         lastUploadedHash = mergedHash;
+        try { localStorage.setItem(LAST_HASH_KEY, mergedHash); } catch {}
         localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
         emit("synced", "همگام‌سازی ابری فعال");
         if (userInitiated) cbs.onToast("اطلاعات شما کاملاً همگام است.");

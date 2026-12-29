@@ -1415,7 +1415,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     isYouTube && wantRelayStream && ((!mpAudioOnly && (ytHasDirectVideo || ytHasHls)) || useHlsPlayback)
   );
   const useOfficialEmbed = Boolean(
-    isYouTube && !loading && !useNativeYtAudio && !useNativeYtVideo && Boolean(item.videoId)
+    isYouTube && !useNativeYtAudio && !useNativeYtVideo && Boolean(item.videoId)
   );
 
   const isNativeElement = isLocalOrDirectAudio || isLocalOrDirectVideo || useNativeYtAudio || useNativeYtVideo;
@@ -3176,11 +3176,26 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               {item.videoId && (
                 <button
                   type="button"
-                  onClick={() => triggerRelayBypass("در حال دریافت استریم مستقیم از سرور رله...")}
+                  onClick={() => triggerRelayBypass("در حال دریافت استریم مستقیم از سرور رله...", embedErrorCode)}
                   className="h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5 transition"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>تلاش پخش از سرور رله</span>
+                </button>
+              )}
+              {item.videoId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    autoRelayAttemptedRef.current = false;
+                    relayOriginErrorRef.current = null;
+                    setEmbedErrorCode(null);
+                    setReloadTick((t) => t + 1);
+                  }}
+                  className="h-9 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 text-xs font-bold inline-flex items-center gap-1.5 transition"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>تلاش مجدد پخش</span>
                 </button>
               )}
               {item.videoId && (
@@ -3408,7 +3423,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           <div
             className="z-10 overflow-hidden bg-black shrink-0"
             style={
-              effectiveFullscreen
+              miniBarMode
+                ? { position: "relative", width: "100%", height: "100%" }
+                : effectiveFullscreen
                 ? fsFillMode === "fill" && !allowDirectIframeAccess
                   ? {
                       position: "absolute",

@@ -213,7 +213,7 @@ export const SettingsView: React.FC = () => {
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
               <ShieldCheck className="w-5 h-5 text-ok shrink-0" />
               <span>حساب کاربری و همگام‌سازی ابری</span>
-              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v13.4</span>
+              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v13.5</span>
             </h2>
             <span
               className={clsx(
@@ -753,7 +753,7 @@ export const SettingsView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      applyTemplateToDay(data.selectedDate || todayKey(), tpl.id);
+                      applyTemplateToDay(usePlannerStore.getState().data.selectedDate || todayKey(), tpl.id);
                       setRoute("today");
                     }}
                     className="h-8 px-3 rounded-lg bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1"

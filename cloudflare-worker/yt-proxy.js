@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.1.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.2.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -2763,8 +2763,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.1.0",
-            engine: "madar-ultra-v7.1.0",
+            version: "7.2.0",
+            engine: "madar-ultra-v7.2.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -3008,8 +3008,9 @@ export default {
         if (!raw) return jsonResponse({ ok: true, state: null, updatedAt: 0 }, request, 200, 0);
 
         let remoteUpdatedAt = 0;
-        const tsMatch = raw.match(/"updatedAt"\s*:\s*(\d{10,15})/);
-        if (tsMatch) remoteUpdatedAt = parseInt(tsMatch[1], 10) || 0;
+        // Read the OUTER envelope `updatedAt` from the tail of the JSON string (NOT the first nested task's old timestamp!)
+        const tailMatch = raw.slice(-120).match(/"updatedAt"\s*:\s*(\d{10,15})/);
+        if (tailMatch) remoteUpdatedAt = parseInt(tailMatch[1], 10) || 0;
         cacheCloudState(session.uid, raw, remoteUpdatedAt, "");
 
         if (sinceTs > 0 && remoteUpdatedAt > 0 && remoteUpdatedAt <= sinceTs) {

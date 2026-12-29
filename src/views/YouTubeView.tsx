@@ -3263,9 +3263,9 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       className={clsx(
         isHiddenRoute
           ? miniFloatingActive
-            ? "pointer-events-none fixed inset-0 z-40"
+            ? "block h-0 overflow-visible m-0 p-0"
             : "hidden"
-          : "max-w-[1480px] mx-auto flex flex-col gap-4 sm:gap-5"
+          : "block max-w-[1480px] mx-auto space-y-4 sm:space-y-5"
       )}
     >
       {/* =========================================================
@@ -3457,7 +3457,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v7.1.0)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v7.2.0)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -3988,9 +3988,9 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       {page === "watch" && watchItem && (
         <div
           className={clsx(
-            miniFloatingActive
-              ? "contents"
-              : clsx("grid grid-cols-1 gap-5 items-start", !focusCinema && "xl:grid-cols-12 xl:grid-rows-[auto_auto_1fr]")
+            "grid grid-cols-1 gap-5 items-start",
+            !focusCinema && "xl:grid-cols-12 xl:grid-rows-[auto_auto_1fr]",
+            miniFloatingActive && "h-0 overflow-visible"
           )}
         >
           {/* PERSISTENT SINGLE-MOUNT PLAYER: Toggling Theater, Focus, OR Switching App Tabs NEVER unmounts or reloads the video! */}
@@ -5235,7 +5235,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       {/* =========================================================
           PAGE 3: HOME FEED & SEARCH RESULTS (WITH TRUE INFINITE SCROLL!)
          ========================================================= */}
-      {(page === "home" || page === "search") && (
+      {!isHiddenRoute && (page === "home" || page === "search") && (
         <section className="flex flex-col gap-5">
           {loadingFeed ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -5753,7 +5753,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       {/* =========================================================
           PAGE 5: LIKED VIDEOS
          ========================================================= */}
-      {page === "liked" && (
+      {!isHiddenRoute && page === "liked" && (
         <section className="flex flex-col gap-4">
           {data.youtubeLikedVideos.length > 0 ? (
             <>
@@ -5787,7 +5787,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       {/* =========================================================
           PAGE 6: SAVED YOUTUBE PLAYLISTS
          ========================================================= */}
-      {page === "myPlaylists" && (
+      {!isHiddenRoute && page === "myPlaylists" && (
         <section className="flex flex-col gap-6">
           {/* 1. Smart Playlist Studio Header & On-Demand Generator */}
           <div className="rounded-2xl surface-card p-4 sm:p-5 flex flex-col gap-4">
@@ -6340,7 +6340,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       {/* =========================================================
           PAGE 7: WATCH LATER
          ========================================================= */}
-      {page === "watchLater" && (
+      {!isHiddenRoute && page === "watchLater" && (
         <section className="flex flex-col gap-4">
           {data.youtubeWatchLater.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
