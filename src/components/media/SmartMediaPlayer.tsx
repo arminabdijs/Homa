@@ -1424,7 +1424,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     return p;
   };
 
-  // 100% Madar Custom Subtitle Discovery (Worker v7.7.0 -> Direct Transcript -> Browser-IP Direct!)
+  // Quiet background caption-track pre-warm after video starts (so tapping CC skips discovery RTT & loads 3x faster!)
+  useEffect(() => {
+    if (subtitlesEnabled || !hasRealVideoStarted || !item.videoId || captionsFetched) return;
+    const vid = item.videoId;
+    const tid = window.setTimeout(() => {
+      fetchYouTubeCaptions(vid, ytProxyUrl)
+        .then((tracks) => {
+          if (tracks.length > 0 && warmIframeVidRef.current === vid) {
+            setSubtitleTracks((prev) => (prev.length ? prev : tracks));
+          }
+        })
+        .catch(() => {});
+    }, 700);
+    return () => window.clearTimeout(tid);
+  }, [subtitlesEnabled, hasRealVideoStarted, item.videoId, captionsFetched, ytProxyUrl]);
+
+  // 100% Madar Custom Subtitle Discovery (Worker v7.10.0 -> Direct Transcript -> Browser-IP Direct!)
   useEffect(() => {
     if (!subtitlesEnabled || !item.videoId || captionsFetched) return;
     let cancelled = false;
@@ -1809,11 +1825,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               markRealVideoStarted();
             } else {
               window.setTimeout(() => {
-                if (stateRef.current === 1 && !adActiveRef.current && !hasRealStartedLocal) {
+                if (stateRef.current === 1 && !adActiveRef.current && !hasRealStartedLocal && lastLoadedFracLocal !== 0) {
                   confirmedMainVidLocal = true;
                   markRealVideoStarted();
                 }
-              }, 700);
+              }, 950);
             }
           }
         } else if (st === 2) {
@@ -1918,17 +1934,24 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               (!hasRealStartedLocal && knownMainDur <= 0 && reportedDur <= 65 && info.videoData?.isAd !== false))
         );
 
-        // 3. Surgical Pre-Roll IMA Ad Signature:
-        //    ONLY triggers when YouTube EXPLICITLY emitted `videoLoadedFraction === 0` (NOT `-1` unset!) while playing past 0.45s!
+        // 3. Zero-Dead-Zone Pre-Roll IMA Ad Signature:
+        //    YouTube IMA ads keep `videoLoadedFraction === 0` while playing (`pState === 1`) and often report `duration === 0` or `<= 65s`!
+        //    Partition cleanly: long main video (`reportedDur > 65`) OR known-short main video -> Real Video;
+        //    everything else playing with `loadedFrac === 0` & `reportedCur > 0.3s` -> Real Pre-Roll Ad (immediately unclips iframe so user SEES the ad & Skip Ad button!)
+        const isMainLongVideo = Boolean(
+          reportedDur > 65 && (knownMainDur <= 0 || Math.abs(reportedDur - knownMainDur) <= Math.max(25, knownMainDur * 0.2))
+        );
+        const isKnownShortMainVideo = Boolean(
+          knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 3
+        );
         const isZeroLoadedPreRollAd = Boolean(
           !hasRealStartedLocal &&
             pState === 1 &&
             loadedFrac === 0 &&
-            reportedDur > 0 &&
-            reportedDur <= 65 &&
-            knownMainDur > 85 &&
-            reportedCur > 0.45 &&
-            reportedCur < 65
+            reportedCur > 0.3 &&
+            reportedCur < 120 &&
+            !isMainLongVideo &&
+            !isKnownShortMainVideo
         );
 
         // 4. Mid-roll ad sudden reset to 0s without user seek
@@ -1984,6 +2007,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (detectedAd !== null && detectedAd !== adActiveRef.current) {
           adActiveRef.current = detectedAd;
           setIsAdPlaying(detectedAd);
+          setStalledBlackScreen(false);
+          if (stallTimerRef.current) { window.clearTimeout(stallTimerRef.current); stallTimerRef.current = null; }
           if (detectedAd) {
             adEnteredAtLocal = Date.now();
             adPeakCurLocal = Math.max(0, reportedCur);
@@ -1996,11 +2021,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setIsAdPaused(false);
             setAdElapsedSec(0);
             setAdDurationSec(0);
+            // Ad just finished -> transition straight into main video with ZERO curtain/error flash!
+            if (confirmedMainVidLocal) {
+              markRealVideoStarted();
+            }
           }
         }
 
         if (adActiveRef.current) {
           stopBuffering();
+          setStalledBlackScreen(false);
           setStartupNeedsTap(false);
           if (startupTapTimerRef.current) { window.clearTimeout(startupTapTimerRef.current); startupTapTimerRef.current = null; }
           if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
@@ -2046,7 +2076,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             }
 
             // Confirm real playback IMMEDIATELY on frame #1 when state === 1 and NOT an ad (zero waiting for loadedFrac!)
-            if (pState === 1 && !isShortAdDuration && !isZeroLoadedPreRollAd && (lastLoadedFracLocal !== 0 || reportedCur > 65)) {
+            if (pState === 1 && !isShortAdDuration && !isZeroLoadedPreRollAd && (lastLoadedFracLocal !== 0 || isMainLongVideo || isKnownShortMainVideo || reportedCur > 65)) {
               const validResumePos =
                 resumeStartRef.current <= 5 || reportedCur >= Math.max(1, resumeStartRef.current - 3);
               const smoothAdvance =
