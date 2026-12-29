@@ -2,7 +2,7 @@ import type { CloudSnapshot, PlannerState, SyncStatus, UniversalUser } from "../
 import { todayKey } from "./jalali";
 import { mergeStates, normalizeState } from "./storage";
 import { decryptPayload, encryptPayload, isEncryptedEnvelope, safeJsonParse, sha256Hex } from "./security";
-import { getEffectiveProxyUrl } from "./youtube";
+import { getEffectiveProxyUrl } from "./ytConfig";
 
 const SESSION_KEY = "sb_universal_session_v1";
 const LOCAL_USERS_KEY = "sb_local_accounts_v1";

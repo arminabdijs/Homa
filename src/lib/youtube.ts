@@ -1,5 +1,6 @@
 import type { MediaItem, YouTubeEngineMode } from "../types/planner";
-import { PUBLIC_INVIDIOUS_INSTANCES, PUBLIC_PIPED_INSTANCES, SITE_YT_PROXY_URL } from "./ytConfig";
+import { getEffectiveProxyUrl, normalizeBaseUrl, PUBLIC_INVIDIOUS_INSTANCES, PUBLIC_PIPED_INSTANCES, SITE_YT_PROXY_URL } from "./ytConfig";
+export { getEffectiveProxyUrl, normalizeBaseUrl };
 import { sanitizeUrl } from "./security";
 import { uid } from "./storage";
 import { getYouTubeAccessToken } from "./googleSync";
@@ -196,16 +197,7 @@ function cacheSet<T>(key: string, value: T, ttlMs: number) {
   }
 }
 
-export function normalizeBaseUrl(raw?: string): string {
-  const s = String(raw || "").trim().replace(/\/+$/, "");
-  if (!s) return "";
-  const safe = sanitizeUrl(s);
-  return safe ? safe.replace(/\/+$/, "") : "";
-}
-
-export function getEffectiveProxyUrl(userSettingUrl?: string): string {
-  return normalizeBaseUrl(userSettingUrl) || normalizeBaseUrl(SITE_YT_PROXY_URL);
-}
+// `normalizeBaseUrl` & `getEffectiveProxyUrl` are defined in & re-exported from `./ytConfig` (zero circular imports)
 
 export function parseYouTubeInput(raw: string): ParsedYouTubeInput | null {
   const input = String(raw || "").trim();

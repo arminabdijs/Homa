@@ -43,7 +43,19 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
           <div className="mt-5 flex gap-2">
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={async () => {
+                try {
+                  if ("serviceWorker" in navigator) {
+                    const regs = await navigator.serviceWorker.getRegistrations();
+                    await Promise.all(regs.map((r) => r.unregister()));
+                  }
+                  if ("caches" in window) {
+                    const keys = await caches.keys();
+                    await Promise.all(keys.map((k) => caches.delete(k)));
+                  }
+                } catch {}
+                window.location.reload();
+              }}
               className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover px-4 py-2.5 text-sm font-bold text-accent-fg transition"
             >
               <RotateCcw className="w-4 h-4" />

@@ -17,11 +17,7 @@ const ProjectsView = lazy(() => import("./views/ProjectsView").then((m) => ({ de
 const HabitsView = lazy(() => import("./views/HabitsView").then((m) => ({ default: m.HabitsView })));
 const NotesView = lazy(() => import("./views/NotesView").then((m) => ({ default: m.NotesView })));
 const AnalyticsView = lazy(() => import("./views/AnalyticsView").then((m) => ({ default: m.AnalyticsView })));
-const loadYouTubeViewModule = () => import("./views/YouTubeView").then((m) => ({ default: m.YouTubeView }));
-if (typeof window !== "undefined" && window.location.hash.startsWith("#youtube")) {
-  loadYouTubeViewModule().catch(() => {});
-}
-const YouTubeView = lazy(loadYouTubeViewModule);
+const YouTubeView = lazy(() => import("./views/YouTubeView").then((m) => ({ default: m.YouTubeView })));
 const SettingsView = lazy(() => import("./views/SettingsView").then((m) => ({ default: m.SettingsView })));
 import { syncNetworkTime } from "./lib/clock";
 import { usePlannerStore } from "./store/usePlannerStore";

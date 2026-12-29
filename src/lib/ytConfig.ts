@@ -18,3 +18,19 @@ export const PUBLIC_INVIDIOUS_INSTANCES = [
   "https://inv.nadeko.net",
   "https://yewtu.be",
 ];
+
+export function normalizeBaseUrl(raw?: string): string {
+  const s = String(raw || "").trim().replace(/\/+$/, "");
+  if (!s) return "";
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+export function getEffectiveProxyUrl(userSettingUrl?: string): string {
+  return normalizeBaseUrl(userSettingUrl) || normalizeBaseUrl(SITE_YT_PROXY_URL);
+}
