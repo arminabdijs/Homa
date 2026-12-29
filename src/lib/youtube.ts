@@ -1327,6 +1327,8 @@ export function polishPersianSubtitleText(raw: string): string {
   if (/^[\[\(]?\s*(?:music|संगीत|音楽|음악|音乐|音樂|müzik|música|musik|музыка|موسيقى|موسیقی|musique|♪+)\s*[\]\)]?$/i.test(s)) {
     return "♪ موسیقی ♪";
   }
+  // Clean inline `[موسیقی]` / `[Music]` tags mixed with lyrics/dialogue into a crisp `♪`
+  s = s.replace(/[\[\(]\s*(?:music|संगीत|音楽|음악|音乐|音樂|müzik|música|musik|музыка|موسيقى|موسیقی|musique)\s*[\]\)]/gi, "♪");
   if (/^[\[\(]?\s*(?:applause|तालियां|拍手|박수|掌声|alkış|aplausos|аплодисменты|تصفيق|تشویق)\s*[\]\)]?$/i.test(s)) {
     return "[تشویق]";
   }

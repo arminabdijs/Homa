@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.21.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.22.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -1393,6 +1393,8 @@ function polishPersianText(raw, isFa = true) {
   if (/^[\[\(]?\s*(?:music|संगीत|音楽|음악|音乐|音樂|müzik|música|musik|музыка|موسيقى|موسیقی|musique|♪+)\s*[\]\)]?$/i.test(s)) {
     return "♪ موسیقی ♪";
   }
+  // Clean inline `[موسیقی]` / `[Music]` tags mixed with lyrics/dialogue into a crisp `♪`
+  s = s.replace(/[\[\(]\s*(?:music|संगीत|音楽|음악|音乐|音樂|müzik|música|musik|музыка|موسيقى|موسیقی|musique)\s*[\]\)]/gi, "♪");
   if (/^[\[\(]?\s*(?:applause|तालियां|拍手|박수|掌声|alkış|aplausos|аплодисменты|تصفيق|تشویق)\s*[\]\)]?$/i.test(s)) {
     return "[تشویق]";
   }
@@ -2186,7 +2188,8 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
     return await fetchTrackBodyToVtt(name, tr, includeWeb, fetchUa);
   };
 
-  // Wave A (3 sockets): Clean ANDROID_VR (#28) + Clean TV85 (#85, NO playbackContext -> avoids 403!) + ANDROID_EMBEDDED_PLAYER (#55)
+  // Single Fast Wave (strictly 3 live clients, ~2.2s max — zero dead 403/404 clients!):
+  // ANDROID_VR (#28) + ANDROID (#3) + IOS (#5)
   try {
     return await Promise.any([
       tryClient(
@@ -2214,47 +2217,25 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
         VR_YT_UA
       ),
       tryClient(
-        "tv85",
-        {
-          videoId: vid,
-          context: {
-            client: { clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", clientVersion: "2.0", hl: "en", gl: "US" },
-            thirdParty: { embedUrl: "https://www.youtube.com/" },
-          },
-          contentCheckOk: true,
-          racyCheckOk: true,
-        },
-        { "X-YouTube-Client-Name": "85", "X-YouTube-Client-Version": "2.0" },
-        true,
-        SAFARI_UA
-      ),
-      tryClient(
-        "and_emb",
+        "and",
         {
           videoId: vid,
           context: {
             client: {
-              clientName: "ANDROID_EMBEDDED_PLAYER",
-              clientVersion: "19.09.37",
-              androidSdkVersion: 30,
+              clientName: "ANDROID",
+              clientVersion: "20.10.38",
+              androidSdkVersion: 34,
               hl: "en",
               gl: "US",
             },
-            thirdParty: { embedUrl: "https://www.youtube.com/" },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
-        { "User-Agent": ANDROID_YT_UA, "X-YouTube-Client-Name": "55", "X-YouTube-Client-Version": "19.09.37" },
+        { "User-Agent": ANDROID_YT_UA, "X-YouTube-Client-Name": "3", "X-YouTube-Client-Version": "20.10.38" },
         false,
         ANDROID_YT_UA
       ),
-    ]);
-  } catch {}
-
-  // Wave B (3 sockets): Clean IOS (#5) + Clean WEB_EMBEDDED (#56) + `/embed/{vid}` HTML (avoids `/watch` HTTP 429!)
-  try {
-    return await Promise.any([
       tryClient(
         "ios",
         {
@@ -2278,52 +2259,6 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
         false,
         IOS_YT_UA
       ),
-      tryClient(
-        "web_emb",
-        {
-          videoId: vid,
-          context: {
-            client: {
-              clientName: "WEB_EMBEDDED_PLAYER",
-              clientVersion: "1.20250101.01.00",
-              hl: "en",
-              gl: "US",
-            },
-            thirdParty: { embedUrl: "https://www.youtube.com/" },
-          },
-          contentCheckOk: true,
-          racyCheckOk: true,
-        },
-        {
-          "X-YouTube-Client-Name": "56",
-          "X-YouTube-Client-Version": "1.20250101.01.00",
-          Referer: `https://www.youtube.com/embed/${vid}`,
-        },
-        true,
-        SAFARI_UA
-      ),
-      (async () => {
-        const res = await fetchWithTimeout(
-          `https://www.youtube.com/embed/${vid}?hl=en`,
-          { headers: { Cookie: YT_CONSENT_COOKIE, "Accept-Language": "en-US,en;q=0.9", "User-Agent": SAFARI_UA } },
-          2600
-        );
-        if (!res.ok) { if (diag) diag.embedHtml = `HTTP ${res.status}`; throw new Error("embed html fail"); }
-        const html = await res.text();
-        let pr = extractJsonAfter(html, "var ytInitialPlayerResponse =") || extractJsonAfter(html, "ytInitialPlayerResponse =");
-        if (!pr) {
-          const embStr = html.match(/"embedded_player_response":"((?:\\.|[^"\\])+)"/)?.[1];
-          if (embStr) {
-            try { pr = JSON.parse(JSON.parse(`"${embStr}"`)); } catch {}
-          }
-        }
-        const tr = pickBestRawTrack(pr);
-        if (!tr?.baseUrl) {
-          if (diag) diag.embedHtml = `no-tracks (${pr?.playabilityStatus?.status || "none"})`;
-          throw new Error("embed html no tracks");
-        }
-        return await fetchTrackBodyToVtt("embedHtml", tr, true, SAFARI_UA);
-      })(),
     ]);
   } catch {
     return null;
@@ -2692,8 +2627,8 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
   };
   const softWait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  // Wave 1 RACE (strictly 3 sockets, ~180ms):
-  // Clean ANDROID_VR (#28, 0ms) + Clean TV85 (#85, +90ms, NO playbackContext) + Clean ANDROID_EMBEDDED_PLAYER (#55, +130ms)
+  // Wave 1 RACE (strictly 3 live clients, ~180ms on hit, ~2s max on miss — zero dead 403/404 clients!):
+  // ANDROID_VR (#28, 0ms priority) + ANDROID (#3, +80ms) + IOS (#5, +120ms)
   try {
     return await Promise.any([
       ytInnerTube(
@@ -2717,7 +2652,7 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
           racyCheckOk: true,
         },
         { "User-Agent": VR_YT_UA, "X-YouTube-Client-Name": "28", "X-YouTube-Client-Version": "1.61.48" },
-        2500,
+        2000,
         false
       ).then((d) => requireNonEmpty(extractCaptionTracks(d, originBase, vid, "vr"))),
 
@@ -2726,52 +2661,20 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
         {
           videoId: vid,
           context: {
-            client: { clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", clientVersion: "2.0", hl: "en", gl: "US" },
-            thirdParty: { embedUrl: "https://www.youtube.com/" },
+            client: { clientName: "ANDROID", clientVersion: "20.10.38", androidSdkVersion: 34, hl: "en", gl: "US" },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
-        { "X-YouTube-Client-Name": "85", "X-YouTube-Client-Version": "2.0" },
-        2500,
-        true
-      ).then(async (d) => {
-        const list = requireNonEmpty(extractCaptionTracks(d, originBase, vid, "web"));
-        await softWait(90);
-        return list;
-      }),
-
-      ytInnerTube(
-        "player",
-        {
-          videoId: vid,
-          context: {
-            client: {
-              clientName: "ANDROID_EMBEDDED_PLAYER",
-              clientVersion: "19.09.37",
-              androidSdkVersion: 30,
-              hl: "en",
-              gl: "US",
-            },
-            thirdParty: { embedUrl: "https://www.youtube.com/" },
-          },
-          contentCheckOk: true,
-          racyCheckOk: true,
-        },
-        { "User-Agent": ANDROID_YT_UA, "X-YouTube-Client-Name": "55", "X-YouTube-Client-Version": "19.09.37" },
-        2500,
+        { "User-Agent": ANDROID_YT_UA, "X-YouTube-Client-Name": "3", "X-YouTube-Client-Version": "20.10.38" },
+        2000,
         false
       ).then(async (d) => {
         const list = requireNonEmpty(extractCaptionTracks(d, originBase, vid, "and"));
-        await softWait(130);
+        await softWait(80);
         return list;
       }),
-    ]);
-  } catch {}
 
-  // Wave 2 RACE (only if Wave 1 found 0 tracks, strictly 3 sockets): Clean IOS (#5) + Clean WEB_EMBEDDED (#56) + `/embed/{vid}` HTML
-  try {
-    return await Promise.any([
       ytInnerTube(
         "player",
         {
@@ -2792,61 +2695,22 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
           racyCheckOk: true,
         },
         { "User-Agent": IOS_YT_UA, "X-YouTube-Client-Name": "5", "X-YouTube-Client-Version": "20.10.4" },
-        2400,
+        2000,
         false
-      ).then((d) => requireNonEmpty(extractCaptionTracks(d, originBase, vid, "ios"))),
-
-      ytInnerTube(
-        "player",
-        {
-          videoId: vid,
-          context: {
-            client: { clientName: "WEB_EMBEDDED_PLAYER", clientVersion: "1.20250101.01.00", hl: "en", gl: "US" },
-            thirdParty: { embedUrl: "https://www.youtube.com/" },
-          },
-          contentCheckOk: true,
-          racyCheckOk: true,
-        },
-        {
-          "X-YouTube-Client-Name": "56",
-          "X-YouTube-Client-Version": "1.20250101.01.00",
-          Referer: `https://www.youtube.com/embed/${vid}`,
-        },
-        2400,
-        true
-      ).then((d) => requireNonEmpty(extractCaptionTracks(d, originBase, vid, "web"))),
-
-      fetchWithTimeout(
-        `https://www.youtube.com/embed/${vid}?hl=en`,
-        {
-          headers: {
-            Cookie: YT_CONSENT_COOKIE,
-            "Accept-Language": "en-US,en;q=0.9",
-            "User-Agent": SAFARI_UA,
-          },
-        },
-        2600
-      ).then(async (res) => {
-        if (!res.ok) throw new Error("embed html fail");
-        const html = await res.text();
-        let pr = extractJsonAfter(html, "var ytInitialPlayerResponse =") || extractJsonAfter(html, "ytInitialPlayerResponse =");
-        if (!pr) {
-          const embStr = html.match(/"embedded_player_response":"((?:\\.|[^"\\])+)"/)?.[1];
-          if (embStr) {
-            try { pr = JSON.parse(JSON.parse(`"${embStr}"`)); } catch {}
-          }
-        }
-        return requireNonEmpty(extractCaptionTracks(pr, originBase, vid, "web"));
+      ).then(async (d) => {
+        const list = requireNonEmpty(extractCaptionTracks(d, originBase, vid, "ios"));
+        await softWait(120);
+        return list;
       }),
     ]);
   } catch {}
 
-  // Wave 3 fallback: Federated Invidious/Piped (all 7 Invidious + 6 Piped mirrors in 2 waves!) + InnerTube `next` (`getTranscriptEndpoint`)
+  // Wave 2 fallback: Federated Invidious/Piped + InnerTube `next` (`getTranscriptEndpoint`)
   const rtCfg = runtimeCfgCache.exp > Date.now() ? runtimeCfgCache : await getYouTubeRuntimeConfig().catch(() => runtimeCfgCache);
   const liveWebCtx = { client: { clientName: "WEB", clientVersion: rtCfg.webVersion || DEFAULT_WEB_VERSION, hl: "en", gl: "US" } };
   const [fedTracks, nextTrack] = await Promise.all([
     fetchFederatedCaptionTracks(vid, originBase).catch(() => []),
-    ytInnerTubeSmart("next", { videoId: vid, context: liveWebCtx }, env, 2400)
+    ytInnerTubeSmart("next", { videoId: vid, context: liveWebCtx }, env, 2200)
       .then((nextData) => {
         const hasTranscript = collectRenderers(nextData, ["getTranscriptEndpoint"]).some(
           (n) => typeof n.data?.params === "string" && n.data.params.length > 10
@@ -3851,8 +3715,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.21.0",
-            engine: "bordar-subs-accurate-v7.21.0",
+            version: "7.22.0",
+            engine: "bordar-subs-fast-v7.22.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -5237,7 +5101,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.21.0",
+            workerVersion: "7.22.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,

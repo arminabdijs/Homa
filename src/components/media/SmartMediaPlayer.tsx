@@ -4248,7 +4248,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       <BilingualSubtitleOverlay
         cues={subtitleCues}
         secondaryCues={subBilingual ? originalSubtitleCues : []}
-        enabled={subtitlesEnabled && (!useOfficialEmbed || hasRealVideoStarted || mpPlaying || subtitleCues.length > 0) && !pipActive && !adPassThrough}
+        enabled={subtitlesEnabled && (!useOfficialEmbed || hasRealVideoStarted) && !pipActive && !isAdPlaying && !isAdPaused && !adPassThrough}
         size={subtitleSize}
         bgStyle={subtitleBg}
         textColor={subtitleColor}
