@@ -5,6 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
   EyeOff,
   FastForward,
   Gauge,
@@ -47,6 +48,7 @@ import {
   fetchSubtitleCues,
   SUBTITLE_TRANSLATE_LANGUAGES,
   fetchYouTubeCaptions,
+  getEffectiveProxyUrl,
   formatDuration,
   getFastThumbnailUrl,
   fetchBrowserDirectSubtitles,
@@ -4656,6 +4658,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   <Upload className="w-3.5 h-3.5 text-accent" />
                   <span>بارگذاری فایل زیرنویس (.srt / .vtt)</span>
                 </button>
+                {item.videoId && subtitleCues.length === 0 && (
+                  <a
+                    href={`${getEffectiveProxyUrl(ytProxyUrl)}/api/debug-captions/${encodeURIComponent(item.videoId)}?tlang=${encodeURIComponent(translateLang || "fa")}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full h-7 rounded-lg bg-white/5 hover:bg-white/12 border border-white/10 text-[10.5px] font-medium text-white/70 hover:text-white inline-flex items-center justify-center gap-1.5 transition"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>گزارش فنی زیرنویس این ویدیو</span>
+                  </a>
+                )}
               </div>
             </div>
           )}
