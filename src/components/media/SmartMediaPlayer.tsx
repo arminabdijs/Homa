@@ -12,7 +12,7 @@ import {
   Keyboard,
   Languages,
   Loader2,
-  Lock,
+  Upload,
   Maximize,
   Maximize2,
   Minimize,
@@ -47,9 +47,11 @@ import {
   fetchSubtitleCues,
   SUBTITLE_TRANSLATE_LANGUAGES,
   fetchYouTubeCaptions,
+  getEffectiveProxyUrl,
   formatDuration,
   getFastThumbnailUrl,
-  prefetchYouTubeAudioStream,
+  fetchBrowserDirectSubtitles,
+  parseWebVttCues,
   resolveYouTubePlayable,
   type ResolvedYouTubeStream,
   type SubtitleCue,
@@ -92,6 +94,7 @@ const SUB_ENABLED_KEY = "sb_yt_sub_enabled_v1";
 const SUB_SIZE_KEY = "sb_yt_sub_size_v1";
 const SUB_BG_KEY = "sb_yt_sub_bg_v1";
 const SUB_COLOR_KEY = "sb_yt_sub_color_v1";
+const SUB_BILINGUAL_KEY = "sb_yt_sub_bilingual_v1";
 
 const SUBTITLE_COLOR_PRESETS: Array<{ id: SubtitleColor; label: string; hex: string }> = [
   { id: "white", label: "سفید", hex: "#ffffff" },
@@ -131,6 +134,14 @@ function loadSavedSubTranslateLang(): string {
 function loadSavedSubEnabled(): boolean {
   try {
     return localStorage.getItem(SUB_ENABLED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function loadSavedSubBilingual(): boolean {
+  try {
+    return localStorage.getItem(SUB_BILINGUAL_KEY) === "1";
   } catch {
     return false;
   }
@@ -426,8 +437,26 @@ const PlayerTimeAndChapter: React.FC<{
   );
 };
 
+function findActiveCueText(list: SubtitleCue[], t: number): string {
+  if (!list.length) return "";
+  let lo = 0;
+  let hi = list.length - 1;
+  let idx = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid].start <= t) {
+      idx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return idx >= 0 && t <= list[idx].end + 0.12 ? list[idx].text : "";
+}
+
 const BilingualSubtitleOverlay: React.FC<{
   cues: SubtitleCue[];
+  secondaryCues?: SubtitleCue[];
   enabled: boolean;
   size: SubtitleSize;
   bgStyle: SubtitleBgStyle;
@@ -438,10 +467,14 @@ const BilingualSubtitleOverlay: React.FC<{
   curTimeUpdatedAtRef: React.RefObject<number>;
   playing: boolean;
   playbackRate: number;
-  getNativeMediaEl: () => HTMLMediaElement | null;
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  audioRef: React.RefObject<HTMLAudioElement | null>;
+  offsetSec?: number;
   forceRtl?: boolean;
+  loading?: boolean;
 }> = ({
   cues,
+  secondaryCues = [],
   enabled,
   size,
   bgStyle,
@@ -452,19 +485,24 @@ const BilingualSubtitleOverlay: React.FC<{
   curTimeUpdatedAtRef,
   playing,
   playbackRate,
-  getNativeMediaEl,
+  videoRef,
+  audioRef,
+  offsetSec = 0,
   forceRtl,
+  loading = false,
 }) => {
   const [activeText, setActiveText] = useState<string>("");
+  const [secondaryText, setSecondaryText] = useState<string>("");
 
-  // Zero-re-render subtitle clock: samples every 120ms and ONLY re-renders when displayed line changes!
+  // Zero-re-render subtitle clock: stable refs (NEVER restarts interval on parent re-renders!)
   useEffect(() => {
     if (!enabled || !cues.length) {
       setActiveText("");
+      setSecondaryText("");
       return;
     }
     const sample = () => {
-      const el = getNativeMediaEl();
+      const el: HTMLMediaElement | null = videoRef.current || audioRef.current;
       let t = 0;
       if (el && Number.isFinite(el.currentTime)) {
         t = el.currentTime;
@@ -477,27 +515,34 @@ const BilingualSubtitleOverlay: React.FC<{
           t = base + elapsedSec * (playbackRate || 1);
         }
       }
-      let lo = 0;
-      let hi = cues.length - 1;
-      let idx = -1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (cues[mid].start <= t) {
-          idx = mid;
-          lo = mid + 1;
-        } else {
-          hi = mid - 1;
-        }
-      }
-      const nextText = idx >= 0 && t <= cues[idx].end + 0.08 ? cues[idx].text : "";
+      const adj = Math.max(0, t + (offsetSec || 0));
+      const nextText = findActiveCueText(cues, adj);
+      const nextSec = secondaryCues.length ? findActiveCueText(secondaryCues, adj) : "";
       setActiveText((prev) => (prev === nextText ? prev : nextText));
+      setSecondaryText((prev) => (prev === nextSec ? prev : nextSec));
     };
     sample();
-    const tid = window.setInterval(sample, 120);
+    const tid = window.setInterval(sample, 100);
     return () => window.clearInterval(tid);
-  }, [enabled, cues, playing, playbackRate, curTimeRef, curTimeUpdatedAtRef, getNativeMediaEl]);
+  }, [enabled, cues, secondaryCues, playing, playbackRate, offsetSec, curTimeRef, curTimeUpdatedAtRef, videoRef, audioRef]);
 
-  if (!enabled || !activeText) return null;
+  if (!enabled) return null;
+  if (!activeText) {
+    if (!loading) return null;
+    return (
+      <div
+        dir="rtl"
+        className={clsx(
+          "pointer-events-none absolute inset-x-0 z-28 flex justify-center px-3 transition-all duration-200",
+          controlsVisible ? "bottom-[54px] sm:bottom-[72px]" : "bottom-3 sm:bottom-5"
+        )}
+      >
+        <span className="px-3 py-1 rounded-full bg-black/78 border border-white/15 text-[11px] font-bold text-white/90">
+          در حال بارگذاری زیرنویس...
+        </span>
+      </div>
+    );
+  }
 
   const bidi = getBidiTextClasses(activeText);
   const dir = forceRtl ? "rtl" : bidi.dir;
@@ -532,7 +577,7 @@ const BilingualSubtitleOverlay: React.FC<{
   return (
     <div
       className={clsx(
-        "pointer-events-none absolute inset-x-3 sm:inset-x-6 z-25 flex flex-col items-center transition-all duration-200 select-none",
+        "pointer-events-none absolute inset-x-3 sm:inset-x-6 z-[28] flex flex-col items-center transition-all duration-200 select-none",
         controlsVisible ? "bottom-[46px] sm:bottom-[68px]" : "bottom-2.5 sm:bottom-5"
       )}
     >
@@ -549,6 +594,23 @@ const BilingualSubtitleOverlay: React.FC<{
             {line}
           </span>
         ))}
+        {secondaryText && secondaryText !== activeText && (() => {
+          const secBidi = getBidiTextClasses(secondaryText);
+          const secLine = secondaryText.replace(/\n+/g, " ").trim();
+          return (
+            <span
+              dir={secBidi.dir}
+              style={{ color: "#e5e7eb" }}
+              className={clsx(
+                "inline-block tracking-normal text-[11px] sm:text-[13px] opacity-90",
+                secBidi.dir === "rtl" ? "font-fa" : "font-en",
+                lineBgCls
+              )}
+            >
+              {secLine}
+            </span>
+          );
+        })()}
       </div>
     </div>
   );
@@ -588,9 +650,6 @@ interface Props {
   onEndedOverride?: () => void;
   onCaptureTimestamp?: (sec: number) => void;
   onQuickSaveNote?: (sec: number, text: string) => void;
-  miniBarMode?: boolean;
-  onExpandMiniBar?: () => void;
-  onCloseMiniBar?: () => void;
 }
 
 const YT_SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -619,9 +678,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   onEndedOverride,
   onCaptureTimestamp,
   onQuickSaveNote,
-  miniBarMode = false,
-  onExpandMiniBar,
-  onCloseMiniBar,
 }) => {
   const ytProxyUrl = usePlannerStore((s) => s.data.settings.ytProxyUrl);
   const ytModeSetting = usePlannerStore((s) => s.data.settings.ytMode);
@@ -845,6 +901,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [subtitleBg, setSubtitleBg] = useState<SubtitleBgStyle>(() => loadSavedSubBg());
   const [subtitleColor, setSubtitleColor] = useState<SubtitleColor>(() => loadSavedSubColor());
   const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
+  const [originalSubtitleCues, setOriginalSubtitleCues] = useState<SubtitleCue[]>([]);
+  const [subBilingual, setSubBilingual] = useState<boolean>(() => loadSavedSubBilingual());
+  const [subOffsetSec, setSubOffsetSec] = useState<number>(0);
+  const subFileInputRef = useRef<HTMLInputElement | null>(null);
   const [loadingSubCues, setLoadingSubCues] = useState(false);
 
   const updateSubtitlesEnabled = (next: boolean) => {
@@ -870,6 +930,30 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const updateSubtitleColor = (clr: SubtitleColor) => {
     setSubtitleColor(clr);
     try { localStorage.setItem(SUB_COLOR_KEY, clr); } catch {}
+  };
+
+  const updateSubBilingual = (next: boolean) => {
+    setSubBilingual(next);
+    try { localStorage.setItem(SUB_BILINGUAL_KEY, next ? "1" : "0"); } catch {}
+  };
+
+  const handleLocalSubtitleFile = (file: File | null) => {
+    if (!file) return;
+    file.text().then((raw) => {
+      const cues = parseWebVttCues(raw);
+      if (!cues.length) {
+        addToast("فایل زیرنویس معتبر نیست (فرمت .srt یا .vtt پشتیبانی می‌شود).", { type: "warn" });
+        return;
+      }
+      killYtNativeCaptions();
+      setOriginalSubtitleCues([]);
+      setSubtitleCues(cues);
+      setCaptionsFetched(true);
+      updateSubtitlesEnabled(true);
+      addToast(`زیرنویس محلی (${file.name}) با ${cues.length} خط بارگذاری شد.`);
+    }).catch(() => {
+      addToast("خواندن فایل زیرنویس ممکن نشد.", { type: "error" });
+    });
   };
 
   // A-B Segment Loop
@@ -920,7 +1004,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     } catch {}
   };
 
-  // Strictly suppress YouTube's built-in captions module so ONLY Madar's custom subtitle overlay renders!
+  // ALWAYS suppress YouTube's built-in captions so ONLY Madar's custom subtitle template renders!
   const killYtNativeCaptions = () => {
     sendYtCommand("setOption", ["captions", "track", {}]);
     sendYtCommand("unloadModule", ["captions"]);
@@ -960,35 +1044,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const el = activeMediaEl();
     if (el) el.playbackRate = prev;
     else if (useOfficialEmbed) sendYtCommand("setPlaybackRate", [Math.min(2, prev)]);
-  };
-
-  // Toggle true Background & Lock-Screen Audio Mode (survives screen lock & tab switches on mobile!)
-  const toggleBackgroundAudioMode = () => {
-    const safeSec = Math.max(0, Math.floor(lastMainTimeRef.current || curTimeRef.current || resumeStartRef.current || 0));
-    resumeStartRef.current = safeSec;
-    if (mpAudioOnly && !useOfficialEmbed) {
-      setMediaAudioOnly(false);
-      setForceRelayForVid(null);
-      addToast("بازگشت به حالت پخش ویدیو...");
-      return;
-    }
-    setMediaAudioOnly(true);
-    setMediaPlaying(true);
-    if (item.kind === "youtube" && item.videoId) {
-      autoRelayAttemptedRef.current = true;
-      relayOriginErrorRef.current = null;
-      adActiveRef.current = false;
-      setIsAdPlaying(false);
-      setIsAdPaused(false);
-      setEmbedErrorCode(null);
-      setErrorMsg("");
-      setAltEmbedMirrorIdx(-1);
-      setPreferHls(false);
-      setRelayBypassing(true);
-      setForceRelayForVid(item.videoId);
-      setRelayRetryTick((t) => t + 1);
-      addToast("در حال اتصال به پخش صوتی قفل صفحه (ادامه پخش با صفحه خاموش)...");
-    }
   };
 
   const triggerRelayBypass = (reasonToast?: string, fromEmbedErrorCode: number | null = null) => {
@@ -1105,9 +1160,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     noCookieTriedRef.current = false;
     setUseNoCookieEmbed(false);
     setAltEmbedMirrorIdx(-1);
-    const keepNativeAudioOrRelay = Boolean(
-      item.kind === "youtube" && item.videoId && (usePlannerStore.getState().mediaPlayer.audioOnly || relayFirstMode)
-    );
+    const keepNativeAudioOrRelay = Boolean(item.kind === "youtube" && item.videoId && relayFirstMode);
     if (keepNativeAudioOrRelay && item.videoId) {
       setForceRelayForVid(item.videoId);
       setRelayBypassing(true);
@@ -1254,7 +1307,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
 
     setLoading(true);
-    resolveYouTubePlayable(vid, item.playlistId, "proxy", ytProxyUrl, reloadTick > 0 || relayRetryTick > 0, mpAudioOnly)
+    resolveYouTubePlayable(vid, item.playlistId, "proxy", ytProxyUrl, reloadTick > 0 || relayRetryTick > 0, false)
       .then((resolved) => {
         if (cancelled) return;
         const hasPlayable = Boolean(resolved.videoUrl || resolved.audioUrl || resolved.hlsUrl);
@@ -1310,7 +1363,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [forceRelayForVid, relayRetryTick, mpAudioOnly, item.videoId, ytProxyUrl]);
+  }, [forceRelayForVid, relayRetryTick, item.videoId, ytProxyUrl]);
 
   const pickBestSubtitleTrack = (tracks: YouTubeSubtitleTrack[], targetLang: string): YouTubeSubtitleTrack | null => {
     if (!tracks.length) return null;
@@ -1331,56 +1384,84 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     );
   };
 
+  const captionsInflightRef = useRef<{ vid: string; promise: Promise<YouTubeSubtitleTrack[]> } | null>(null);
+
   const ensureCaptionsLoaded = async (): Promise<YouTubeSubtitleTrack[]> => {
     if (captionsFetched && subtitleTracks.length > 0) return subtitleTracks;
-    if (!item.videoId) return [];
-    setLoadingCaptions(true);
-    try {
-      const tracks = await fetchYouTubeCaptions(item.videoId, ytProxyUrl);
-      if (tracks.length > 0) {
-        setSubtitleTracks(tracks);
-        setCaptionsFetched(true);
-      }
-      return tracks;
-    } finally {
-      setLoadingCaptions(false);
+    const vid = item.videoId;
+    if (!vid) return [];
+    if (captionsInflightRef.current && captionsInflightRef.current.vid === vid) {
+      return captionsInflightRef.current.promise;
     }
+    setLoadingCaptions(true);
+    const p = fetchYouTubeCaptions(vid, ytProxyUrl)
+      .then((tracks) => {
+        if (tracks.length > 0) {
+          setSubtitleTracks(tracks);
+          setCaptionsFetched(true);
+        }
+        return tracks;
+      })
+      .finally(() => {
+        if (captionsInflightRef.current?.vid === vid) captionsInflightRef.current = null;
+        setLoadingCaptions(false);
+      });
+    captionsInflightRef.current = { vid, promise: p };
+    return p;
   };
 
-  // Bandwidth-first captions loader: fires immediately once video starts playing (or after 900ms fallback)
+  // 100% Madar Custom Subtitle Discovery (Worker v7.7.0 -> Direct Transcript -> Browser-IP Direct!)
   useEffect(() => {
     if (!subtitlesEnabled || !item.videoId || captionsFetched) return;
     let cancelled = false;
-    const delayMs = hasRealVideoStarted || wantRelayStream ? 60 : 900;
+    const vid = item.videoId;
+    const delayMs = hasRealVideoStarted || wantRelayStream ? 40 : 400;
     const delayId = window.setTimeout(() => {
       if (cancelled) return;
-      setLoadingCaptions(true);
-      fetchYouTubeCaptions(item.videoId!, ytProxyUrl)
-        .then(async (tracks) => {
+      ensureCaptionsLoaded().then(async (tracks) => {
+        if (cancelled) return;
+        if (tracks.length > 0) {
+          const best = pickBestSubtitleTrack(tracks, translateLang);
+          if (best) setSelectedSubCode(best.code);
+          return;
+        }
+        setLoadingSubCues(true);
+        try {
+          let cues = await fetchDirectFallbackSubtitles(vid, translateLang, ytProxyUrl);
+          let origCues: SubtitleCue[] = [];
+          if (!cues.length && !cancelled) {
+            const br = await fetchBrowserDirectSubtitles(vid, translateLang, ytProxyUrl);
+            cues = br.cues;
+            origCues = br.origCues;
+          }
           if (cancelled) return;
-          if (tracks.length > 0) {
-            setSubtitleTracks(tracks);
+          if (cues.length > 0) {
+            killYtNativeCaptions();
+            const proxyBase = getEffectiveProxyUrl(ytProxyUrl);
+            if (proxyBase) {
+              setSubtitleTracks([{
+                code: "auto",
+                label: "زیرنویس خودکار",
+                isAuto: true,
+                isTranslatable: true,
+                url: `${proxyBase}/api/subtitles?vid=${encodeURIComponent(vid)}`,
+              }]);
+              setSelectedSubCode("auto");
+            }
+            setSubtitleCues(cues);
+            setOriginalSubtitleCues(origCues);
             setCaptionsFetched(true);
-            const best = pickBestSubtitleTrack(tracks, translateLang);
-            if (best) setSelectedSubCode(best.code);
-            return;
           }
-          // Direct Worker transcript/Invidious/Piped fallback even if track discovery returned 0!
-          const directCues = await fetchDirectFallbackSubtitles(item.videoId!, translateLang, ytProxyUrl);
-          if (!cancelled && directCues.length > 0) {
-            setSubtitleCues(directCues);
-            setCaptionsFetched(true);
-          }
-        })
-        .finally(() => {
-          if (!cancelled) setLoadingCaptions(false);
-        });
+        } finally {
+          if (!cancelled) setLoadingSubCues(false);
+        }
+      });
     }, delayMs);
     return () => {
       cancelled = true;
       window.clearTimeout(delayId);
-      setLoadingCaptions(false);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subtitlesEnabled, item.videoId, captionsFetched, ytProxyUrl, translateLang, hasRealVideoStarted, wantRelayStream]);
 
   const activeSubtitleTrack = useMemo(
@@ -1405,29 +1486,50 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     [translateLang]
   );
 
+  // Fetch cues for selected track exclusively into Madar's custom BilingualSubtitleOverlay
   useEffect(() => {
     if (!subtitlesEnabled) {
       setSubtitleCues([]);
+      setOriginalSubtitleCues([]);
       setLoadingSubCues(false);
       return;
     }
     if (!effectiveSubtitleUrl) return;
     let cancelled = false;
     setLoadingSubCues(true);
-    fetchSubtitleCues(effectiveSubtitleUrl)
-      .then(async (cues) => {
+    const needOrig = Boolean(subBilingual && isSubtitleTranslated && activeSubtitleTrack?.url && activeSubtitleTrack.url !== effectiveSubtitleUrl);
+    Promise.all([
+      fetchSubtitleCues(effectiveSubtitleUrl),
+      needOrig ? fetchSubtitleCues(activeSubtitleTrack!.url) : Promise.resolve([] as SubtitleCue[]),
+    ])
+      .then(async ([cues, origCues]) => {
         if (cancelled) return;
         if (cues.length > 0) {
+          killYtNativeCaptions();
           setSubtitleCues(cues);
+          setOriginalSubtitleCues(origCues);
           return;
         }
-        // If YouTube timedtext returned empty (PO-token), immediately fetch via Worker transcript/Invidious/Piped fallback!
+        // Fallback: Direct Worker transcript + Browser-IP Invidious/Piped + Worker Translation
         if (item.videoId) {
-          const fbCues = await fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl);
-          if (!cancelled) setSubtitleCues(fbCues);
-        } else {
-          setSubtitleCues([]);
+          const alreadyHasVid = effectiveSubtitleUrl.includes("vid=");
+          let fbCues = alreadyHasVid ? [] : await fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl);
+          let fbOrig: SubtitleCue[] = [];
+          if (!fbCues.length && !cancelled) {
+            const br = await fetchBrowserDirectSubtitles(item.videoId, translateLang, ytProxyUrl);
+            fbCues = br.cues;
+            fbOrig = br.origCues;
+          }
+          if (cancelled) return;
+          if (fbCues.length > 0) {
+            killYtNativeCaptions();
+            setSubtitleCues(fbCues);
+            setOriginalSubtitleCues(fbOrig);
+            return;
+          }
         }
+        setSubtitleCues([]);
+        setOriginalSubtitleCues([]);
       })
       .finally(() => {
         if (!cancelled) setLoadingSubCues(false);
@@ -1436,7 +1538,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       cancelled = true;
       setLoadingSubCues(false);
     };
-  }, [subtitlesEnabled, effectiveSubtitleUrl, item.videoId, translateLang, ytProxyUrl]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subtitlesEnabled, effectiveSubtitleUrl, subBilingual, isSubtitleTranslated, item.videoId, translateLang, ytProxyUrl]);
 
   const isLocalOrDirectAudio = item.kind === "local-audio" || item.kind === "audio-url";
   const isLocalOrDirectVideo = item.kind === "local-video" || item.kind === "video-url";
@@ -1446,28 +1549,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const ytHasDirectVideo = Boolean(isYouTube && ytStream && (selectedQualityUrl || ytStream.videoUrl));
   const ytHasDirectAudio = Boolean(isYouTube && ytStream && (ytStream.audioUrl || ytStream.videoUrl));
 
-  // Lock-Screen Audio MUST use `<audio>` (never `<video>` which mobile OS pauses on screen lock!)
-  const useNativeYtAudio = Boolean(isYouTube && wantRelayStream && mpAudioOnly && (ytHasDirectAudio || ytHasHls));
-  const useHlsAudio = Boolean(useNativeYtAudio && ytHasHls && (!ytHasDirectAudio || preferHls));
   const useHlsPlayback = Boolean(
-    (isYouTube && wantRelayStream && !mpAudioOnly && ytHasHls && (preferHls || !ytHasDirectVideo)) || useHlsAudio
+    isYouTube && wantRelayStream && ytHasHls && (preferHls || !ytHasDirectVideo)
   );
   const useNativeYtVideo = Boolean(
-    isYouTube && wantRelayStream && !mpAudioOnly && (ytHasDirectVideo || ytHasHls)
+    isYouTube && wantRelayStream && (ytHasDirectVideo || ytHasHls)
   );
   const useOfficialEmbed = Boolean(
-    isYouTube && !useNativeYtAudio && !useNativeYtVideo && Boolean(item.videoId)
+    isYouTube && !useNativeYtVideo && Boolean(item.videoId)
   );
 
-  const isNativeElement = isLocalOrDirectAudio || isLocalOrDirectVideo || useNativeYtAudio || useNativeYtVideo;
+  const isNativeElement = isLocalOrDirectAudio || isLocalOrDirectVideo || useNativeYtVideo;
   const hasControllablePlayer = isNativeElement || useOfficialEmbed;
 
   const nativeSrc = isLocalOrDirectAudio || isLocalOrDirectVideo
     ? localUrl || ""
     : useHlsPlayback
     ? ""
-    : useNativeYtAudio
-    ? ytStream?.audioUrl || ytStream?.videoUrl || ""
     : selectedQualityUrl || ytStream?.videoUrl || "";
 
   // Persistent Warm YouTube Embed URL:
@@ -1627,15 +1725,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
           if (item.videoId) {
             onPlaybackStartedRef.current?.(item.videoId);
-            const warmVid = item.videoId;
-            const warmPl = item.playlistId;
-            if (isMobileTouchDevice) {
-              window.setTimeout(() => {
-                if (warmIframeVidRef.current === warmVid) {
-                  prefetchYouTubeAudioStream(warmVid, warmPl, ytProxyUrl);
-                }
-              }, 3500);
-            }
+
           }
 
         }
@@ -2035,7 +2125,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       hlsRef.current = null;
     }
     const hlsUrl = ytStream?.hlsUrl;
-    const videoEl: HTMLMediaElement | null = useHlsAudio ? audioRef.current : videoRef.current;
+    const videoEl = videoRef.current;
     if (!useHlsPlayback || !hlsUrl || !videoEl) return;
 
     let cancelled = false;
@@ -2124,7 +2214,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         hlsRef.current = null;
       }
     };
-  }, [useHlsPlayback, useHlsAudio, ytStream?.hlsUrl, ytStream?.videoUrl]);
+  }, [useHlsPlayback, ytStream?.hlsUrl, ytStream?.videoUrl]);
 
   const activeMediaEl = (): HTMLMediaElement | null => videoRef.current || audioRef.current;
 
@@ -2560,33 +2650,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }, 200);
   };
 
-  // Native Media Session API (Phone Lock-Screen, Notification Controls, Bluetooth & Media Keys!)
-  useEffect(() => {
-    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
-    try {
-      const ms = navigator.mediaSession;
-      ms.metadata = new MediaMetadata({
-        title: item.title || "ویدیو",
-        artist: item.channel || "مدار",
-        album: "مدار",
-        artwork: posterThumb
-          ? [
-              { src: posterThumb, sizes: "320x180", type: "image/jpeg" },
-              { src: posterThumb, sizes: "480x360", type: "image/jpeg" },
-            ]
-          : [],
-      });
-      ms.playbackState = mpPlaying ? "playing" : "paused";
-      ms.setActionHandler("play", () => { if (!mpPlayingRef.current) togglePlay(); });
-      ms.setActionHandler("pause", () => { if (mpPlayingRef.current) togglePlay(); });
-      ms.setActionHandler("seekbackward", (det) => handleSeek(getCurrentSec() - (det?.seekOffset || 10)));
-      ms.setActionHandler("seekforward", (det) => handleSeek(getCurrentSec() + (det?.seekOffset || 10)));
-      ms.setActionHandler("seekto", (det) => { if (typeof det?.seekTime === "number") handleSeek(det.seekTime); });
-      ms.setActionHandler("previoustrack", onPrevOverride ? () => onPrevOverride() : null);
-      ms.setActionHandler("nexttrack", onNextOverride ? () => onNextOverride() : null);
-    } catch {}
-  }, [item.id, item.title, item.channel, posterThumb, mpPlaying]);
-
   // =========================================================================
   // INSTANT 1-CLICK ZERO-CHROME PiP (Native OS PiP for <video>, Pure 360x202 Document PiP for Embed!)
   // =========================================================================
@@ -2688,7 +2751,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
-  // Subtitles toggle: 100% Madar custom Vazirmatn/Roboto Flex overlay (NEVER loads YouTube's built-in captions!)
+  // 100% Madar Custom Subtitle Overlay Toggle (NEVER loads YouTube's built-in captions!)
   const handleToggleCC = async () => {
     killYtNativeCaptions();
     if (subtitlesEnabled) {
@@ -2709,9 +2772,28 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (item.videoId) {
       setLoadingSubCues(true);
       try {
-        const directCues = await fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl);
+        let directCues = await fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl);
+        let origCues: SubtitleCue[] = [];
+        if (!directCues.length) {
+          const br = await fetchBrowserDirectSubtitles(item.videoId, translateLang, ytProxyUrl);
+          directCues = br.cues;
+          origCues = br.origCues;
+        }
         if (directCues.length > 0) {
+          killYtNativeCaptions();
+          const proxyBase = getEffectiveProxyUrl(ytProxyUrl);
+          if (proxyBase) {
+            setSubtitleTracks([{
+              code: "auto",
+              label: "زیرنویس خودکار",
+              isAuto: true,
+              isTranslatable: true,
+              url: `${proxyBase}/api/subtitles?vid=${encodeURIComponent(item.videoId)}`,
+            }]);
+            setSelectedSubCode("auto");
+          }
           setSubtitleCues(directCues);
+          setOriginalSubtitleCues(origCues);
           setCaptionsFetched(true);
           return;
         }
@@ -2721,14 +2803,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
 
     updateSubtitlesEnabled(false);
-    addToast("زیرنویسی برای این ویدیو در یوتیوب ثبت نشده است.", { type: "warn" });
+    addToast("زیرنویسی برای این ویدیو یافت نشد — می‌توانید از منوی زیرنویس فایل .srt/.vtt بارگذاری کنید.", { type: "warn" });
   };
 
   // Only unclip iframe during an active/paused ad or manual mode — ZERO startup resize = ZERO black screen!
   const adPassThrough = Boolean(useOfficialEmbed && (isAdPlaying || isAdPaused));
 
   useEffect(() => {
-    if (compact || miniBarMode) return;
+    if (compact) return;
     const stepSpeed = (dir: 1 | -1) => {
       const list = useOfficialEmbed ? YT_SPEEDS : PRO_SPEEDS;
       const curRate = useOfficialEmbed ? Math.min(2, mpPlaybackRate) : mpPlaybackRate;
@@ -2882,7 +2964,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [compact, miniBarMode, hasControllablePlayer, adPassThrough, isAdPaused, isAdPlaying, boost2xActive, shortcutsOpen, mpVolume, mpPlaybackRate, useOfficialEmbed, onToggleTheater, subtitleTracks, subtitlesEnabled, selectedSubCode, captionsFetched]);
+  }, [compact, hasControllablePlayer, adPassThrough, isAdPaused, isAdPlaying, boost2xActive, shortcutsOpen, mpVolume, mpPlaybackRate, useOfficialEmbed, onToggleTheater, subtitleTracks, subtitlesEnabled, selectedSubCode, captionsFetched]);
 
   const handleNativeTimeUpdate = (el: HTMLMediaElement) => {
     const cur = el.currentTime || 0;
@@ -2947,10 +3029,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // Unclip & hand full click access to YouTube whenever an Ad is playing, manual Skip-Ad mode is on,
   // or before the real main video has confirmed playback (protects pre-roll Skip Ad 100%!)
 
-  // Sleek Madar Startup Curtain (disabled in miniBarMode so mini preview stays crisp):
+  // Sleek Madar Startup Curtain:
   const showStartupCurtain = Boolean(
-    !miniBarMode &&
-      useOfficialEmbed &&
+    useOfficialEmbed &&
       !hasRealVideoStarted &&
       !adPassThrough &&
       !embedErrorCode &&
@@ -2966,20 +3047,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   // Gesture layer activates immediately once real main video is playing (blocks hover from waking YouTube's UI!)
   const enableEmbedGestureLayer = Boolean(
-    !miniBarMode &&
-      useOfficialEmbed && hasRealVideoStarted && !adPassThrough && !embedErrorCode && !pipActive
+    useOfficialEmbed && hasRealVideoStarted && !adPassThrough && !embedErrorCode && !pipActive
   );
 
   // Sleek Cinema Pause Shield masks YouTube's pause overlay cleanly
   const showEmbedPauseShield = Boolean(
-    !miniBarMode &&
-      useOfficialEmbed && hasRealVideoStarted && !mpPlaying && !adPassThrough && !pipActive && !embedErrorCode && autoNextCountdown === null
+    useOfficialEmbed && hasRealVideoStarted && !mpPlaying && !adPassThrough && !pipActive && !embedErrorCode && autoNextCountdown === null
   );
 
   // Cinema HUD activates seamlessly once main video is playing on Embed (or immediately on Native/Relay)
   const showCinemaHud = Boolean(
-    !miniBarMode &&
-      hasControllablePlayer &&
+    hasControllablePlayer &&
       (!useOfficialEmbed || hasRealVideoStarted) &&
       !adPassThrough &&
       !pipActive &&
@@ -2996,8 +3074,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       !stalledBlackScreen &&
       (loading || isBuffering || (useOfficialEmbed && !ytIframeLoaded) || (useOfficialEmbed && ytPlayerState === 3))
   );
-  const showTopShimmer = Boolean(!miniBarMode && (showVisualLoader || (showStartupCurtain && !startupNeedsTap && !stalledBlackScreen)));
-  const showMidBufferingRing = Boolean(!miniBarMode && showVisualLoader && !showStartupCurtain);
+  const showTopShimmer = Boolean(showVisualLoader || (showStartupCurtain && !startupNeedsTap && !stalledBlackScreen));
+  const showMidBufferingRing = Boolean(showVisualLoader && !showStartupCurtain);
   const ccAnyActive = subtitlesEnabled;
 
   return (
@@ -3010,33 +3088,25 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (mpPlaying && !settingsOpen && !quickNoteOpen && !isScrubbing) setHudVisible(false);
       }}
       className={clsx(
-        miniBarMode
-          ? "relative rounded-2xl elevated-card border border-line-strong/80 shadow-2xl px-3 py-2 flex items-center justify-between gap-2.5 select-none animate-pop"
-          : "sb-player-shell relative rounded-2xl overflow-hidden border border-line bg-black shadow-xl select-none",
-        !miniBarMode &&
-          (forceLandscapeCss
-            ? "sb-player-shell-force-landscape"
-            : pseudoFullscreen
-            ? "sb-player-shell-pseudo-fs"
-            : isFullscreen
-            ? "w-screen h-screen rounded-none border-0"
-            : compact
-            ? "min-h-[180px]"
-            : theaterMode
-            ? "aspect-video max-h-[78vh] w-full"
-            : "aspect-video w-full")
+        "sb-player-shell relative rounded-2xl overflow-hidden border border-line bg-black shadow-xl select-none",
+        forceLandscapeCss
+          ? "sb-player-shell-force-landscape"
+          : pseudoFullscreen
+          ? "sb-player-shell-pseudo-fs"
+          : isFullscreen
+          ? "w-screen h-screen rounded-none border-0"
+          : compact
+          ? "min-h-[180px]"
+          : theaterMode
+          ? "aspect-video max-h-[78vh] w-full"
+          : "aspect-video w-full"
       )}
     >
-      {/* =========================================================
-          PERSISTENT VIDEO STAGE (EXACT SAME DOM TREE IN FULL & MINIBAR MODE -> 0ms CONTINUOUS PLAYBACK!)
-         ========================================================= */}
+      {/* FULL-VIEWPORT VIDEO STAGE */}
       <div
-        onClick={miniBarMode ? onExpandMiniBar : undefined}
         className={clsx(
-          miniBarMode
-            ? "relative w-16 h-10 rounded-xl overflow-hidden bg-black border border-line shrink-0 cursor-pointer"
-            : "absolute inset-0 flex items-center justify-center bg-black overflow-hidden",
-          !miniBarMode && (effectiveFullscreen || theaterMode) && "sb-player-stage-cq"
+          "absolute inset-0 flex items-center justify-center bg-black overflow-hidden",
+          (effectiveFullscreen || theaterMode) && "sb-player-stage-cq"
         )}
       >
         {/* Cinema Ambient Edge Fill in Fullscreen: fills ultrawide 20:9 side areas smoothly with the video's natural tones — ZERO black bars, ZERO crop, ZERO distortion! */}
@@ -3064,7 +3134,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         )}
 
         {/* Sleek 1-Tap Unmute Pill ONLY if mobile browser forced muted autoplay */}
-        {!miniBarMode && autoplayMutedFallback && hasRealVideoStarted && !isAdPlaying && !embedErrorCode && !pipActive && (
+        {autoplayMutedFallback && hasRealVideoStarted && !isAdPlaying && !embedErrorCode && !pipActive && (
           <button
             type="button"
             onClick={(e) => {
@@ -3224,7 +3294,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         )}
 
         {/* Inline Alternate Mirror Player (plays Embed-blocked videos right inside Madar!) */}
-        {!miniBarMode && altEmbedMirrorIdx >= 0 && item.videoId && (() => {
+        {altEmbedMirrorIdx >= 0 && item.videoId && (() => {
           const mirrors = [
             { name: "پلیر جایگزین ۱ (Invidious)", url: `https://inv.nadeko.net/embed/${encodeURIComponent(item.videoId)}?autoplay=1&local=true` },
             { name: "پلیر جایگزین ۲ (Yewtu)", url: `https://yewtu.be/embed/${encodeURIComponent(item.videoId)}?autoplay=1&local=true` },
@@ -3265,7 +3335,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         })()}
 
         {/* Embed Error Recovery (100% Opaque — ZERO YouTube broken text bleed-through!) */}
-        {!miniBarMode && altEmbedMirrorIdx < 0 && embedErrorCode !== null && useOfficialEmbed && (
+        {altEmbedMirrorIdx < 0 && embedErrorCode !== null && useOfficialEmbed && (
           <div className="absolute inset-0 z-40 bg-surface p-6 text-center flex flex-col items-center justify-center gap-3.5">
             {posterThumb && (
               <img src={posterThumb} alt="" className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-12" />
@@ -3492,90 +3562,35 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             </video>
 
           </div>
-        ) : useNativeYtAudio || isLocalOrDirectAudio || (isLocalOrDirectVideo && mpAudioOnly) ? (
-          <div className={clsx("relative w-full h-full flex flex-col items-center justify-center overflow-hidden text-center", !miniBarMode && "p-5 gap-3")}>
+        ) : isLocalOrDirectAudio || (isLocalOrDirectVideo && mpAudioOnly) ? (
+          <div className="relative w-full h-full p-5 flex flex-col items-center justify-center gap-3 overflow-hidden text-center">
             {posterThumb && (
-              <img
-                src={posterThumb}
-                alt=""
-                className={clsx(
-                  "absolute inset-0 w-full h-full object-cover pointer-events-none",
-                  miniBarMode ? "opacity-100" : "opacity-20 blur-lg scale-105"
-                )}
-              />
+              <img src={posterThumb} alt="" className="absolute inset-0 w-full h-full object-cover opacity-20 blur-lg scale-105 pointer-events-none" />
             )}
-            {!miniBarMode && (
-              <div className="relative z-10 flex flex-col items-center gap-3">
-                {posterThumb ? (
-                  <img src={posterThumb} alt={item.title} className={clsx("rounded-2xl object-cover border border-white/15 shadow-2xl", compact ? "w-20 h-14" : "w-56 aspect-video")} />
-                ) : (
-                  <div className={clsx("rounded-2xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center", compact ? "w-14 h-14" : "w-20 h-20")}>
-                    <Headphones className={compact ? "w-6 h-6" : "w-9 h-9"} />
-                  </div>
-                )}
-                <div className="min-w-0 max-w-md px-2">
-                  <div className="text-sm font-bold text-white truncate">{item.title}</div>
-                  {item.channel && <div className="text-xs text-white/65 mt-0.5 truncate">{item.channel}</div>}
+            <div className="relative z-10 flex flex-col items-center gap-3">
+              {posterThumb ? (
+                <img src={posterThumb} alt={item.title} className={clsx("rounded-2xl object-cover border border-white/15 shadow-2xl", compact ? "w-20 h-14" : "w-56 aspect-video")} />
+              ) : (
+                <div className={clsx("rounded-2xl bg-accent-soft border border-accent-border text-accent flex items-center justify-center", compact ? "w-14 h-14" : "w-20 h-20")}>
+                  <Headphones className={compact ? "w-6 h-6" : "w-9 h-9"} />
                 </div>
+              )}
+              <div className="min-w-0 max-w-md px-2">
+                <div className="text-sm font-bold text-white truncate">{item.title}</div>
+                {item.channel && <div className="text-xs text-white/65 mt-0.5 truncate">{item.channel}</div>}
               </div>
-            )}
+            </div>
             <audio
               ref={audioRef}
-              preload="auto"
-              playsInline
-              key={useHlsAudio ? `hls-aud:${ytStream?.hlsUrl}` : nativeSrc}
-              src={useHlsAudio ? undefined : nativeSrc || undefined}
+              preload="metadata"
+              key={nativeSrc}
+              src={nativeSrc}
               autoPlay={mpPlaying}
-              onLoadedMetadata={(e) => {
-                const el = e.currentTarget;
-                if (resumeStartRef.current > 2 && Math.abs(el.currentTime - resumeStartRef.current) > 2) {
-                  try { el.currentTime = resumeStartRef.current; } catch {}
-                }
-                el.volume = muted ? 0 : mpVolume;
-                el.playbackRate = mpPlaybackRate;
-                if (mpPlayingRef.current) {
-                  el.play().catch(() => {});
-                }
-              }}
-              onCanPlay={(e) => {
-                stopBuffering();
-                if (mpPlayingRef.current && e.currentTarget.paused) {
-                  e.currentTarget.play().catch(() => {});
-                }
-              }}
-              onPlaying={() => {
-                stopBuffering();
-                setMediaPlaying(true);
-              }}
-              onWaiting={() => startBuffering(12000)}
               onPlay={() => setMediaPlaying(true)}
-              onPause={(e) => {
-                stopBuffering();
-                setMediaPlaying(false);
-                if (item.videoId && e.currentTarget.currentTime > 1.5) {
-                  recordVideoWatchProgress(item.videoId, e.currentTarget.currentTime, e.currentTarget.duration || item.durationSec || 0);
-                }
-              }}
+              onPause={() => setMediaPlaying(false)}
               onTimeUpdate={(e) => handleNativeTimeUpdate(e.currentTarget)}
               onEnded={() => triggerNextOrEnd()}
-              onError={() => {
-                if (useHlsAudio) return;
-                if (isYouTube && ytStream?.hlsUrl && !preferHls) {
-                  setPreferHls(true);
-                  return;
-                }
-                if (isYouTube && ytStream?.videoUrl && nativeSrc !== ytStream.videoUrl) {
-                  setSelectedQualityUrl(ytStream.videoUrl);
-                  return;
-                }
-                if (isYouTube) {
-                  setForceRelayForVid(null);
-                  setMediaAudioOnly(false);
-                  addToast("استریم صوتی این ویدیو روی این شبکه پاسخ نداد؛ پخش عادی ادامه می‌یابد.", { type: "warn" });
-                } else {
-                  setErrorMsg("فایل صوتی قابل پخش نیست.");
-                }
-              }}
+              onError={() => setErrorMsg("فایل صوتی قابل پخش نیست.")}
             />
           </div>
         ) : useOfficialEmbed && pipActive ? (
@@ -3597,9 +3612,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           <div
             className="z-10 overflow-hidden bg-black shrink-0"
             style={
-              miniBarMode
-                ? { position: "relative", width: "100%", height: "100%" }
-                : effectiveFullscreen
+              effectiveFullscreen
                 ? fsFillMode === "fill" && !allowDirectIframeAccess
                   ? {
                       position: "absolute",
@@ -3647,25 +3660,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: widgetIdRef.current }), "*");
                     win.postMessage(JSON.stringify({ event: "command", func: "setOption", args: ["captions", "track", {}], id: widgetIdRef.current }), "*");
                     win.postMessage(JSON.stringify({ event: "command", func: "unloadModule", args: ["captions"], id: widgetIdRef.current }), "*");
+                    win.postMessage(JSON.stringify({ event: "command", func: "unloadModule", args: ["cc"], id: widgetIdRef.current }), "*");
                   } catch {}
                 };
                 ping();
                 window.setTimeout(ping, 400);
               }}
               style={
-                miniBarMode
-                  ? {
-                      position: "absolute",
-                      top: 0,
-                      left: 0,
-                      width: "224px",
-                      height: "126px",
-                      transform: "scale(0.286)",
-                      transformOrigin: "top left",
-                      pointerEvents: "none",
-                      opacity: 1,
-                    }
-                  : adPassThrough || startupBypassed
+                adPassThrough || startupBypassed
                   ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
                   : {
                       position: "absolute",
@@ -3805,7 +3807,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             )}
 
             {/* MADAR ANTI-YOUTUBE-SIGNIN SHIELD (when mobile gesture bypasses curtain, masks top YouTube Sign-In bar & gives 1-tap Independent Relay!) */}
-            {!miniBarMode && startupBypassed && !hasRealVideoStarted && !isAdPlaying && item.videoId && (
+            {startupBypassed && !hasRealVideoStarted && !isAdPlaying && item.videoId && (
               <div
                 dir="rtl"
                 className="absolute top-0 inset-x-0 z-30 px-3 py-2 bg-gradient-to-b from-black/95 via-black/75 to-transparent flex items-center justify-between gap-2"
@@ -3841,7 +3843,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
             {/* MADAR INTEGRATED CINEMA AD HUD:
                 Native YouTube-style amber ad indicator + 5s Skip countdown right above the unobstructed native Skip Ad button! */}
-            {!miniBarMode && (isAdPlaying || isAdPaused) && (
+            {(isAdPlaying || isAdPaused) && (
               <>
                 {/* Complete Madar Ad Control Bar (Top Edge — NEVER blocks YouTube's bottom-right Skip button!):
                     Includes Fullscreen, Mute/Unmute, 1-Tap Ad-Free Relay & Return to Madar Player! */}
@@ -4036,7 +4038,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
       <BilingualSubtitleOverlay
         cues={subtitleCues}
-        enabled={!miniBarMode && subtitlesEnabled && (!useOfficialEmbed || hasRealVideoStarted) && !pipActive && !adPassThrough && !settingsOpen}
+        secondaryCues={subBilingual ? originalSubtitleCues : []}
+        enabled={subtitlesEnabled && (!useOfficialEmbed || hasRealVideoStarted) && !pipActive && !adPassThrough}
         size={subtitleSize}
         bgStyle={subtitleBg}
         textColor={subtitleColor}
@@ -4046,8 +4049,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         curTimeUpdatedAtRef={curTimeUpdatedAtRef}
         playing={mpPlaying}
         playbackRate={useOfficialEmbed ? Math.min(2, mpPlaybackRate) : mpPlaybackRate}
-        getNativeMediaEl={activeMediaEl}
+        videoRef={videoRef}
+        audioRef={audioRef}
+        offsetSec={subOffsetSec}
         forceRtl={isSubtitleTranslated ? /^(fa|ar|he|ku|ur)/.test(translateLang) : undefined}
+        loading={loadingCaptions || loadingSubCues}
       />
 
 
@@ -4165,6 +4171,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       ? isSubtitleTranslated
                         ? `${activeTranslateMeta.nativeName} (ترجمه)`
                         : formatShortSubtitleLabel(activeSubtitleTrack.label)
+                      : subtitlesEnabled && subtitleCues.length > 0
+                      ? `${activeTranslateMeta.nativeName} (فعال)`
                       : `خاموش · ${activeTranslateMeta.nativeName}`}
                   </span>
                   <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
@@ -4211,7 +4219,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <span className="text-[11px] text-white/70">{mpShuffle ? "روشن" : "خاموش"}</span>
               </button>
 
-              {(isLocalOrDirectVideo || (isYouTube && !useOfficialEmbed)) && (
+              {isLocalOrDirectVideo && (
                 <button
                   type="button"
                   onClick={() => setMediaAudioOnly(!mpAudioOnly)}
@@ -4367,6 +4375,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 {!ccAnyActive && <Check className="w-4 h-4 text-accent" />}
               </button>
 
+              <button
+                type="button"
+                onClick={() => updateSubBilingual(!subBilingual)}
+                className="px-3.5 py-2 border-b border-white/10 hover:bg-white/10 flex items-center justify-between gap-2"
+              >
+                <span className="font-bold text-white/90">حالت دوزبانه (اصلی + فارسی)</span>
+                <span className={clsx("text-[10.5px] font-bold", subBilingual ? "text-accent" : "text-white/55")}>
+                  {subBilingual ? "روشن" : "خاموش"}
+                </span>
+              </button>
+
               {loadingCaptions || loadingSubCues ? (
                 <div className="px-3.5 py-3 flex items-center justify-center gap-2 text-[11px] text-white/70">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
@@ -4397,9 +4416,28 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     </button>
                   );
                 })
+              ) : subtitleCues.length > 0 ? (
+                <div className="px-3.5 py-2.5 flex items-center justify-between text-[11px] text-ok font-bold">
+                  <span>زیرنویس فعال ({subtitleCues.length} خط)</span>
+                  <Check className="w-4 h-4 shrink-0" />
+                </div>
               ) : (
-                <div className="px-3.5 py-3 text-[11px] text-white/55 text-center">
-                  زیرنویسی برای این ویدیو موجود نیست.
+                <div className="px-3.5 py-3 flex flex-col items-center gap-2 text-center">
+                  <span className="text-[11px] text-white/60">زیرنویسی دریافت نشد.</span>
+                  {item.videoId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCaptionsFetched(false);
+                        updateSubtitlesEnabled(true);
+                        ensureCaptionsLoaded();
+                      }}
+                      className="h-7 px-3 rounded-lg bg-accent/20 hover:bg-accent/30 border border-accent/40 text-accent text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>تلاش مجدد دریافت زیرنویس</span>
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -4477,6 +4515,45 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     ))}
                   </div>
                 </div>
+
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="text-[11px] text-white/65">هماهنگی زمان:</span>
+                  <div className="flex items-center gap-1 font-en" dir="ltr">
+                    {([-1, -0.5, 0, 0.5, 1] as number[]).map((off) => (
+                      <button
+                        key={off}
+                        type="button"
+                        onClick={() => setSubOffsetSec(off)}
+                        className={clsx(
+                          "px-1.5 py-0.5 rounded-md text-[10px] font-bold transition",
+                          subOffsetSec === off ? "bg-accent text-accent-fg" : "bg-white/10 text-white/75 hover:bg-white/20"
+                        )}
+                      >
+                        {off > 0 ? `+${off}s` : `${off}s`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <input
+                  ref={subFileInputRef}
+                  type="file"
+                  accept=".vtt,.srt,text/vtt,application/x-subrip"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    handleLocalSubtitleFile(f);
+                    e.currentTarget.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => subFileInputRef.current?.click()}
+                  className="mt-1 w-full h-8 rounded-lg bg-white/10 hover:bg-white/18 border border-white/15 text-[11px] font-bold text-white/90 inline-flex items-center justify-center gap-1.5 transition"
+                >
+                  <Upload className="w-3.5 h-3.5 text-accent" />
+                  <span>بارگذاری فایل زیرنویس (.srt / .vtt)</span>
+                </button>
               </div>
             </div>
           )}
@@ -4618,23 +4695,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               {!compact && (
                 <button
                   type="button"
-                  onClick={toggleBackgroundAudioMode}
-                  title={mpAudioOnly ? "بازگشت به ویدیو" : "پخش پس‌زمینه و قفل صفحه (صوتی)"}
-                  aria-label="پخش پس‌زمینه و قفل صفحه"
-                  className={clsx(
-                    "w-7 h-7 rounded-full inline-flex items-center justify-center transition",
-                    mpAudioOnly && !useOfficialEmbed
-                      ? "bg-ok/25 text-ok ring-1 ring-ok/50"
-                      : "hover:bg-white/15 text-white/80 hover:text-white"
-                  )}
-                >
-                  <Headphones className="w-3.5 h-3.5" />
-                </button>
-              )}
-
-              {!compact && (
-                <button
-                  type="button"
                   onClick={handleToggleLoopAB}
                   title="تکرار بازه دلخواه A تا B"
                   className={clsx(
@@ -4767,129 +4827,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         </div>
       )}
 
-      {/* =========================================================
-          ZERO-RELOAD FLOATING MINI-BAR CONTROLS (0ms CONTINUOUS PLAYBACK ACROSS ALL TABS!)
-         ========================================================= */}
-      {miniBarMode && (() => {
-        const titleBidi = getBidiTextClasses(item.title || "");
-        const isLockAudioActive = Boolean(mpAudioOnly && !useOfficialEmbed);
-        return (
-          <>
-            <button
-              type="button"
-              onClick={onExpandMiniBar}
-              className="min-w-0 flex-1 text-right flex flex-col justify-center"
-            >
-              <div dir={titleBidi.dir} className={clsx(titleBidi.className, "text-xs font-bold text-ink-1 truncate")}>
-                {item.title}
-              </div>
-              <div className="text-[11px] text-ink-3 truncate flex items-center gap-1 mt-0.5">
-                <span className="truncate">{item.channel || "یوتیوب"}</span>
-                {mpPlaying && (
-                  <span className="text-[10px] font-bold text-ok shrink-0">
-                    {isLockAudioActive ? "· قفل صفحه فعال" : "· در حال پخش"}
-                  </span>
-                )}
-              </div>
-            </button>
-
-            <div className="flex items-center gap-1 shrink-0" dir="ltr">
-              <button
-                type="button"
-                title={prevItemTitle ? `قبلی: ${prevItemTitle}` : "قبلی"}
-                aria-label="قبلی"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (onPrevOverride) onPrevOverride();
-                  else playPrevMedia();
-                }}
-                className="w-8 h-8 rounded-lg hover:bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center active:scale-90 transition"
-              >
-                <SkipBack className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                title={mpPlaying ? "توقف" : "پخش"}
-                aria-label={mpPlaying ? "توقف" : "پخش"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  togglePlay();
-                }}
-                className="w-9 h-9 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg inline-flex items-center justify-center shadow-sm active:scale-90 transition"
-              >
-                {loading || relayBypassing ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : mpPlaying ? (
-                  <Pause className="w-4 h-4" />
-                ) : (
-                  <Play className="w-4 h-4 fill-current ml-0.5" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                title={nextItemTitle ? `بعدی: ${nextItemTitle}` : "بعدی"}
-                aria-label="بعدی"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (onNextOverride) onNextOverride();
-                  else playNextMedia();
-                }}
-                className="w-8 h-8 rounded-lg hover:bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center active:scale-90 transition"
-              >
-                <SkipForward className="w-4 h-4" />
-              </button>
-
-              {item.kind === "youtube" && (
-                <button
-                  type="button"
-                  title={isLockAudioActive ? "بازگشت به ویدیو" : "حالت صوتی قفل صفحه (ادامه پخش با صفحه خاموش)"}
-                  aria-label="حالت صوتی قفل صفحه"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleBackgroundAudioMode();
-                  }}
-                  className={clsx(
-                    "w-8 h-8 rounded-lg inline-flex items-center justify-center active:scale-90 transition",
-                    isLockAudioActive
-                      ? "bg-ok/20 text-ok ring-1 ring-ok/40"
-                      : "hover:bg-surface-2 text-ink-2 hover:text-ok"
-                  )}
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                </button>
-              )}
-
-              <button
-                type="button"
-                title="باز کردن پلیر کامل"
-                aria-label="باز کردن پلیر کامل"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onExpandMiniBar?.();
-                }}
-                className="w-8 h-8 rounded-lg hover:bg-surface-2 text-ink-2 hover:text-ink-1 inline-flex items-center justify-center active:scale-90 transition"
-              >
-                <Maximize2 className="w-3.5 h-3.5" />
-              </button>
-
-              <button
-                type="button"
-                title="بستن پلیر"
-                aria-label="بستن پلیر"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onCloseMiniBar?.();
-                }}
-                className="w-8 h-8 rounded-lg hover:bg-danger-soft text-ink-3 hover:text-danger inline-flex items-center justify-center active:scale-90 transition"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </>
-        );
-      })()}
     </div>
   );
 };

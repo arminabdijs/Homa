@@ -58,6 +58,7 @@ import {
   fetchSubscriptionUpdates,
   fetchTrendingVideos,
   fetchWatchDetails,
+  fetchSubscriptionsBatchFeed,
   fetchYouTubeChannel,
   fetchYouTubeCommentReplies,
   fetchYouTubeComments,
@@ -1165,7 +1166,7 @@ function buildYouTubeHash(p: YtPage, videoId?: string, channelId?: string): stri
   return `#youtube/${p}`;
 }
 
-export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = false }) => {
+export const YouTubeView: React.FC = () => {
   // Granular YouTube-only Zustand slices — editing Tasks/Today/Habits/Calendar/Notes causes ZERO YouTubeView re-renders!
   const settingsSlice = usePlannerStore((s) => s.data.settings);
   const playlistsSlice = usePlannerStore((s) => s.data.playlists);
@@ -1228,9 +1229,6 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
   const exportVideoNotesToVault = usePlannerStore((s) => s.exportVideoNotesToVault);
   const clearYouTubeHistory = usePlannerStore((s) => s.clearYouTubeHistory);
   const playMediaItem = usePlannerStore((s) => s.playMediaItem);
-  const setMediaQueue = usePlannerStore((s) => s.setMediaQueue);
-  const setRoute = usePlannerStore((s) => s.setRoute);
-  const stopMediaPlayer = usePlannerStore((s) => s.stopMediaPlayer);
   const addToast = usePlannerStore((s) => s.addToast);
 
   // Parse initial deep URL hash (`#youtube/watch/:vid`, `#youtube/channel/:cid`, `#youtube/:tab`)
@@ -1389,12 +1387,6 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
   const [watchItem, setWatchItem] = useState<MediaItem | null>(
     () => initialBootWatchItem || (activeMediaItem?.kind === "youtube" ? activeMediaItem : null)
   );
-  useEffect(() => {
-    if (isHiddenRoute && activeMediaItem && activeMediaItem.kind !== "youtube") {
-      setWatchItem(null);
-      setPage("home");
-    }
-  }, [isHiddenRoute, activeMediaItem]);
   const [watchMeta, setWatchMeta] = useState<YouTubeWatchMetadata | null>(null);
   const [watchStartedVid, setWatchStartedVid] = useState<string>("");
   const watchMetaFetchedKeyRef = useRef<string>("");
@@ -1659,7 +1651,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
   // Auto-populate YouTube's OWN auto-generated Mixes on BOTH Home & Playlists pages!
   const autoMixTriedRef = useRef<string>("");
   useEffect(() => {
-    if (isHiddenRoute || (page !== "home" && page !== "myPlaylists")) return;
+    if (page !== "home" && page !== "myPlaylists") return;
     const { seedIds, seedChannels } = pickSpreadMixSeeds();
     const key = `${seedIds.join(",")}|${seedChannels.join(",")}`;
     if ((!seedIds.length && !seedChannels.length) || autoMixTriedRef.current === key) return;
@@ -1760,7 +1752,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
 
   // Automatically generate Smart Playlists based on synced YouTube playlists & user activity!
   useEffect(() => {
-    if (isHiddenRoute || (page !== "home" && page !== "myPlaylists")) return;
+    if (page !== "home" && page !== "myPlaylists") return;
     if (smartPlSignatureRef.current && smartPlaylists.length > 0) return;
     const sig = [
       data.youtubeSavedPlaylists.slice(0, 3).map((p) => p.playlistId).join(","),
@@ -1776,7 +1768,6 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
     }, page === "myPlaylists" ? 200 : 1400);
     return () => window.clearTimeout(tid);
   }, [
-    isHiddenRoute,
     page,
     data.youtubeSavedPlaylists.length,
     data.youtubeLikedVideos.length,
@@ -1938,7 +1929,6 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
 
   // Listen to browser Back/Forward buttons (Mouse side buttons / Alt+Left / Browser Back!)
   useEffect(() => {
-    if (isHiddenRoute) return;
     const onPopState = (ev: PopStateEvent) => {
       const st = ev.state as { sbYtNavIdx?: number } | null;
       if (st && typeof st.sbYtNavIdx === "number" && navStackRef.current[st.sbYtNavIdx]) {
@@ -1963,21 +1953,20 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("keydown", onAltNav);
     };
-  }, [isHiddenRoute, goBack, goForward]);
+  }, [goBack, goForward]);
 
   // Keep URL hash synced ONLY while YouTube tab is active (NEVER clobber #settings / #today when minimized!)
   useEffect(() => {
     if (page === "watch" && watchItem?.videoId) {
       saveWatchSession(watchItem, ytQueue);
     }
-    if (isHiddenRoute) return;
     const targetHash = buildYouTubeHash(page, watchItem?.videoId, channelData?.channelId || initialHashRef.current?.channelId);
     try {
       if (window.location.hash !== targetHash) {
         window.history.replaceState(window.history.state, "", targetHash);
       }
     } catch {}
-  }, [isHiddenRoute, page, watchItem, ytQueue, channelData?.channelId]);
+  }, [page, watchItem, ytQueue, channelData?.channelId]);
 
   // If user refreshed directly on `#youtube/channel/:channelId`, fetch that channel immediately!
   const bootChannelLoadedRef = useRef(false);
@@ -2321,7 +2310,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
   // Boot Home ONLY when actually viewing Home (never starve Watch page video bandwidth with 36 Home thumbnails!)
   const homeLoadedSigRef = useRef("");
   useEffect(() => {
-    if (isHiddenRoute || page !== "home") return;
+    if (page !== "home") return;
     const sig = `${region}|${data.settings.ytProxyUrl || ""}|${hasPersonalProfile ? 1 : 0}`;
     if (homeLoadedSigRef.current === sig && feedVideos.length > 0) return;
     homeLoadedSigRef.current = sig;
@@ -2351,7 +2340,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
     const reqKey = `${vid}|${watchRefreshNonce}`;
     if (watchMetaFetchedKeyRef.current === reqKey) return;
     let cancelled = false;
-    const delayMs = watchStartedVid === vid ? 0 : 220;
+    const delayMs = 0;
     const metaDelayId = window.setTimeout(() => {
       if (cancelled) return;
       watchMetaFetchedKeyRef.current = reqKey;
@@ -2404,7 +2393,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
         .finally(() => {
           if (!cancelled) setLoadingComments(false);
         });
-    }, 950);
+    }, 150);
 
     return () => {
       cancelled = true;
@@ -2412,20 +2401,28 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
     };
   }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, preCommentsToken, loadingWatchMeta, data.settings.ytProxyUrl]);
 
-  // Subscriptions Feed
+  // Ultra-Fast Subscriptions Feed (1-call Worker RSS batch ~250ms, falls back to channel browse only if empty!)
   useEffect(() => {
     if (page !== "subscriptions" || !data.youtubeSubscriptions.length) return;
     let cancelled = false;
     setLoadingSubs(true);
-    Promise.allSettled(
-      data.youtubeSubscriptions.slice(0, 12).map((sub) =>
-        fetchYouTubeChannel(sub.channelId, data.settings.ytProxyUrl, {
-          tab: "videos",
-          bypassCache: subsRefreshTick > 0,
-        }).then((ch) => ({ channelId: sub.channelId, ch }))
-      )
-    )
-      .then((settled) => {
+    const subIds = data.youtubeSubscriptions.slice(0, 12).map((s) => s.channelId);
+    fetchSubscriptionsBatchFeed(subIds, data.settings.ytProxyUrl, subsRefreshTick > 0)
+      .then(async (fastItems) => {
+        if (cancelled) return;
+        if (fastItems.length > 0) {
+          setSubsFeed(fastItems);
+          setSubsContMap([]);
+          return;
+        }
+        const settled = await Promise.allSettled(
+          data.youtubeSubscriptions.slice(0, 8).map((sub) =>
+            fetchYouTubeChannel(sub.channelId, data.settings.ytProxyUrl, {
+              tab: "videos",
+              bypassCache: subsRefreshTick > 0,
+            }).then((ch) => ({ channelId: sub.channelId, ch }))
+          )
+        );
         if (cancelled) return;
         const buckets: YouTubeVideoCard[][] = [];
         const nextConts: Array<{ channelId: string; token: string }> = [];
@@ -2504,8 +2501,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       setWatchStreamMeta(null);
       setWatchStartedVid("");
       setWatchItem(item);
-      const keepLockAudio = Boolean(usePlannerStore.getState().mediaPlayer.audioOnly && (keepQueue || isHiddenRoute));
-      playMediaItem(item, null, { audioOnly: keepLockAudio });
+      playMediaItem(item, null, { audioOnly: false });
       setPage("watch");
       setShowSendToFocus(false);
       if (pushHistory) pushNavEntry({ page: "watch", watchItem: item });
@@ -2812,7 +2808,6 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
           title: finalTitle,
           items: pl.items,
         });
-        setMediaQueue(pl.items);
         if (!optimisticOpened) {
           openWatchVideo(pl.items[0], true, true);
         }
@@ -3091,20 +3086,6 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
   const currentVideoNotes = watchItem?.videoId ? data.youtubeVideoNotes?.[watchItem.videoId] || [] : [];
 
   // Compute Next & Previous Video for Auto-Next, Player Buttons & Always-On-Top PiP!
-  // Keep global mediaPlayer.activeQueue synced so Prev/Next work instantly in GlobalMediaBar & Lock Screen!
-  const lastSyncedQueueSigRef = useRef<string>("");
-  useEffect(() => {
-    const nextList: MediaItem[] = ytQueue?.items?.length
-      ? ytQueue.items
-      : mergedRelated.length > 0 && watchItem
-      ? [watchItem, ...mergedRelated.slice(0, 20).map((rv) => videoCardToMediaItem(rv, data.settings.ytProxyUrl))]
-      : [];
-    if (!nextList.length) return;
-    const sig = nextList.map((x) => x.videoId || x.id).join(",");
-    if (sig === lastSyncedQueueSigRef.current) return;
-    lastSyncedQueueSigRef.current = sig;
-    setMediaQueue(nextList);
-  }, [ytQueue, mergedRelated, watchItem, data.settings.ytProxyUrl, setMediaQueue]);
 
   const nextCandidate = useMemo<{ type: "queue"; item: MediaItem } | { type: "card"; card: YouTubeVideoCard } | null>(() => {
     if (ytQueue && watchItem) {
@@ -3257,22 +3238,12 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
     }
   };
 
-  const miniFloatingActive = Boolean(isHiddenRoute && page === "watch" && watchItem);
-
   return (
-    <div
-      className={clsx(
-        isHiddenRoute
-          ? miniFloatingActive
-            ? "block h-0 overflow-visible m-0 p-0"
-            : "hidden"
-          : "block max-w-[1480px] mx-auto space-y-4 sm:space-y-5"
-      )}
-    >
+    <div className="max-w-[1480px] mx-auto flex flex-col gap-4 sm:gap-5">
       {/* =========================================================
           TOP YOUTUBE PRO STUDIO BAR (WITH BACK / FORWARD NAVIGATION!)
          ========================================================= */}
-      <div className={clsx("flex flex-col gap-3", isHiddenRoute && "hidden")}>
+      <div className="flex flex-col gap-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           {/* Right: Back/Forward + Brand + Scrollable Tabs */}
           <div className="flex items-center gap-2 min-w-0">
@@ -3458,7 +3429,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v7.4.0)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v7.8.0)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -3508,7 +3479,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
         {/* =========================================================
             HOME PERSONALIZATION & CHIPS BAR
            ========================================================= */}
-        {!isHiddenRoute && page === "home" && (
+        {page === "home" && (
           <div className="flex flex-col gap-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-surface border border-line">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -3859,7 +3830,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
         {/* =========================================================
             ADVANCED YOUTUBE SEARCH FILTERS BAR
            ========================================================= */}
-        {!isHiddenRoute && page === "search" && (
+        {page === "search" && (
           <div className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -3987,37 +3958,20 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
           PAGE 1: PRO CINEMA WATCH PAGE
          ========================================================= */}
       {page === "watch" && watchItem && (
-        <div
-          className={clsx(
-            "grid grid-cols-1 gap-5 items-start",
-            !focusCinema && "xl:grid-cols-12 xl:grid-rows-[auto_auto_1fr]",
-            miniFloatingActive && "h-0 overflow-visible"
-          )}
-        >
-          {/* PERSISTENT SINGLE-MOUNT PLAYER: Toggling Theater, Focus, OR Switching App Tabs NEVER unmounts or reloads the video! */}
+        <div className={clsx("grid grid-cols-1 gap-5 items-start", !focusCinema && "xl:grid-cols-12 xl:grid-rows-[auto_auto_1fr]")}>
+          {/* PERSISTENT SINGLE-MOUNT PLAYER: Toggling Theater or Focus NEVER unmounts or reloads the video! */}
           <div
             className={clsx(
-              miniFloatingActive
-                ? "pointer-events-auto fixed bottom-20 lg:bottom-4 right-3 left-3 sm:right-4 sm:left-4 lg:left-auto lg:right-[276px] lg:w-[450px] z-40"
-                : clsx(
-                    "min-w-0",
-                    focusCinema
-                      ? "max-w-5xl mx-auto w-full"
-                      : theaterMode
-                      ? "xl:col-span-12"
-                      : "xl:col-span-8 xl:col-start-1"
-                  )
+              "min-w-0",
+              focusCinema
+                ? "max-w-5xl mx-auto w-full"
+                : theaterMode
+                ? "xl:col-span-12"
+                : "xl:col-span-8 xl:col-start-1"
             )}
           >
             <SmartMediaPlayer
               item={watchItem}
-              miniBarMode={miniFloatingActive}
-              onExpandMiniBar={() => setRoute("youtube")}
-              onCloseMiniBar={() => {
-                stopMediaPlayer();
-                setWatchItem(null);
-                setPage("home");
-              }}
               chapters={mergedChapters}
               seekRequest={seekRequest}
               reloadNonce={watchRefreshNonce}
@@ -4046,8 +4000,8 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
           {/* Video Details, Chapters, Notes & Comments Column */}
           <div
             className={clsx(
-              miniFloatingActive ? "hidden" : "flex flex-col gap-4 min-w-0",
-              !miniFloatingActive && (focusCinema ? "max-w-5xl mx-auto w-full" : "xl:col-span-8 xl:col-start-1")
+              "flex flex-col gap-4 min-w-0",
+              focusCinema ? "max-w-5xl mx-auto w-full" : "xl:col-span-8 xl:col-start-1"
             )}
           >
               {/* Refined Native-Grade Title + Channel + Single-Row Action Bar Surface Card */}
@@ -4484,7 +4438,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
             </div>
 
             {/* Related Videos & Queue Sidebar (CSS Grid stays side-by-side in normal mode & drops below in Theater!) */}
-            {!focusCinema && !miniFloatingActive && (
+            {!focusCinema && (
               <aside
                 className={clsx(
                   "xl:col-span-4 xl:col-start-9 flex flex-col gap-4",
@@ -4866,7 +4820,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       {/* =========================================================
           PAGE 2: FULL MULTI-TAB CHANNEL PAGE WITH INFINITE SCROLL
          ========================================================= */}
-      {!isHiddenRoute && page === "channel" && (
+      {page === "channel" && (
         <section className="flex flex-col gap-5">
           {loadingChannel ? (
             <div className="py-16 flex items-center justify-center gap-2 text-xs text-ink-3">
@@ -5236,7 +5190,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       {/* =========================================================
           PAGE 3: HOME FEED & SEARCH RESULTS (WITH TRUE INFINITE SCROLL!)
          ========================================================= */}
-      {!isHiddenRoute && (page === "home" || page === "search") && (
+      {(page === "home" || page === "search") && (
         <section className="flex flex-col gap-5">
           {loadingFeed ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -5274,7 +5228,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
             </div>
           ) : (
             <>
-              {!isHiddenRoute && page === "search" && searchChannels.length > 0 && (
+              {page === "search" && searchChannels.length > 0 && (
                 <div className="flex flex-col gap-2.5">
                   <h3 className="text-xs font-bold text-ink-3 flex items-center gap-1.5">
                     <Users className="w-3.5 h-3.5" />
@@ -5335,7 +5289,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
                 </div>
               )}
 
-              {!isHiddenRoute && page === "search" && searchPlaylists.length > 0 && (
+              {page === "search" && searchPlaylists.length > 0 && (
                 <div className="flex flex-col gap-2.5">
                   <h3 className="text-xs font-bold text-ink-3 flex items-center gap-1.5">
                     <ListVideo className="w-3.5 h-3.5" />
@@ -5392,7 +5346,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
               )}
 
               {/* YouTube Auto-Generated Mixes & Playlists Rail (NOT user's own playlists — with global & per-card hide!) */}
-              {!isHiddenRoute && page === "home" &&
+              {page === "home" &&
                 (activeChipId === "mixes-only" || (!hideHomePlaylists && (visibleHomeMixes.length > 0 || loadingAutoMixes))) && (
                 <div className="flex flex-col gap-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -5592,7 +5546,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
                     {visibleFeedVideos.map((v) => renderCard(v))}
                   </div>
-                  {!isHiddenRoute && page === "home" && (
+                  {page === "home" && (
                     <InfiniteScrollSentinel
                       hasMore={feedHasMore}
                       loading={loadingMoreFeed}
@@ -5600,7 +5554,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
                       onLoadMore={loadMoreHomeFeed}
                     />
                   )}
-                  {!isHiddenRoute && page === "search" && (
+                  {page === "search" && (
                     <InfiniteScrollSentinel
                       hasMore={Boolean(searchContinuation)}
                       loading={loadingMoreSearch}
@@ -5648,7 +5602,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       {/* =========================================================
           PAGE 4: SUBSCRIPTIONS (NEW UPLOAD BADGES + INFINITE SCROLL!)
          ========================================================= */}
-      {!isHiddenRoute && page === "subscriptions" && (
+      {page === "subscriptions" && (
         <section className="flex flex-col gap-5">
           {data.youtubeSubscriptions.length > 0 ? (
             <>
@@ -5754,7 +5708,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       {/* =========================================================
           PAGE 5: LIKED VIDEOS
          ========================================================= */}
-      {!isHiddenRoute && page === "liked" && (
+      {page === "liked" && (
         <section className="flex flex-col gap-4">
           {data.youtubeLikedVideos.length > 0 ? (
             <>
@@ -5788,7 +5742,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       {/* =========================================================
           PAGE 6: SAVED YOUTUBE PLAYLISTS
          ========================================================= */}
-      {!isHiddenRoute && page === "myPlaylists" && (
+      {page === "myPlaylists" && (
         <section className="flex flex-col gap-6">
           {/* 1. Smart Playlist Studio Header & On-Demand Generator */}
           <div className="rounded-2xl surface-card p-4 sm:p-5 flex flex-col gap-4">
@@ -6341,7 +6295,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       {/* =========================================================
           PAGE 7: WATCH LATER
          ========================================================= */}
-      {!isHiddenRoute && page === "watchLater" && (
+      {page === "watchLater" && (
         <section className="flex flex-col gap-4">
           {data.youtubeWatchLater.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
@@ -6368,7 +6322,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       {/* =========================================================
           PAGE 8: WATCH HISTORY + GOOGLE TAKEOUT IMPORTER
          ========================================================= */}
-      {!isHiddenRoute && page === "history" && (
+      {page === "history" && (
         <section className="flex flex-col gap-5">
           <div className="rounded-2xl surface-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="min-w-0">
@@ -6439,4 +6393,4 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
 
     </div>
   );
-});
+};

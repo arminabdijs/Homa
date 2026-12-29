@@ -933,7 +933,11 @@ export function persistStateLocally(state: PlannerState) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {}
-  idbSet(STORAGE_KEY, state);
+  if (typeof window !== "undefined") {
+    window.setTimeout(() => { idbSet(STORAGE_KEY, state); }, 0);
+  } else {
+    idbSet(STORAGE_KEY, state);
+  }
 }
 
 

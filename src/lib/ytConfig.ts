@@ -17,6 +17,8 @@ export const PUBLIC_PIPED_INSTANCES = [
 export const PUBLIC_INVIDIOUS_INSTANCES = [
   "https://inv.nadeko.net",
   "https://yewtu.be",
+  "https://invidious.nerdvpn.de",
+  "https://invidious.perennialte.ch",
 ];
 
 export function normalizeBaseUrl(raw?: string): string {

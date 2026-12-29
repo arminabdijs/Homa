@@ -291,8 +291,7 @@ export function buildDirectEmbedUrl(
   mute = false,
   useNoCookie = false
 ): string {
-  // Official www.youtube.com/embed (`controls=0&fs=0` -> 100% Madar Cinema HUD + works with user's YouTube session!)
-  // Uses `youtube-nocookie.com` ONLY on explicit Error 153 fallback (`useNoCookie = true`)!
+  // Official www.youtube.com/embed (`controls=0&fs=0&cc_load_policy=0` -> 100% Madar Cinema HUD & Custom Subtitle Template ONLY!)
   const params = new URLSearchParams({
     enablejsapi: "1",
     controls: "0",
@@ -719,17 +718,28 @@ async function sendYouTubeOAuthAction(
   return { ok: false };
 }
 
+const inflightJsonMap = new Map<string, Promise<unknown>>();
+
 async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T> {
-  const ctrl = new AbortController();
-  const id = window.setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    // Pure header-free GET -> CORS Simple Request (ZERO OPTIONS preflight -> 2x faster TTFB!)
-    const res = await fetch(url, { signal: ctrl.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return (await res.json()) as T;
-  } finally {
-    window.clearTimeout(id);
-  }
+  const existing = inflightJsonMap.get(url);
+  if (existing) return existing as Promise<T>;
+
+  const reqPromise = (async () => {
+    const ctrl = new AbortController();
+    const id = window.setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      // Pure header-free GET -> CORS Simple Request (ZERO OPTIONS preflight -> 2x faster TTFB!)
+      const res = await fetch(url, { signal: ctrl.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()) as T;
+    } finally {
+      window.clearTimeout(id);
+      inflightJsonMap.delete(url);
+    }
+  })();
+
+  inflightJsonMap.set(url, reqPromise);
+  return reqPromise;
 }
 
 function extractVideoIdFromPipedUrl(urlPath?: string): string {
@@ -1164,13 +1174,13 @@ export async function fetchYouTubeCaptions(
 ): Promise<YouTubeSubtitleTrack[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
-  const ck = `captions2:${videoId}:${proxy}`;
+  const ck = `captions3:${videoId}:${proxy}`;
   const cached = cacheGet<YouTubeSubtitleTrack[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {
     const d = await fetchJsonTimeout<{ subtitles?: YouTubeSubtitleTrack[] }>(
       `${proxy}/api/captions/${encodeURIComponent(videoId)}`,
-      9500
+      12000
     );
     const list = Array.isArray(d?.subtitles) ? d.subtitles : [];
     if (list.length > 0) cacheSet(ck, list, 10 * 60 * 1000);
@@ -1233,7 +1243,7 @@ export function parseWebVttCues(vttRaw: string): SubtitleCue[] {
 
 export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> {
   if (!vttUrl) return [];
-  const ck = `vtt2:${vttUrl}`;
+  const ck = `vtt3:${vttUrl}`;
   const cached = cacheGet<SubtitleCue[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {
@@ -1263,6 +1273,135 @@ export async function fetchDirectFallbackSubtitles(
   if (!proxy || !videoId) return [];
   const tlangParam = translateLang && translateLang !== "off" ? `&tlang=${encodeURIComponent(translateLang)}` : "";
   return await fetchSubtitleCues(`${proxy}/api/subtitles?vid=${encodeURIComponent(videoId)}${tlangParam}`);
+}
+
+export async function translateSubtitleCuesViaWorker(
+  cues: SubtitleCue[],
+  targetLang: string,
+  userProxyUrl?: string
+): Promise<SubtitleCue[]> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  const tl = (targetLang || "").trim();
+  if (!proxy || !tl || tl === "off" || !cues.length) return cues;
+  try {
+    const ctrl = new AbortController();
+    const tid = window.setTimeout(() => ctrl.abort(), 14000);
+    try {
+      const res = await fetch(`${proxy}/api/translate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tl, texts: cues.slice(0, 360).map((c) => c.text) }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) return cues;
+      const d = (await res.json()) as { texts?: string[] };
+      if (!Array.isArray(d?.texts) || !d.texts.length) return cues;
+      return cues.map((c, idx) => ({
+        ...c,
+        text: typeof d.texts?.[idx] === "string" && d.texts[idx].trim() ? d.texts[idx].trim() : c.text,
+      }));
+    } finally {
+      window.clearTimeout(tid);
+    }
+  } catch {
+    return cues;
+  }
+}
+
+// Browser-IP Direct Subtitle Fallback: uses user's OWN IP (immune to Cloudflare datacenter PO-token blocks!)
+// Automatically translates cues to Persian/targetLang via Worker `/api/translate` if needed!
+export async function fetchBrowserDirectSubtitles(
+  videoId: string,
+  preferredLang = "fa",
+  userProxyUrl?: string
+): Promise<{ cues: SubtitleCue[]; origCues: SubtitleCue[] }> {
+  if (!videoId) return { cues: [], origCues: [] };
+  const pref = (preferredLang || "").toLowerCase();
+  const pickTrack = <T extends { code: string; isAuto?: boolean }>(list: T[]): T | null => {
+    if (!list.length) return null;
+    if (pref && pref !== "off") {
+      const exact = list.find((t) => t.code.toLowerCase().startsWith(pref));
+      if (exact) return exact;
+    }
+    return (
+      list.find((t) => !t.isAuto && t.code.toLowerCase().startsWith("en")) ||
+      list.find((t) => !t.isAuto) ||
+      list.find((t) => t.code.toLowerCase().startsWith("en")) ||
+      list[0]
+    );
+  };
+
+  const runners: Array<Promise<{ cues: SubtitleCue[]; code: string }>> = [
+    ...PUBLIC_INVIDIOUS_INSTANCES.map(async (base) => {
+      const d = await fetchJsonTimeout<{ captions?: Array<{ url?: string; label?: string; language_code?: string; languageCode?: string }> }>(
+        `${base}/api/v1/captions/${encodeURIComponent(videoId)}`,
+        4500
+      );
+      const list = (d?.captions || [])
+        .filter((c) => c?.url)
+        .map((c) => ({
+          code: String(c.language_code || c.languageCode || "en"),
+          isAuto: /auto/i.test(String(c.label || "")),
+          url: String(c.url).startsWith("/") ? `${base}${c.url}` : String(c.url),
+        }));
+      const picked = pickTrack(list);
+      if (!picked) throw new Error("no inv cap");
+      const cues = await fetchSubtitleCues(picked.url);
+      if (!cues.length) throw new Error("0 inv cues");
+      return { cues, code: picked.code };
+    }),
+    ...PUBLIC_PIPED_INSTANCES.map(async (base) => {
+      const d = await fetchJsonTimeout<{ subtitles?: Array<{ url?: string; code?: string; autoGenerated?: boolean }> }>(
+        `${base}/streams/${encodeURIComponent(videoId)}`,
+        4500
+      );
+      const list = (d?.subtitles || [])
+        .filter((s) => s?.url && s?.code)
+        .map((s) => ({ code: String(s.code), isAuto: Boolean(s.autoGenerated), url: String(s.url) }));
+      const picked = pickTrack(list);
+      if (!picked) throw new Error("no piped sub");
+      const cues = await fetchSubtitleCues(picked.url);
+      if (!cues.length) throw new Error("0 piped cues");
+      return { cues, code: picked.code };
+    }),
+  ];
+
+  try {
+    const win = await Promise.any(runners);
+    if (pref && pref !== "off" && !win.code.toLowerCase().startsWith(pref)) {
+      const trCues = await translateSubtitleCuesViaWorker(win.cues, pref, userProxyUrl);
+      return { cues: trCues, origCues: win.cues };
+    }
+    return { cues: win.cues, origCues: [] };
+  } catch {
+    return { cues: [], origCues: [] };
+  }
+}
+
+export async function fetchSubscriptionsBatchFeed(
+  channelIds: string[],
+  userProxyUrl?: string,
+  bypassCache = false
+): Promise<YouTubeVideoCard[]> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  const clean = Array.from(new Set(channelIds.filter((c) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(c)))).sort().slice(0, 12);
+  if (!proxy || !clean.length) return [];
+  const ck = `subsfeed:${clean.join(",")}:${proxy}`;
+  if (!bypassCache) {
+    const cached = cacheGet<YouTubeVideoCard[]>(ck);
+    if (cached && cached.length > 0) return cached;
+  }
+  try {
+    const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[] }>(
+      `${proxy}/api/subs-feed?ids=${encodeURIComponent(clean.join(","))}`,
+      5500
+    );
+    const items = Array.isArray(d?.items) ? d.items : [];
+    if (items.length > 0) cacheSet(ck, items, 3 * 60 * 1000);
+    return items;
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchWatchDetails(

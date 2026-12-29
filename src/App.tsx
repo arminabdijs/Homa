@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect } from "react";
 import { Sidebar } from "./components/layout/Sidebar";
 import { Topbar } from "./components/layout/Topbar";
 import { MobileNav } from "./components/layout/MobileNav";
@@ -7,7 +7,6 @@ import { GlobalModals } from "./components/modals/GlobalModals";
 import { WelcomeOnboarding } from "./components/modals/WelcomeOnboarding";
 import { ToastStack } from "./components/modals/ToastStack";
 import { TodayView } from "./views/TodayView";
-import { GlobalMediaBar } from "./components/media/GlobalMediaBar";
 
 const TasksView = lazy(() => import("./views/TasksView").then((m) => ({ default: m.TasksView })));
 const CalendarView = lazy(() => import("./views/CalendarView").then((m) => ({ default: m.CalendarView })));
@@ -43,11 +42,6 @@ export const App: React.FC = () => {
   const checkDayAndClock = usePlannerStore((s) => s.checkDayAndClock);
   const tickTimer = usePlannerStore((s) => s.tickTimer);
   const undo = usePlannerStore((s) => s.undo);
-
-  const [ytKeepAlive, setYtKeepAlive] = useState<boolean>(() => route === "youtube");
-  useEffect(() => {
-    if (route === "youtube" && !ytKeepAlive) setYtKeepAlive(true);
-  }, [route, ytKeepAlive]);
 
   useEffect(() => {
     boot();
@@ -180,7 +174,7 @@ export const App: React.FC = () => {
       case "habits": return <HabitsView />;
       case "notes": return <NotesView />;
       case "analytics": return <AnalyticsView />;
-      case "youtube": return null;
+      case "youtube": return <YouTubeView />;
       case "settings": return <SettingsView />;
       default: return <TodayView />;
     }
@@ -210,12 +204,6 @@ export const App: React.FC = () => {
           >
             {renderView()}
           </Suspense>
-          {/* Isolated Keep-Alive Suspense: lazy-loading any other tab NEVER pauses or unmounts background playback! */}
-          {ytKeepAlive && (
-            <Suspense fallback={null}>
-              <YouTubeView isHiddenRoute={route !== "youtube"} />
-            </Suspense>
-          )}
         </main>
       </div>
 
@@ -223,7 +211,6 @@ export const App: React.FC = () => {
       <TaskInspectorDrawer />
       <GlobalModals />
       <WelcomeOnboarding />
-      <GlobalMediaBar />
       <ToastStack />
     </div>
   );
