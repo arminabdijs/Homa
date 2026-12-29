@@ -1546,11 +1546,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setOriginalSubtitleCues(origCues);
           return;
         }
-        // Fallback: Direct Worker transcript + Browser-IP Invidious/Piped + Worker Translation
+        // Multi-path Fallback: untranslated track -> Direct Worker transcript (vid-only) -> Browser-IP Invidious/Piped!
         if (item.videoId) {
-          const alreadyHasVid = effectiveSubtitleUrl.includes("vid=");
-          let fbCues = alreadyHasVid ? [] : await fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl);
+          let fbCues: SubtitleCue[] = [];
           let fbOrig: SubtitleCue[] = [];
+          if (isSubtitleTranslated && activeSubtitleTrack?.url && activeSubtitleTrack.url !== effectiveSubtitleUrl) {
+            const rawOrig = await fetchSubtitleCues(activeSubtitleTrack.url);
+            if (rawOrig.length && !cancelled) {
+              fbOrig = rawOrig;
+              fbCues = rawOrig;
+            }
+          }
+          if (!fbCues.length && !cancelled) {
+            fbCues = await fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl);
+          }
           if (!fbCues.length && !cancelled) {
             const br = await fetchBrowserDirectSubtitles(item.videoId, translateLang, ytProxyUrl);
             fbCues = br.cues;
