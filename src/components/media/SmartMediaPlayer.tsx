@@ -4272,7 +4272,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   title="زیرنویس (کلید C)"
                   className="relative w-8 h-8 rounded-full hover:bg-white/15 text-white/90 hover:text-white inline-flex items-center justify-center transition"
                 >
-                  {loadingCaptions || loadingSubCues ? <Loader2 className="w-4 h-4 animate-spin" /> : {loadingCaptions || loadingSubCues ? <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" /> : <Subtitles className="w-4 h-4" />}}
+                  {loadingCaptions || loadingSubCues ? <Loader2 className="w-4 h-4 animate-spin text-accent" /> : <Subtitles className="w-4 h-4" />}
                   {ccAnyActive && <span className="absolute bottom-1 inset-x-2 h-[2.5px] rounded-full bg-[#ff0033]" />}
                 </button>
               )}
