@@ -316,7 +316,7 @@ export function buildDirectEmbedUrl(
     params.set("origin", window.location.origin);
   }
   if (startSec > 2) params.set("start", String(Math.floor(startSec)));
-  if (preferredQuality && preferredQuality !== "auto") params.set("vq", preferredQuality);
+  params.set("vq", preferredQuality && preferredQuality !== "auto" ? preferredQuality : "hd1080");
   if (mute) params.set("mute", "1");
   // Play the EXACT videoId without `list=` — our app manages the Mix/Playlist queue cleanly,
   // avoiding YouTube's playlist hijack (wrong track #1 playing + giant center |< ▶ >| buttons)!

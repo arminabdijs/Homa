@@ -587,6 +587,7 @@ export function normalizeState(raw: any): PlannerState {
     settings: {
       ...def.settings,
       ...(raw.settings || {}),
+      ytMode: "direct",
       theme:
         raw.settings?.theme === "light" || raw.settings?.theme === "nordic" || raw.settings?.theme === "sand"
           ? "light"

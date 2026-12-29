@@ -795,7 +795,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [selectedSubCode, setSelectedSubCode] = useState<string>("");
   const [subtitlesEnabled, setSubtitlesEnabled] = useState<boolean>(() => loadSavedSubEnabled());
   const [translateLang, setTranslateLang] = useState<string>(() => loadSavedSubTranslateLang());
-  const [ytNativeCcActive, setYtNativeCcActive] = useState<boolean>(false);
   const [subtitleSize, setSubtitleSize] = useState<SubtitleSize>(() => loadSavedSubSize());
   const [subtitleBg, setSubtitleBg] = useState<SubtitleBgStyle>(() => loadSavedSubBg());
   const [subtitleColor, setSubtitleColor] = useState<SubtitleColor>(() => loadSavedSubColor());
@@ -840,7 +839,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     (Boolean(window.matchMedia?.("(pointer: coarse)").matches) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || ""));
   const startEmbedMuted = isMobileTouchDevice;
   const ytMode: YouTubeEngineMode = ytModeSetting || "direct";
-  const wantRelayStream = ytMode === "proxy" || (Boolean(item.videoId) && forceRelayForVid === item.videoId);
+  const wantRelayStream = Boolean(item.videoId && forceRelayForVid === item.videoId);
   const posterThumb = item.videoId
     ? getFastThumbnailUrl(item.videoId, wantRelayStream ? "proxy" : "direct", ytProxyUrl, true)
     : item.thumbnail || "";
@@ -867,6 +866,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     try {
       win.postMessage(JSON.stringify({ event: "command", func, args, id: widgetIdRef.current }), "*");
     } catch {}
+  };
+
+  // Strictly suppress YouTube's built-in captions module so ONLY Madar's custom subtitle overlay renders!
+  const killYtNativeCaptions = () => {
+    sendYtCommand("unloadModule", ["captions"]);
+    sendYtCommand("unloadModule", ["cc"]);
   };
 
   const flashGesture = (g: "play" | "pause" | "-10" | "+10" | "-5" | "+5") => {
@@ -1035,7 +1040,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setLoadingSubCues(false);
     setSubtitleCues([]);
     setSelectedSubCode("");
-    setYtNativeCcActive(false);
     curTimeUpdatedAtRef.current = 0;
     endedFiredRef.current = false;
     reportedStartRef.current = false;
@@ -1226,7 +1230,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         .finally(() => {
           if (!cancelled) setLoadingCaptions(false);
         });
-    }, 750);
+    }, 150);
     return () => {
       cancelled = true;
       window.clearTimeout(delayId);
@@ -1376,6 +1380,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (msg.event === "onReady") {
         setYtBridgeReady(true);
         setYtIframeLoaded(true);
+        killYtNativeCaptions();
+        sendYtCommand("setPlaybackQuality", ["hd1080"]);
         if (muted || startEmbedMuted) sendYtCommand("mute");
         if (mpPlaybackRate && mpPlaybackRate !== 1) {
           sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
@@ -1426,6 +1432,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setStartupNeedsManualTap(false);
           setStartupCurtainBypass(false);
           stopBuffering();
+          killYtNativeCaptions();
+          window.setTimeout(killYtNativeCaptions, 1200);
           if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
           if (manualTapTimerRef.current) { window.clearTimeout(manualTapTimerRef.current); manualTapTimerRef.current = null; }
 
@@ -1518,8 +1526,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
         if (Array.isArray(info.availableQualityLevels) && info.availableQualityLevels.length > 0 && !adActiveRef.current) {
           const bestCode = pickCascadeEmbedQuality(info.availableQualityLevels);
-          if (bestCode) {
+          if (bestCode && bestCode !== bestCascadeCodeLocal) {
             bestCascadeCodeLocal = bestCode;
+            if (hasRealStartedLocal) {
+              sendYtCommand("setPlaybackQuality", [bestCode]);
+            }
           }
         }
 
@@ -1626,23 +1637,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
             // ONLY confirm real playback when YouTube is genuinely in state 1 (PLAYING) AND advancing smoothly (NOT a 0 -> 326 seek jump!)
             if (pState === 1 && !isShortAdDuration) {
+              const validResumePos =
+                resumeStartRef.current <= 5 || reportedCur >= Math.max(1, resumeStartRef.current - 3);
               const smoothAdvance =
                 lastPlayingCurLocal >= 0 &&
-                reportedCur > lastPlayingCurLocal + 0.1 &&
+                reportedCur > lastPlayingCurLocal + 0.05 &&
                 reportedCur - lastPlayingCurLocal < 3.5;
               lastPlayingCurLocal = reportedCur;
               playingConfirmedTicks++;
-              if (smoothAdvance || (playingConfirmedTicks >= 2 && reportedCur > 0.15)) {
+              if (smoothAdvance || (validResumePos && reportedCur > 0.05) || playingConfirmedTicks >= 2) {
                 confirmedMainVidLocal = true;
                 setStalledBlackScreen(false);
                 markRealVideoStarted();
                 stopBuffering();
                 if (!mpPlayingRef.current) setMediaPlaying(true);
-                if (
-                  !lockedQualityApplied &&
-                  bestCascadeCodeLocal &&
-                  reportedCur > (resumeStartRef.current || 0) + 1.8
-                ) {
+                if (!lockedQualityApplied && bestCascadeCodeLocal) {
                   lockedQualityApplied = true;
                   sendYtCommand("setPlaybackQuality", [bestCascadeCodeLocal]);
                 }
@@ -2359,15 +2368,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
-  // Subtitles toggle: Exact YouTube captions with Auto-Translate (default Persian) + native YouTube CC fallback!
+  // Subtitles toggle: 100% Madar custom Vazirmatn/Roboto Flex overlay (NEVER loads YouTube's built-in captions!)
   const handleToggleCC = async () => {
+    killYtNativeCaptions();
     if (subtitlesEnabled) {
       updateSubtitlesEnabled(false);
-      return;
-    }
-    if (ytNativeCcActive) {
-      sendYtCommand("unloadModule", ["captions"]);
-      setYtNativeCcActive(false);
       return;
     }
 
@@ -2381,7 +2386,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
 
-    addToast("این ویدیو در یوتیوب زیرنویس ثبت‌شده‌ای ندارد.", { type: "warn" });
+    addToast("زیرنویسی برای این ویدیو یافت نشد.", { type: "warn" });
   };
 
   // Only unclip iframe during an active/paused ad or manual mode — ZERO startup resize = ZERO black screen!
@@ -2544,7 +2549,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [compact, hasControllablePlayer, adPassThrough, isAdPaused, isAdPlaying, boost2xActive, shortcutsOpen, mpVolume, mpPlaybackRate, useOfficialEmbed, onToggleTheater, subtitleTracks, subtitlesEnabled, ytNativeCcActive, selectedSubCode, captionsFetched]);
+  }, [compact, hasControllablePlayer, adPassThrough, isAdPaused, isAdPlaying, boost2xActive, shortcutsOpen, mpVolume, mpPlaybackRate, useOfficialEmbed, onToggleTheater, subtitleTracks, subtitlesEnabled, selectedSubCode, captionsFetched]);
 
   const handleNativeTimeUpdate = (el: HTMLMediaElement) => {
     const cur = el.currentTime || 0;
@@ -2665,7 +2670,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       (loading || isBuffering || (useOfficialEmbed && !ytIframeLoaded) || (useOfficialEmbed && ytPlayerState === 3))
   );
   const showStandaloneRingLoader = Boolean(showVisualLoader && !showMadarStartupCurtain);
-  const ccAnyActive = subtitlesEnabled || ytNativeCcActive;
+  const ccAnyActive = subtitlesEnabled;
 
   return (
     <div
@@ -3154,9 +3159,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 : { position: "relative", width: "100%", height: "100%" }
             }
           >
-            {/* Strict 100% x 100% Zero-Resize Official YouTube Iframe:
-                NEVER resizes vertically (eliminates Android Chrome GPU black screen & iOS/tablet aspect bugs!).
-                Only toggles `pointerEvents` between startup/ad pass-through and Madar's Cinema HUD gesture layer. */}
+            {/* 2x Virtual-HD Viewport + Zero-Crop Vertical Overflow Clip (static from t=0 -> ZERO mid-playback resize!):
+                1. Vertically clips YouTube's top title bar, channel avatar, Watch Later, Share, YouTube logo & More Videos shelf 100% out of view!
+                2. In normal/mobile mode, `width: 200%; scale(0.5)` presents a ~1900px-2280px physical viewport to YouTube's ABR so it unlocks REAL 1080p -> 720p -> 480p instead of capping phones at 360p!
+                3. Snaps to 100% ONLY during a detected ad (`adPassThrough`) so native Skip Ad works cleanly. */}
             <iframe
               ref={ytIframeRef}
               key={`${item.videoId}-${reloadTick}`}
@@ -3173,18 +3179,35 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     win.postMessage(JSON.stringify({ event: "listening", id: widgetIdRef.current, channel: "widget" }), "*");
                     win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: widgetIdRef.current }), "*");
                     win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: widgetIdRef.current }), "*");
+                    win.postMessage(JSON.stringify({ event: "command", func: "unloadModule", args: ["captions"], id: widgetIdRef.current }), "*");
                   } catch {}
                 };
                 ping();
                 window.setTimeout(ping, 450);
               }}
-              style={{
-                position: "absolute",
-                inset: 0,
-                width: "100%",
-                height: "100%",
-                pointerEvents: allowDirectIframeAccess ? "auto" : "none",
-              }}
+              style={
+                adPassThrough
+                  ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
+                  : effectiveFullscreen
+                  ? {
+                      position: "absolute",
+                      left: 0,
+                      width: "100%",
+                      top: "-220px",
+                      height: "calc(100% + 440px)",
+                      pointerEvents: allowDirectIframeAccess ? "auto" : "none",
+                    }
+                  : {
+                      position: "absolute",
+                      top: "50%",
+                      left: "50%",
+                      width: "200%",
+                      height: "calc(200% + 560px)",
+                      transform: "translate(-50%, -50%) scale(0.5)",
+                      transformOrigin: "center center",
+                      pointerEvents: allowDirectIframeAccess ? "auto" : "none",
+                    }
+              }
               className="border-0 block"
             />
 
@@ -3552,8 +3575,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       ? isSubtitleTranslated
                         ? `${activeTranslateMeta.nativeName} (ترجمه)`
                         : formatShortSubtitleLabel(activeSubtitleTrack.label)
-                      : ytNativeCcActive
-                      ? "زیرنویس یوتیوب"
                       : `خاموش · ${activeTranslateMeta.nativeName}`}
                   </span>
                   <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
@@ -3728,10 +3749,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 type="button"
                 onClick={() => {
                   updateSubtitlesEnabled(false);
-                  if (ytNativeCcActive) {
-                    sendYtCommand("unloadModule", ["captions"]);
-                    setYtNativeCcActive(false);
-                  }
+                  killYtNativeCaptions();
                   setSettingsPanel("root");
                 }}
                 className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between"
@@ -3753,10 +3771,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       key={`${tr.code}_${tr.isAuto ? "a" : "m"}`}
                       type="button"
                       onClick={() => {
-                        if (ytNativeCcActive) {
-                          sendYtCommand("unloadModule", ["captions"]);
-                          setYtNativeCcActive(false);
-                        }
+                        killYtNativeCaptions();
                         setSelectedSubCode(tr.code);
                         updateSubtitlesEnabled(true);
                         setSettingsPanel("root");
@@ -3773,23 +3788,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     </button>
                   );
                 })
-              ) : useOfficialEmbed ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    sendYtCommand("loadModule", ["captions"]);
-                    if (translateLang && translateLang !== "off") {
-                      sendYtCommand("setOption", ["captions", "track", { languageCode: translateLang }]);
-                    }
-                    sendYtCommand("setOption", ["captions", "reload", true]);
-                    setYtNativeCcActive(true);
-                    setSettingsPanel("root");
-                  }}
-                  className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2"
-                >
-                  <span>زیرنویس خودکار یوتیوب</span>
-                  {ytNativeCcActive && <Check className="w-4 h-4 text-accent shrink-0" />}
-                </button>
               ) : (
                 <div className="px-3.5 py-3 text-[11px] text-white/55 text-center">
                   زیرنویسی برای این ویدیو موجود نیست.
