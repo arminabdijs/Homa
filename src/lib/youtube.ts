@@ -1878,6 +1878,39 @@ export async function fetchYouTubePlaylistItems(
 /* =========================================================================
    6. PLAYABLE STREAM RESOLUTION (Cached 4 min, Zero Dead-Wait!)
    ========================================================================= */
+export function getCachedYouTubeAudioStream(
+  videoId: string,
+  userProxyUrl?: string
+): ResolvedYouTubeStream | null {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  if (!videoId || !proxy) return null;
+  const hitA = cacheGet<ResolvedYouTubeStream>(`stream:${videoId}:${proxy}:a`);
+  if (hitA && (hitA.audioUrl || hitA.videoUrl || hitA.hlsUrl)) return hitA;
+  const hitV = cacheGet<ResolvedYouTubeStream>(`stream:${videoId}:${proxy}:v`);
+  if (hitV && (hitV.audioUrl || hitV.videoUrl || hitV.hlsUrl)) return hitV;
+  return null;
+}
+
+const inflightAudioPrefetch = new Set<string>();
+
+export function prefetchYouTubeAudioStream(
+  videoId: string,
+  playlistId: string | undefined,
+  userProxyUrl?: string
+): void {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  if (!videoId || !proxy) return;
+  if (getCachedYouTubeAudioStream(videoId, userProxyUrl)) return;
+  const key = `${videoId}:${proxy}`;
+  if (inflightAudioPrefetch.has(key)) return;
+  inflightAudioPrefetch.add(key);
+  resolveYouTubePlayable(videoId, playlistId, "proxy", userProxyUrl, false, true)
+    .catch(() => {})
+    .finally(() => {
+      inflightAudioPrefetch.delete(key);
+    });
+}
+
 export async function resolveYouTubePlayable(
   videoId: string,
   playlistId: string | undefined,
@@ -1913,7 +1946,7 @@ export async function resolveYouTubePlayable(
     try {
       const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
         `${proxy}/api/streams/${encodeURIComponent(videoId)}?${new URLSearchParams({ ...(bypassCache ? { fresh: "1" } : {}), ...(preferAudioOnly ? { audio: "1" } : {}) }).toString()}`,
-        6500
+        4200
       );
       if (d?.videoUrl || d?.audioUrl || d?.hlsUrl) {
         const out: ResolvedYouTubeStream = {

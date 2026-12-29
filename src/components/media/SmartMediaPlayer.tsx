@@ -47,6 +47,7 @@ import {
   fetchYouTubeCaptions,
   formatDuration,
   getFastThumbnailUrl,
+  prefetchYouTubeAudioStream,
   resolveYouTubePlayable,
   type ResolvedYouTubeStream,
   type SubtitleCue,
@@ -753,7 +754,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const userUnlockedAudioRef = useRef<boolean>(false);
   const [startupNeedsTap, setStartupNeedsTap] = useState<boolean>(false);
   const [startupBypassed, setStartupBypassed] = useState<boolean>(false);
-  const [startupRevealMode, setStartupRevealMode] = useState<boolean>(false);
   const startupTapTimerRef = useRef<number | null>(null);
   const bufUnstickTimerRef = useRef<number | null>(null);
   const bufUnstickCountRef = useRef<number>(0);
@@ -1089,7 +1089,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setAdDurationSec(0);
     setStartupNeedsTap(false);
     setStartupBypassed(false);
-    setStartupRevealMode(false);
     bufUnstickCountRef.current = 0;
     if (bufUnstickTimerRef.current) { window.clearTimeout(bufUnstickTimerRef.current); bufUnstickTimerRef.current = null; }
     if (startupTapTimerRef.current) { window.clearTimeout(startupTapTimerRef.current); startupTapTimerRef.current = null; }
@@ -1163,17 +1162,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           warmIframeVidRef.current = vid;
           startBuffering(10000, 120);
           sendYtCommand("loadVideoById", [{ videoId: vid, startSeconds: resumeStartRef.current || 0 }]);
-          sendYtCommand("playVideo");
           killYtNativeCaptions();
-          if (isMobileTouchDevice) {
-            window.setTimeout(() => {
-              if (!hasRealVideoStartedRef.current && !adActiveRef.current && (stateRef.current === -1 || stateRef.current === 5)) {
-                sendYtCommand("mute");
-                sendYtCommand("playVideo");
-                setAutoplayMutedFallback(true);
-              }
-            }, 650);
-          }
         } else if (warmIframeVidRef.current && warmIframeVidRef.current !== vid) {
           prevWarmVidRef.current = "";
           warmSwitchStartedAtRef.current = 0;
@@ -1467,7 +1456,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     let adPeakCurLocal = 0;
     let adEnteredAtLocal = 0;
     let adKnownDurLocal = 0;
-    let lastLoadedFracLocal = 0;
+    let lastLoadedFracLocal = -1;
 
     const sendHandshake = () => {
       const win = ytIframeRef.current?.contentWindow;
@@ -1513,8 +1502,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (mpPlaybackRate && mpPlaybackRate !== 1) {
           sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
         }
-        // Let URL `autoplay=1` boot natively without fighting a duplicate `playVideo()` during `start=N` seek!
-        // Only nudge after 1100ms if player is STILL unstarted (-1) or cued (5).
+        // Let URL `autoplay=1` boot natively without fighting a duplicate command during initial buffer!
+        // Only nudge after 1600ms if player is STILL strictly unstarted (-1) or cued (5).
         if (mpPlayingRef.current) {
           if (autoplayFallbackTimerRef.current) window.clearTimeout(autoplayFallbackTimerRef.current);
           autoplayFallbackTimerRef.current = window.setTimeout(() => {
@@ -1525,11 +1514,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               !adActiveRef.current &&
               (stateRef.current === -1 || stateRef.current === 5)
             ) {
-              sendYtCommand("mute");
+              if (isMobileTouchDevice) {
+                sendYtCommand("mute");
+                setAutoplayMutedFallback(true);
+              }
               sendYtCommand("playVideo");
-              setAutoplayMutedFallback(true);
             }
-          }, 1100);
+          }, 1600);
         }
         return;
       }
@@ -1558,7 +1549,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setHasRealVideoStarted(true);
           setStartupNeedsTap(false);
           setStartupBypassed(false);
-          setStartupRevealMode(false);
           if (startupTapTimerRef.current) { window.clearTimeout(startupTapTimerRef.current); startupTapTimerRef.current = null; }
           prevWarmVidRef.current = "";
           stopBuffering();
@@ -1567,7 +1557,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           window.setTimeout(killYtNativeCaptions, 1200);
           window.setTimeout(killYtNativeCaptions, 3000);
           if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
-          if (item.videoId) onPlaybackStartedRef.current?.(item.videoId);
+          if (item.videoId) {
+            onPlaybackStartedRef.current?.(item.videoId);
+            const warmVid = item.videoId;
+            const warmPl = item.playlistId;
+            window.setTimeout(() => {
+              if (warmIframeVidRef.current === warmVid) {
+                prefetchYouTubeAudioStream(warmVid, warmPl, ytProxyUrl);
+              }
+            }, 3500);
+          }
 
         }
         if (item.videoId && !reportedStartRef.current) {
@@ -1739,13 +1738,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               (!hasRealStartedLocal && knownMainDur <= 0 && reportedDur <= 65 && info.videoData?.isAd !== false))
         );
 
-        // 3. Surgical Pre-Roll IMA Ad Signature (uses PERSISTENT `lastLoadedFracLocal`!):
-        //    During pre-roll ads, YouTube emits `videoLoadedFraction: 0` ONCE and then omits it on subsequent ticks while `currentTime` advances!
+        // 3. Surgical Pre-Roll IMA Ad Signature:
+        //    ONLY triggers when YouTube EXPLICITLY emitted `videoLoadedFraction === 0` (NOT `-1` unset!) while playing past 0.45s!
         const isZeroLoadedPreRollAd = Boolean(
           !hasRealStartedLocal &&
             pState === 1 &&
-            loadedFrac < 0.0005 &&
-            reportedCur > 0.25 &&
+            loadedFrac === 0 &&
+            reportedCur > 0.45 &&
             reportedCur < 120 &&
             !(knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 3)
         );
@@ -1864,8 +1863,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               lastMainTimeRef.current = reportedCur;
             }
 
-            // ONLY confirm real playback when YouTube is genuinely in state 1 (PLAYING), NOT an ad, AND main video has buffered (`lastLoadedFracLocal > 0.0005` or past 2s)!
-            if (pState === 1 && !isShortAdDuration && !isZeroLoadedPreRollAd && (lastLoadedFracLocal > 0.0005 || reportedCur > 65)) {
+            // Confirm real playback IMMEDIATELY on frame #1 when state === 1 and NOT an ad (zero waiting for loadedFrac!)
+            if (pState === 1 && !isShortAdDuration && !isZeroLoadedPreRollAd && (lastLoadedFracLocal !== 0 || reportedCur > 65)) {
               const validResumePos =
                 resumeStartRef.current <= 5 || reportedCur >= Math.max(1, resumeStartRef.current - 3);
               const smoothAdvance =
@@ -2100,46 +2099,44 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   }, [reloadNonce]);
 
   // Automatic Black-Screen Stall Guard:
-  // If official embed loads but stays frozen at 0:00 (e.g. stalled pre-roll ad or network hang),
-  // nudges playVideo at 3s and reveals a 1-click Rescue/Relay pill at 5.5s so you're NEVER stuck on black!
+  // Keeps YouTube's chrome 100% clipped at ALL times (never unclips during normal loading!)
   useEffect(() => {
     if (!useOfficialEmbed || !ytIframeLoaded || hasRealVideoStarted || isAdPlaying || embedErrorCode !== null || pipActive) {
       setStalledBlackScreen(false);
-      if (hasRealVideoStarted || isAdPlaying) setStartupRevealMode(false);
       if (stallTimerRef.current) {
         window.clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
       }
       return;
     }
-    // 1. At 950ms: if still unstarted/cued, nudge muted autoplay once
+    // 1. At 2.2s: if still strictly unstarted (-1) or cued (5), gently nudge playback (mute ONLY on mobile!)
     const nudgeId = window.setTimeout(() => {
       if (!hasRealVideoStartedRef.current && !adActiveRef.current && (stateRef.current === -1 || stateRef.current === 5)) {
-        sendYtCommand("mute");
+        if (isMobileTouchDevice) {
+          sendYtCommand("mute");
+          setAutoplayMutedFallback(true);
+        }
         sendYtCommand("playVideo");
-        setAutoplayMutedFallback(true);
+        // If browser STILL refuses autoplay after another 2.2s, show Madar's OWN clean Play button (never YouTube's chrome!)
+        if (startupTapTimerRef.current) window.clearTimeout(startupTapTimerRef.current);
+        startupTapTimerRef.current = window.setTimeout(() => {
+          startupTapTimerRef.current = null;
+          if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
+            setStartupNeedsTap(true);
+          }
+        }, 2200);
       }
-    }, 950);
+    }, 2200);
 
-    // 2. At 1650ms: if real main video STILL hasn't confirmed start (e.g. stealth pre-roll IMA ad playing at state=-1 OR mobile tap needed!),
-    //    AUTOMATICALLY DROP THE STARTUP CURTAIN & ENTER `startupRevealMode` (unclipped 100%x100% + top Ad/Fullscreen bar)!
-    //    -> NEVER leaves the poster thumbnail blocking a playing ad!
-    const revealId = window.setTimeout(() => {
-      if (!hasRealVideoStartedRef.current && !adActiveRef.current) {
-        setStartupRevealMode(true);
-      }
-    }, 1650);
-
-    // 3. At 11s: only show rescue pill if STILL stalled at 0:00 and not playing
+    // 2. At 12s: only if truly stalled on network, show clean Retry / Relay inside Madar's curtain (still zero YouTube UI!)
     stallTimerRef.current = window.setTimeout(() => {
       if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1) {
         setStalledBlackScreen(true);
       }
-    }, 11000);
+    }, 12000);
 
     return () => {
       window.clearTimeout(nudgeId);
-      window.clearTimeout(revealId);
       if (startupTapTimerRef.current) { window.clearTimeout(startupTapTimerRef.current); startupTapTimerRef.current = null; }
       if (stallTimerRef.current) {
         window.clearTimeout(stallTimerRef.current);
@@ -2640,7 +2637,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
 
   // Only unclip iframe during an active/paused ad or manual mode — ZERO startup resize = ZERO black screen!
-  const adPassThrough = Boolean(useOfficialEmbed && (isAdPlaying || isAdPaused || startupRevealMode));
+  const adPassThrough = Boolean(useOfficialEmbed && (isAdPlaying || isAdPaused));
 
   useEffect(() => {
     if (compact) return;
@@ -3499,7 +3496,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       startupTapTimerRef.current = window.setTimeout(() => {
                         startupTapTimerRef.current = null;
                         if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
-                          setStartupBypassed(true);
+                          sendYtCommand("mute");
+                          sendYtCommand("playVideo");
+                          setAutoplayMutedFallback(true);
                         }
                       }, 900);
                     }}
@@ -3524,7 +3523,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
             {/* MADAR INTEGRATED CINEMA AD HUD:
                 Native YouTube-style amber ad indicator + 5s Skip countdown right above the unobstructed native Skip Ad button! */}
-            {(isAdPlaying || isAdPaused || startupRevealMode) && (
+            {(isAdPlaying || isAdPaused) && (
               <>
                 {/* Complete Madar Ad Control Bar (Top Edge — NEVER blocks YouTube's bottom-right Skip button!):
                     Includes Fullscreen, Mute/Unmute, 1-Tap Ad-Free Relay & Return to Madar Player! */}
@@ -3549,7 +3548,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         adActiveRef.current = false;
                         setIsAdPlaying(false);
                         setIsAdPaused(false);
-                        setStartupRevealMode(false);
                         setHasRealVideoStarted(true);
                       }}
                       className="h-7.5 px-2.5 rounded-full bg-black/78 hover:bg-white/20 backdrop-blur-md border border-white/20 text-white text-[10.5px] font-bold shadow-lg transition"

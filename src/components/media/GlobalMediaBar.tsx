@@ -3,7 +3,13 @@ import type HlsType from "hls.js";
 import { Headphones, Loader2, Maximize2, Pause, Play, SkipBack, SkipForward, X, Youtube } from "lucide-react";
 import clsx from "clsx";
 import { getLocalMediaUrl } from "../../lib/mediaVault";
-import { buildDirectEmbedUrl, formatDuration, getFastThumbnailUrl, resolveYouTubePlayable } from "../../lib/youtube";
+import {
+  buildDirectEmbedUrl,
+  formatDuration,
+  getCachedYouTubeAudioStream,
+  getFastThumbnailUrl,
+  resolveYouTubePlayable,
+} from "../../lib/youtube";
 import { getBidiTextClasses } from "../../lib/textDir";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
@@ -25,13 +31,16 @@ const GlobalMediaBarInner: React.FC = () => {
   const hlsRef = useRef<HlsType | null>(null);
   const widgetIdRef = useRef<number>(_bgEmbedWidgetId++);
   const lastSavedSecRef = useRef<number>(0);
+  const liveSecRef = useRef<number>(mp.currentTime || 0);
   const embedStartSecRef = useRef<number>(0);
+  const mpPlayingRef = useRef<boolean>(mp.playing);
+  mpPlayingRef.current = mp.playing;
 
   const [bgSrc, setBgSrc] = useState<string>("");
   const [bgHlsUrl, setBgHlsUrl] = useState<string>("");
   const [useEmbedBg, setUseEmbedBg] = useState<boolean>(false);
   const [embedReady, setEmbedReady] = useState<boolean>(false);
-  const [resolvingAudio, setResolvingAudio] = useState<boolean>(false);
+  const [connectingBg, setConnectingBg] = useState<boolean>(false);
   const [bgActive, setBgActive] = useState<boolean>(false);
   const item = mp.activeItem;
 
@@ -43,32 +52,28 @@ const GlobalMediaBarInner: React.FC = () => {
     } catch {}
   };
 
-  // Fallback to hidden YouTube Embed background player (100% success rate across ALL tabs!)
-  const activateHiddenEmbedFallback = (autoPlay: boolean) => {
-    if (!item?.videoId) return;
-    embedStartSecRef.current = Math.max(0, Math.floor(mp.currentTime || 0));
-    setBgSrc("");
-    setBgHlsUrl("");
-    setEmbedReady(false);
-    setUseEmbedBg(true);
-    if (autoPlay) setMediaPlaying(true);
-  };
-
-  // Dual-Engine Background Stream Resolver:
-  // Engine 1: Native <audio>/HLS via Worker (Lock-Screen survival!)
-  // Engine 2: Instant hidden YouTube Embed fallback (zero failures across all tabs!)
-  const resolveStreamForItem = async (autoPlay: boolean) => {
+  // Start INSTANT background playback (< 0.5s):
+  // 1) If Lock-Screen native audio stream is already warm-cached -> use native <audio> immediately (0ms!)
+  // 2) Otherwise -> start Hidden Embed IMMEDIATELY (zero 6s spinner!) AND silently upgrade to native <audio> in parallel!
+  const startInstantBackground = (autoPlay: boolean) => {
     if (!item) return;
+    liveSecRef.current = mp.currentTime || liveSecRef.current || 0;
+
     if (item.kind === "local-audio" || item.kind === "local-video") {
-      const u = await getLocalMediaUrl(item.localBlobKey || "");
-      if (u) {
-        setUseEmbedBg(false);
-        setBgHlsUrl("");
-        setBgSrc(u);
-        if (autoPlay) setMediaPlaying(true);
-      }
+      setConnectingBg(true);
+      getLocalMediaUrl(item.localBlobKey || "")
+        .then((u) => {
+          if (u) {
+            setUseEmbedBg(false);
+            setBgHlsUrl("");
+            setBgSrc(u);
+            if (autoPlay) setMediaPlaying(true);
+          }
+        })
+        .finally(() => setConnectingBg(false));
       return;
     }
+
     if (item.kind === "audio-url" || item.kind === "video-url") {
       setUseEmbedBg(false);
       setBgHlsUrl("");
@@ -76,88 +81,76 @@ const GlobalMediaBarInner: React.FC = () => {
       if (autoPlay) setMediaPlaying(true);
       return;
     }
+
     if (item.kind === "youtube" && item.videoId) {
-      setResolvingAudio(true);
-      try {
-        const res = await resolveYouTubePlayable(
-          item.videoId,
-          item.playlistId,
-          "proxy",
-          settings.ytProxyUrl,
-          false,
-          true
-        );
-        if (res.audioUrl || res.videoUrl) {
-          setUseEmbedBg(false);
-          setBgHlsUrl("");
-          setBgSrc(res.audioUrl || res.videoUrl || "");
-          if (autoPlay) setMediaPlaying(true);
-        } else if (res.hlsUrl) {
-          setUseEmbedBg(false);
-          setBgSrc("");
-          setBgHlsUrl(res.hlsUrl);
-          if (autoPlay) setMediaPlaying(true);
-        } else {
-          // Seamless Engine 2 fallback (NEVER shows error!)
-          activateHiddenEmbedFallback(autoPlay);
-        }
-      } catch {
-        activateHiddenEmbedFallback(autoPlay);
-      } finally {
-        setResolvingAudio(false);
+      const vid = item.videoId;
+      const cached = getCachedYouTubeAudioStream(vid, settings.ytProxyUrl);
+      if (cached && (cached.audioUrl || cached.videoUrl)) {
+        setUseEmbedBg(false);
+        setBgHlsUrl("");
+        setBgSrc(cached.audioUrl || cached.videoUrl || "");
+        setConnectingBg(false);
+        if (autoPlay) setMediaPlaying(true);
+        return;
       }
+      if (cached && cached.hlsUrl) {
+        setUseEmbedBg(false);
+        setBgSrc("");
+        setBgHlsUrl(cached.hlsUrl);
+        setConnectingBg(false);
+        if (autoPlay) setMediaPlaying(true);
+        return;
+      }
+
+      // INSTANT START via Hidden Embed (0ms wait — user hears audio right away!)
+      embedStartSecRef.current = Math.max(0, Math.floor(liveSecRef.current || 0));
+      setBgSrc("");
+      setBgHlsUrl("");
+      setEmbedReady(false);
+      setConnectingBg(true);
+      setUseEmbedBg(true);
+      if (autoPlay) setMediaPlaying(true);
+
+      // Silent parallel background upgrade to native Lock-Screen <audio> (completely non-blocking!)
+      resolveYouTubePlayable(vid, item.playlistId, "proxy", settings.ytProxyUrl, false, true)
+        .then((res) => {
+          if (usePlannerStore.getState().mediaPlayer.activeItem?.videoId !== vid) return;
+          if (res.audioUrl || res.videoUrl) {
+            setBgHlsUrl("");
+            setBgSrc(res.audioUrl || res.videoUrl || "");
+          } else if (res.hlsUrl) {
+            setBgSrc("");
+            setBgHlsUrl(res.hlsUrl);
+          }
+        })
+        .catch(() => {});
     }
   };
 
-  // Reset & auto-resolve when active item changes
+  // Seamless auto-start when user leaves YouTube tab while video was playing
   useEffect(() => {
     setBgSrc("");
     setBgHlsUrl("");
     setUseEmbedBg(false);
     setEmbedReady(false);
     setBgActive(false);
+    setConnectingBg(false);
+    liveSecRef.current = mp.currentTime || 0;
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
     }
     if (!item) return;
-    let cancelled = false;
 
     if (item.kind === "local-audio" || item.kind === "local-video") {
       getLocalMediaUrl(item.localBlobKey || "").then((u) => {
-        if (!cancelled && u) setBgSrc(u);
+        if (u) setBgSrc(u);
       });
     } else if (item.kind === "audio-url" || item.kind === "video-url") {
       setBgSrc(item.url || "");
     } else if (item.kind === "youtube" && item.videoId && mp.playing) {
-      // User left YouTube tab while video was playing -> seamlessly continue in background!
-      setResolvingAudio(true);
-      resolveYouTubePlayable(item.videoId, item.playlistId, "proxy", settings.ytProxyUrl, false, true)
-        .then((res) => {
-          if (cancelled) return;
-          if (res.audioUrl || res.videoUrl) {
-            setBgSrc(res.audioUrl || res.videoUrl || "");
-          } else if (res.hlsUrl) {
-            setBgHlsUrl(res.hlsUrl);
-          } else {
-            embedStartSecRef.current = Math.max(0, Math.floor(mp.currentTime || 0));
-            setUseEmbedBg(true);
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            embedStartSecRef.current = Math.max(0, Math.floor(mp.currentTime || 0));
-            setUseEmbedBg(true);
-          }
-        })
-        .finally(() => {
-          if (!cancelled) setResolvingAudio(false);
-        });
+      startInstantBackground(true);
     }
-
-    return () => {
-      cancelled = true;
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item?.id, item?.videoId, settings.ytProxyUrl]);
 
@@ -188,7 +181,7 @@ const GlobalMediaBarInner: React.FC = () => {
         return;
       }
       ping();
-    }, 250);
+    }, 200);
 
     const onMsg = (ev: MessageEvent) => {
       if (!ev.origin || !ev.origin.includes("youtube.com")) return;
@@ -204,14 +197,16 @@ const GlobalMediaBarInner: React.FC = () => {
 
       if (msg.event === "onReady") {
         setEmbedReady(true);
+        setConnectingBg(false);
         sendBgYtCmd("setVolume", [Math.round((mp.volume || 0.85) * 100)]);
         sendBgYtCmd("setPlaybackRate", [Math.min(2, mp.playbackRate || 1)]);
-        if (mp.playing) sendBgYtCmd("playVideo");
+        if (mpPlayingRef.current) sendBgYtCmd("playVideo");
         return;
       }
 
       if (msg.event === "onStateChange" && typeof msg.info === "number") {
         if (msg.info === 1) {
+          setConnectingBg(false);
           setBgActive(true);
           setMediaPlaying(true);
         } else if (msg.info === 2) {
@@ -225,9 +220,14 @@ const GlobalMediaBarInner: React.FC = () => {
 
       if (msg.event === "infoDelivery" && msg.info && typeof msg.info === "object") {
         const info = msg.info as { currentTime?: number; duration?: number; playerState?: number };
-        if (info.playerState === 1) setBgActive(true);
-        else if (info.playerState === 2) setBgActive(false);
+        if (info.playerState === 1) {
+          setConnectingBg(false);
+          setBgActive(true);
+        } else if (info.playerState === 2) {
+          setBgActive(false);
+        }
         if (typeof info.currentTime === "number" && Number.isFinite(info.currentTime) && info.currentTime > 0) {
+          liveSecRef.current = info.currentTime;
           const dur = (typeof info.duration === "number" && info.duration > 0 ? info.duration : item.durationSec) || 0;
           setMediaProgress(info.currentTime, dur);
           if (item.videoId && Math.abs(info.currentTime - lastSavedSecRef.current) >= 10) {
@@ -256,7 +256,7 @@ const GlobalMediaBarInner: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [useEmbedBg, embedReady, mp.playing, mp.volume, mp.playbackRate]);
 
-  // Engine 1B: Attach HLS audio via hls.js (or native Safari HLS)
+  // Engine 1B: Attach HLS audio via hls.js (or native Safari HLS) — seamlessly takes over from Hidden Embed on ready!
   useEffect(() => {
     if (hlsRef.current) {
       hlsRef.current.destroy();
@@ -274,30 +274,46 @@ const GlobalMediaBarInner: React.FC = () => {
         hlsRef.current = hls;
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (cancelled) return;
-          if (mp.currentTime > 1) {
-            try { el.currentTime = mp.currentTime; } catch {}
+          if (liveSecRef.current > 1) {
+            try { el.currentTime = liveSecRef.current; } catch {}
           }
-          if (mp.playing) el.play().catch(() => activateHiddenEmbedFallback(true));
+          if (mpPlayingRef.current) {
+            el.play()
+              .then(() => {
+                sendBgYtCmd("pauseVideo");
+                setUseEmbedBg(false);
+                setConnectingBg(false);
+              })
+              .catch(() => {});
+          }
         });
         hls.on(Hls.Events.ERROR, (_e, data) => {
           if (data.fatal && !cancelled) {
             hls.destroy();
             hlsRef.current = null;
-            activateHiddenEmbedFallback(mp.playing);
+            setBgHlsUrl("");
           }
         });
         hls.loadSource(bgHlsUrl);
         hls.attachMedia(el);
       } else if (el.canPlayType("application/vnd.apple.mpegurl")) {
         el.src = bgHlsUrl;
-        if (mp.currentTime > 1) {
-          const onMeta = () => {
-            try { el.currentTime = mp.currentTime; } catch {}
-            el.removeEventListener("loadedmetadata", onMeta);
-          };
-          el.addEventListener("loadedmetadata", onMeta);
-        }
-        if (mp.playing) el.play().catch(() => activateHiddenEmbedFallback(true));
+        const onMeta = () => {
+          if (liveSecRef.current > 1) {
+            try { el.currentTime = liveSecRef.current; } catch {}
+          }
+          if (mpPlayingRef.current) {
+            el.play()
+              .then(() => {
+                sendBgYtCmd("pauseVideo");
+                setUseEmbedBg(false);
+                setConnectingBg(false);
+              })
+              .catch(() => {});
+          }
+          el.removeEventListener("loadedmetadata", onMeta);
+        };
+        el.addEventListener("loadedmetadata", onMeta);
       }
     };
     bootHls().catch(() => {});
@@ -312,20 +328,25 @@ const GlobalMediaBarInner: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bgHlsUrl]);
 
-  // Engine 1A: Sync play/pause, volume, playbackRate & resume position on direct <audio>
+  // Engine 1A: Sync play/pause, volume & seamless handoff on direct `<audio>`
   useEffect(() => {
     const el = audioRef.current;
     if (!el || (!bgSrc && !bgHlsUrl)) return;
     el.volume = mp.volume;
     el.playbackRate = mp.playbackRate;
-    if (bgSrc && mp.currentTime > 1 && Math.abs(el.currentTime - mp.currentTime) > 2.5) {
-      try { el.currentTime = mp.currentTime; } catch {}
+    if (bgSrc && liveSecRef.current > 1 && Math.abs(el.currentTime - liveSecRef.current) > 2) {
+      try { el.currentTime = liveSecRef.current; } catch {}
     }
     if (mp.playing) {
-      el.play().catch(() => {
-        if (item?.kind === "youtube") activateHiddenEmbedFallback(true);
-        else setMediaPlaying(false);
-      });
+      el.play()
+        .then(() => {
+          if (useEmbedBg) {
+            sendBgYtCmd("pauseVideo");
+            setUseEmbedBg(false);
+          }
+          setConnectingBg(false);
+        })
+        .catch(() => {});
     } else {
       el.pause();
     }
@@ -354,7 +375,7 @@ const GlobalMediaBarInner: React.FC = () => {
       ms.playbackState = mp.playing && bgActive ? "playing" : "paused";
       ms.setActionHandler("play", () => {
         if (!bgSrc && !bgHlsUrl && !useEmbedBg) {
-          resolveStreamForItem(true);
+          startInstantBackground(true);
         } else if (useEmbedBg) {
           setMediaPlaying(true);
           sendBgYtCmd("playVideo");
@@ -372,12 +393,12 @@ const GlobalMediaBarInner: React.FC = () => {
       ms.setActionHandler("nexttrack", () => playNextMedia());
       ms.setActionHandler("seekbackward", (det) => {
         const offset = det?.seekOffset || 10;
-        if (useEmbedBg) sendBgYtCmd("seekTo", [Math.max(0, (mp.currentTime || 0) - offset), true]);
+        if (useEmbedBg) sendBgYtCmd("seekTo", [Math.max(0, liveSecRef.current - offset), true]);
         else if (audioRef.current) audioRef.current.currentTime = Math.max(0, audioRef.current.currentTime - offset);
       });
       ms.setActionHandler("seekforward", (det) => {
         const offset = det?.seekOffset || 10;
-        if (useEmbedBg) sendBgYtCmd("seekTo", [(mp.currentTime || 0) + offset, true]);
+        if (useEmbedBg) sendBgYtCmd("seekTo", [liveSecRef.current + offset, true]);
         else if (audioRef.current) audioRef.current.currentTime = Math.min(audioRef.current.duration || 99999, audioRef.current.currentTime + offset);
       });
       ms.setActionHandler("seekto", (det) => {
@@ -391,14 +412,13 @@ const GlobalMediaBarInner: React.FC = () => {
 
   if (!item) return null;
 
-  const isNativeLockAudio = Boolean(bgSrc || bgHlsUrl);
-  const hasEngineReady = Boolean(isNativeLockAudio || useEmbedBg);
+  const isNativeLockAudio = Boolean((bgSrc || bgHlsUrl) && !useEmbedBg);
+  const hasEngineReady = Boolean(bgSrc || bgHlsUrl || useEmbedBg);
   const titleBidi = getBidiTextClasses(item.title || "");
 
   const handleToggleBackgroundPlay = () => {
-    if (resolvingAudio) return;
     if (!hasEngineReady) {
-      resolveStreamForItem(true);
+      startInstantBackground(true);
       return;
     }
     if (useEmbedBg) {
@@ -419,8 +439,14 @@ const GlobalMediaBarInner: React.FC = () => {
     } else {
       setMediaPlaying(true);
       el?.play().catch(() => {
-        if (item.kind === "youtube") activateHiddenEmbedFallback(true);
-        else setMediaPlaying(false);
+        if (item.kind === "youtube") {
+          embedStartSecRef.current = Math.max(0, Math.floor(liveSecRef.current || 0));
+          setBgSrc("");
+          setBgHlsUrl("");
+          setUseEmbedBg(true);
+        } else {
+          setMediaPlaying(false);
+        }
       });
     }
   };
@@ -434,11 +460,16 @@ const GlobalMediaBarInner: React.FC = () => {
         playsInline
         preload="auto"
         onPlaying={() => {
+          setConnectingBg(false);
           setBgActive(true);
           setMediaPlaying(true);
+          if (useEmbedBg) {
+            sendBgYtCmd("pauseVideo");
+            setUseEmbedBg(false);
+          }
         }}
         onPause={() => {
-          setBgActive(false);
+          if (!useEmbedBg) setBgActive(false);
           const el = audioRef.current;
           if (item.videoId && el && el.currentTime > 1.5) {
             recordVideoWatchProgress(item.videoId, el.currentTime, el.duration || item.durationSec || 0);
@@ -447,6 +478,7 @@ const GlobalMediaBarInner: React.FC = () => {
         onTimeUpdate={(e) => {
           const cur = e.currentTarget.currentTime;
           const dur = e.currentTarget.duration || item.durationSec || 0;
+          liveSecRef.current = cur;
           setMediaProgress(cur, dur);
           try {
             if ("mediaSession" in navigator && typeof navigator.mediaSession.setPositionState === "function" && Number.isFinite(dur) && dur > 0) {
@@ -472,12 +504,16 @@ const GlobalMediaBarInner: React.FC = () => {
         }}
         onError={() => {
           if (bgSrc && item.kind === "youtube") {
-            activateHiddenEmbedFallback(mp.playing);
+            setBgSrc("");
+            if (!useEmbedBg) {
+              embedStartSecRef.current = Math.max(0, Math.floor(liveSecRef.current || 0));
+              setUseEmbedBg(true);
+            }
           }
         }}
       />
 
-      {/* Engine 2: Zero-Failure Hidden YouTube Embed Background Audio Fallback */}
+      {/* Engine 2: Instant Zero-Wait Hidden YouTube Embed Background Audio */}
       {useEmbedBg && bgEmbedUrl && (
         <iframe
           ref={embedIframeRef}
@@ -522,7 +558,7 @@ const GlobalMediaBarInner: React.FC = () => {
           )}
           {bgActive && (
             <span
-              title={isNativeLockAudio ? "پخش پس‌زمینه و قفل صفحه فعال است" : "پخش پس‌زمینه داخل برنامه فعال است"}
+              title={isNativeLockAudio ? "پخش پس‌زمینه و قفل صفحه فعال است" : "پخش پس‌زمینه فعال است"}
               className="absolute -bottom-1 -left-1 w-4 h-4 rounded-full bg-ok text-white flex items-center justify-center shadow ring-2 ring-surface"
             >
               <Headphones className="w-2.5 h-2.5" />
@@ -542,7 +578,7 @@ const GlobalMediaBarInner: React.FC = () => {
             )}
             {bgActive && (
               <span className="text-[10px] font-bold text-ok shrink-0">
-                {isNativeLockAudio ? "· قفل صفحه فعال" : "· پس‌زمینه فعال"}
+                {isNativeLockAudio ? "· قفل صفحه فعال" : "· در حال پخش"}
               </span>
             )}
           </div>
@@ -560,21 +596,21 @@ const GlobalMediaBarInner: React.FC = () => {
           <SkipBack className="w-4 h-4" />
         </button>
 
-        {/* ALWAYS-VISIBLE Dual-Engine Background & Lock-Screen Play/Pause Button */}
+        {/* INSTANT Background & Lock-Screen Play/Pause Button */}
         <button
           type="button"
           title={
-            resolvingAudio
-              ? "در حال اتصال پخش پس‌زمینه..."
+            connectingBg && !bgActive
+              ? "در حال شروع پخش پس‌زمینه..."
               : bgActive && mp.playing
               ? "توقف پخش پس‌زمینه"
-              : "پخش در پس‌زمینه"
+              : "پخش فوری در پس‌زمینه"
           }
           aria-label={bgActive && mp.playing ? "توقف پخش پس‌زمینه" : "پخش در پس‌زمینه"}
           onClick={handleToggleBackgroundPlay}
           className="w-9 h-9 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg inline-flex items-center justify-center shadow-sm transition active:scale-95"
         >
-          {resolvingAudio ? (
+          {connectingBg && !bgActive ? (
             <Loader2 className="w-4 h-4 animate-spin" />
           ) : bgActive && mp.playing ? (
             <Pause className="w-4 h-4" />
