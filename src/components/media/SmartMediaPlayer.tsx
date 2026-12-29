@@ -25,6 +25,7 @@ import {
   Repeat1,
   Settings,
   ShieldCheck,
+  Sparkles,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -83,7 +84,8 @@ function buildSameOriginPipUrl(videoId: string, playlistId?: string, startSec = 
   return base.toString();
 }
 
-type SettingsPanel = "root" | "speed" | "subtitles" | "subtitle-translate";
+type SettingsPanel = "root" | "speed" | "quality" | "subtitles" | "subtitle-translate";
+type PreferredQualityPref = "hd1080" | "hd720" | "large" | "medium" | "auto";
 type SubtitleSize = "sm" | "md" | "lg";
 type SubtitleBgStyle = "youtube" | "solid" | "outline";
 type SubtitleColor = "white" | "yellow" | "cyan" | "lime" | "amber" | "pink";
@@ -94,6 +96,27 @@ const SUB_SIZE_KEY = "sb_yt_sub_size_v1";
 const SUB_BG_KEY = "sb_yt_sub_bg_v1";
 const SUB_COLOR_KEY = "sb_yt_sub_color_v1";
 const SUB_BILINGUAL_KEY = "sb_yt_sub_bilingual_v1";
+const YT_QUALITY_PREF_KEY = "sb_yt_quality_pref_v1";
+
+const QUALITY_PREF_OPTIONS: Array<{ code: PreferredQualityPref; label: string; height: number }> = [
+  { code: "hd1080", label: "1080p Full HD", height: 1080 },
+  { code: "hd720", label: "720p HD", height: 720 },
+  { code: "large", label: "480p", height: 480 },
+  { code: "medium", label: "360p", height: 360 },
+  { code: "auto", label: "خودکار (هوشمند)", height: 1080 },
+];
+
+function loadSavedQualityPref(): PreferredQualityPref {
+  try {
+    const v = localStorage.getItem(YT_QUALITY_PREF_KEY) as PreferredQualityPref | null;
+    if (v && QUALITY_PREF_OPTIONS.some((o) => o.code === v)) return v;
+  } catch {}
+  return "hd1080";
+}
+
+function qualityPrefToMaxHeight(pref: PreferredQualityPref): number {
+  return QUALITY_PREF_OPTIONS.find((o) => o.code === pref)?.height ?? 1080;
+}
 
 const SUBTITLE_COLOR_PRESETS: Array<{ id: SubtitleColor; label: string; hex: string }> = [
   { id: "white", label: "سفید", hex: "#ffffff" },
@@ -181,12 +204,18 @@ function classifyResolutionTier(width?: number, height?: number): number {
   return shortSide > 0 ? 144 : 0;
 }
 
-function pickCascadeEmbedQuality(available: string[]): string {
-  if (!Array.isArray(available) || !available.length) return "hd1080";
+function pickCascadeEmbedQuality(available: string[], preferred: PreferredQualityPref = "hd1080"): string {
+  const target = preferred === "auto" ? "hd1080" : preferred;
+  if (!Array.isArray(available) || !available.length) return target;
+  const startIdx = Math.max(0, QUALITY_CASCADE_CODES.indexOf(target as (typeof QUALITY_CASCADE_CODES)[number]));
+  for (let i = startIdx; i < QUALITY_CASCADE_CODES.length; i++) {
+    const code = QUALITY_CASCADE_CODES[i];
+    if (available.includes(code)) return code;
+  }
   for (const code of QUALITY_CASCADE_CODES) {
     if (available.includes(code)) return code;
   }
-  return "hd1080";
+  return target;
 }
 
 function pickBestHlsLevel1080(levels: Array<{ width?: number; height?: number; bitrate?: number }>): number {
@@ -835,6 +864,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [fsFillMode, setFsFillMode] = useState<"ambient" | "fill">(() => {
     try { return localStorage.getItem("sb_yt_fs_fill_v5") === "ambient" ? "ambient" : "fill"; } catch { return "fill"; }
   });
+  const [qualityPref, setQualityPref] = useState<PreferredQualityPref>(() => loadSavedQualityPref());
+  const qualityPrefRef = useRef<PreferredQualityPref>(qualityPref);
+  qualityPrefRef.current = qualityPref;
+  const [reportedEmbedQuality, setReportedEmbedQuality] = useState<string>("");
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const lastPointerTypeRef = useRef<string>("mouse");
   const lastTouchAtRef = useRef<number>(0);
@@ -1022,6 +1055,52 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     sendYtCommand("unloadModule", ["cc"]);
   };
 
+  // Modern YouTube Quality Lock: uses BOTH `setPlaybackQualityRange` + `setPlaybackQuality` so ABR stays crisp in HD!
+  const applyEmbedQualityLock = (code?: string) => {
+    const pref = qualityPrefRef.current;
+    if (!code && pref === "auto") {
+      sendYtCommand("setPlaybackQualityRange", ["small", "hd1080"]);
+      sendYtCommand("setPlaybackQuality", ["default"]);
+      return;
+    }
+    const target = code || (pref === "auto" ? "hd1080" : pref);
+    sendYtCommand("setPlaybackQualityRange", [target, target]);
+    sendYtCommand("setPlaybackQuality", [target]);
+  };
+
+  const updateQualityPref = (next: PreferredQualityPref) => {
+    setQualityPref(next);
+    qualityPrefRef.current = next;
+    try { localStorage.setItem(YT_QUALITY_PREF_KEY, next); } catch {}
+    if (useOfficialEmbed) {
+      applyEmbedQualityLock(next === "auto" ? undefined : next);
+    } else if (hlsRef.current) {
+      const targetH = qualityPrefToMaxHeight(next);
+      const levels = hlsRef.current.levels || [];
+      if (next === "auto") {
+        hlsRef.current.currentLevel = -1;
+        hlsRef.current.nextLevel = -1;
+      } else if (levels.length) {
+        let bestIdx = -1;
+        let bestDiff = Infinity;
+        levels.forEach((lv, i) => {
+          const h = classifyResolutionTier(lv.width, lv.height);
+          if (h > 0 && h <= targetH && targetH - h < bestDiff) {
+            bestDiff = targetH - h;
+            bestIdx = i;
+          }
+        });
+        if (bestIdx >= 0) {
+          hlsRef.current.currentLevel = bestIdx;
+          hlsRef.current.nextLevel = bestIdx;
+          hlsRef.current.loadLevel = bestIdx;
+        }
+      }
+    }
+    const lbl = QUALITY_PREF_OPTIONS.find((o) => o.code === next)?.label || next;
+    showOsdBadge(`کیفیت: ${lbl}`);
+  };
+
   const flashGesture = (g: "play" | "pause" | "-10" | "+10" | "-5" | "+5") => {
     setGestureFlash(g);
     window.setTimeout(() => setGestureFlash((cur) => (cur === g ? null : cur)), 520);
@@ -1183,6 +1262,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
 
     setSelectedQualityUrl("");
+    setReportedEmbedQuality("");
     setPreferHls(false);
     setFallbackIdx(0);
     setLoopA(null);
@@ -1274,7 +1354,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         thumbnail: posterThumb,
         qualities: [],
         related: [],
-        embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, undefined, startEmbedMuted),
+        embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, qualityPrefRef.current, startEmbedMuted),
       });
       setLoading(false);
       if (canWarmSwitch) {
@@ -1282,7 +1362,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         warmSwitchStartedAtRef.current = Date.now();
         warmIframeVidRef.current = vid;
         startBuffering(10000, 120);
-        sendYtCommand("loadVideoById", [{ videoId: vid, startSeconds: resumeStartRef.current || 0 }]);
+        const sugQ = qualityPrefRef.current === "auto" ? "hd1080" : qualityPrefRef.current;
+        sendYtCommand("loadVideoById", [{ videoId: vid, startSeconds: resumeStartRef.current || 0, suggestedQuality: sugQ }]);
+        applyEmbedQualityLock(qualityPrefRef.current === "auto" ? undefined : sugQ);
         killYtNativeCaptions();
       } else if (warmIframeVidRef.current && warmIframeVidRef.current !== vid) {
         prevWarmVidRef.current = "";
@@ -1433,6 +1515,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         .then((tracks) => {
           if (tracks.length > 0 && warmIframeVidRef.current === vid) {
             setSubtitleTracks((prev) => (prev.length ? prev : tracks));
+            setCaptionsFetched(true);
           }
         })
         .catch(() => {});
@@ -1607,7 +1690,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       item.playlistId,
       true,
       resumeStartRef.current,
-      undefined,
+      qualityPrefRef.current,
       shouldStartMuted,
       useNoCookieEmbed
     );
@@ -1634,6 +1717,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     let adEnteredAtLocal = 0;
     let adKnownDurLocal = 0;
     let lastLoadedFracLocal = -1;
+    let bufferedMainExitTicks = 0;
 
     const sendHandshake = () => {
       const win = ytIframeRef.current?.contentWindow;
@@ -1676,6 +1760,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         setYtBridgeReady(true);
         setYtIframeLoaded(true);
         killYtNativeCaptions();
+        applyEmbedQualityLock();
         if (muted || (startEmbedMuted && !userUnlockedAudioRef.current)) sendYtCommand("mute");
         if (mpPlaybackRate && mpPlaybackRate !== 1) {
           sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
@@ -1768,33 +1853,26 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         lastHandledStateLocal = st;
         stateRef.current = st;
         setYtPlayerState(st);
-        // Mid-roll ad transition: YouTube emits -1 (unstarted) mid-video right before an ad plays!
-        if (st === -1 && hasRealStartedLocal && !adActiveRef.current && Date.now() - lastSeekAtRef.current > 2500) {
-          adActiveRef.current = true;
-          adEnteredAtLocal = Date.now();
-          adPeakCurLocal = 0;
-          adKnownDurLocal = 0;
-          adLastInfoTickRef.current = Date.now();
-          setAdElapsedSec(0);
-          setAdDurationSec(0);
-          setIsAdPlaying(true);
+        // NEVER trigger ad mode on a bare `st === -1` blip (quality switches & stream reconnects also emit -1!)
+        // Real ads are confirmed cleanly in `infoDelivery` with hysteresis so the iframe NEVER flaps or tears!
+        if (st === -1) {
           return;
         }
         if (st === 3) {
-          // Real YouTube BUFFERING -> show sleek ring loader + 6.5s mobile DASH unstick nudge (max 2x per video)
+          // Real YouTube BUFFERING -> show sleek ring loader (11s emergency unstick so 1080p HD upgrade buffers smoothly!)
           if (!adActiveRef.current) {
-            startBuffering(15000, 250);
-            if (hasRealStartedLocal && bufUnstickCountRef.current < 2) {
+            startBuffering(18000, 320);
+            if (hasRealStartedLocal && bufUnstickCountRef.current < 1) {
               if (bufUnstickTimerRef.current) window.clearTimeout(bufUnstickTimerRef.current);
               bufUnstickTimerRef.current = window.setTimeout(() => {
                 bufUnstickTimerRef.current = null;
                 if (stateRef.current === 3 && !adActiveRef.current && mpPlayingRef.current) {
                   bufUnstickCountRef.current++;
-                  const resumeAt = Math.max(0, curTimeRef.current + 0.08);
+                  const resumeAt = Math.max(0, curTimeRef.current + 0.05);
                   sendYtCommand("seekTo", [resumeAt, true]);
                   sendYtCommand("playVideo");
                 }
-              }, 6500);
+              }, 11000);
             }
           }
           return;
@@ -1855,6 +1933,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
       };
 
+      if (msg.event === "onPlaybackQualityChange" && typeof msg.info === "string") {
+        setReportedEmbedQuality(msg.info);
+        return;
+      }
+
       if (msg.event === "onStateChange" && typeof msg.info === "number") {
         handleState(msg.info);
         return;
@@ -1878,12 +1961,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           stateRef.current = info.playerState;
           setYtPlayerState(info.playerState);
         }
+        if (typeof info.playbackQuality === "string" && info.playbackQuality) {
+          setReportedEmbedQuality((prev) => (prev === info.playbackQuality ? prev : info.playbackQuality!));
+        }
         if (Array.isArray(info.availableQualityLevels) && info.availableQualityLevels.length > 0 && !adActiveRef.current) {
-          const bestCode = pickCascadeEmbedQuality(info.availableQualityLevels);
+          const bestCode = pickCascadeEmbedQuality(info.availableQualityLevels, qualityPrefRef.current);
           if (bestCode && bestCode !== bestCascadeCodeLocal) {
             bestCascadeCodeLocal = bestCode;
-            if (hasRealStartedLocal) {
-              sendYtCommand("setPlaybackQuality", [bestCode]);
+            if (hasRealStartedLocal && qualityPrefRef.current !== "auto") {
+              applyEmbedQualityLock(bestCode);
             }
           }
         }
@@ -1925,81 +2011,88 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             (typeof info.videoUrl === "string" && info.videoUrl.includes("watch?v=") && item.videoId && !info.videoUrl.includes(item.videoId))
         );
 
-        // 2. Short ad duration (handles both regular videos & livestreams/unknown-duration videos up to 120s skippable ads!)
+        // 2. Short ad duration (strictly gated so a normal short video or leaked main duration never misfires!)
         const isShortAdDuration = Boolean(
           reportedDur > 0 &&
-            reportedDur <= 120 &&
-            (reportedCur < 0 || reportedCur <= Math.max(65, reportedDur + 2)) &&
-            ((knownMainDur > 85 && Math.abs(reportedDur - knownMainDur) > 20) ||
-              (!hasRealStartedLocal && knownMainDur <= 0 && reportedDur <= 65 && info.videoData?.isAd !== false))
+            reportedDur <= 65 &&
+            (reportedCur < 0 || reportedCur <= reportedDur + 1.5) &&
+            ((knownMainDur > 85 && Math.abs(reportedDur - knownMainDur) > 25) ||
+              (!hasRealStartedLocal && knownMainDur <= 0 && loadedFrac === 0 && info.videoData?.isAd !== false))
         );
 
-        // 3. Zero-Dead-Zone Pre-Roll IMA Ad Signature:
-        //    YouTube IMA ads keep `videoLoadedFraction === 0` while playing (`pState === 1`) and often report `duration === 0` or `<= 65s`!
-        //    Partition cleanly: long main video (`reportedDur > 65`) OR known-short main video -> Real Video;
-        //    everything else playing with `loadedFrac === 0` & `reportedCur > 0.3s` -> Real Pre-Roll Ad (immediately unclips iframe so user SEES the ad & Skip Ad button!)
-        const isMainLongVideo = Boolean(
-          reportedDur > 65 && (knownMainDur <= 0 || Math.abs(reportedDur - knownMainDur) <= Math.max(25, knownMainDur * 0.2))
-        );
+        // 3. Pre-Roll IMA Ad Signature:
+        //    YouTube IMA ads keep `videoLoadedFraction === 0` while playing (`pState === 1`), even when `info.duration` leaks main video length!
         const isKnownShortMainVideo = Boolean(
-          knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 3
+          knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 3 && loadedFrac > 0.005
+        );
+        const isMainLongVideo = Boolean(
+          loadedFrac > 0.005 &&
+            reportedDur > 65 &&
+            (knownMainDur <= 0 || Math.abs(reportedDur - knownMainDur) <= Math.max(25, knownMainDur * 0.2))
         );
         const isZeroLoadedPreRollAd = Boolean(
           !hasRealStartedLocal &&
             pState === 1 &&
             loadedFrac === 0 &&
-            reportedCur > 0.3 &&
-            reportedCur < 120 &&
-            !isMainLongVideo &&
+            reportedCur > 0.45 &&
+            reportedCur < 95 &&
             !isKnownShortMainVideo
         );
 
-        // 4. Mid-roll ad sudden reset to 0s without user seek
+        // 4. Mid-roll ad sudden reset to 0s without user seek (MUST also have `loadedFrac === 0` or short ad duration!)
         const isMidRollReset = Boolean(
           hasRealStartedLocal &&
             !adActiveRef.current &&
-            lastMainTimeRef.current > 10 &&
+            lastMainTimeRef.current > 12 &&
             reportedCur >= 0 &&
-            reportedCur < 2.5 &&
-            Date.now() - lastSeekAtRef.current > 2500
+            reportedCur < 2.0 &&
+            Date.now() - lastSeekAtRef.current > 3000 &&
+            (loadedFrac === 0 || (reportedDur > 0 && reportedDur <= 65 && knownMainDur > 85))
         );
 
+        const adElapsedMs = adEnteredAtLocal > 0 ? Date.now() - adEnteredAtLocal : 0;
+
         if (explicitAdSignal || isShortAdDuration || isZeroLoadedPreRollAd || isMidRollReset) {
+          bufferedMainExitTicks = 0;
           detectedAd = true;
         } else if (adActiveRef.current) {
-          // RELIABLE AD-EXIT SIGNALS (NEVER exits falsely just because `deliveredVid === item.videoId`!):
-          const explicitAdEnded = info.videoData?.isAd === false || info.adState === 0;
+          // HYSTERESIS-LOCKED AD-EXIT (ZERO PING-PONG!):
+          // NEVER exit ad mode while `loadedFrac === 0` on a leaked `reportedDur > 120`!
+          const hasMainBuffer = loadedFrac > 0.005;
+          const explicitAdEnded = Boolean(
+            (info.videoData?.isAd === false || info.adState === 0) && (hasMainBuffer || adElapsedMs > 1200)
+          );
           const durBackToMain = Boolean(
-            reportedDur > 120 ||
-              (reportedDur > 65 && (knownMainDur <= 0 || Math.abs(reportedDur - knownMainDur) <= Math.max(25, knownMainDur * 0.18))) ||
-              (knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 2 && loadedFrac > 0.01)
+            hasMainBuffer &&
+              adElapsedMs > 1000 &&
+              (reportedDur > 120 ||
+                (reportedDur > 65 && (knownMainDur <= 0 || Math.abs(reportedDur - knownMainDur) <= Math.max(25, knownMainDur * 0.18))) ||
+                (knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 2))
           );
           const curBackToMain = Boolean(
-            reportedCur > Math.max(adKnownDurLocal + 2, 65) ||
-              (lastMainTimeRef.current > 12 && reportedCur >= lastMainTimeRef.current - 3)
+            hasMainBuffer &&
+              (reportedCur > Math.max(adKnownDurLocal + 3, 65) ||
+                (lastMainTimeRef.current > 12 && reportedCur >= lastMainTimeRef.current - 3))
           );
-          // Pre-roll ad skipped or ended -> currentTime resets to 0:00 and real main video buffers (`loadedFrac > 0.01`)!
           const preRollSkippedToStart = Boolean(
-            adPeakCurLocal >= 2.5 &&
+            hasMainBuffer &&
+              adPeakCurLocal >= 2.0 &&
               reportedCur >= 0 &&
-              reportedCur < 1.8 &&
-              reportedCur < adPeakCurLocal - 2 &&
-              loadedFrac > 0.01
+              reportedCur < 2.0 &&
+              reportedCur < adPeakCurLocal - 1.5
           );
-          // Self-heal if a mid-roll `-1` state turned out to be a brief reconnect with no ad
-          const falseMidRollHeal = Boolean(
-            adPeakCurLocal < 0.5 &&
-              Date.now() - adEnteredAtLocal > 1800 &&
-              pState === 1 &&
-              lastMainTimeRef.current > 5 &&
-              Math.abs(reportedCur - lastMainTimeRef.current) < 4
-          );
+          if (hasMainBuffer && pState === 1 && adElapsedMs > 1500) {
+            bufferedMainExitTicks++;
+          } else {
+            bufferedMainExitTicks = 0;
+          }
 
-          if (explicitAdEnded || durBackToMain || curBackToMain || preRollSkippedToStart || falseMidRollHeal) {
+          if (explicitAdEnded || durBackToMain || curBackToMain || preRollSkippedToStart || bufferedMainExitTicks >= 2) {
+            bufferedMainExitTicks = 0;
             confirmedMainVidLocal = true;
             detectedAd = false;
           }
-        } else if (pState === 1 && reportedCur > 0.25) {
+        } else if (pState === 1 && reportedCur > 0.25 && loadedFrac > 0.005) {
           confirmedMainVidLocal = true;
           detectedAd = false;
         }
@@ -2010,21 +2103,27 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setStalledBlackScreen(false);
           if (stallTimerRef.current) { window.clearTimeout(stallTimerRef.current); stallTimerRef.current = null; }
           if (detectedAd) {
+            bufferedMainExitTicks = 0;
             adEnteredAtLocal = Date.now();
             adPeakCurLocal = Math.max(0, reportedCur);
-            adKnownDurLocal = reportedDur > 0 && reportedDur <= 120 ? reportedDur : 0;
+            adKnownDurLocal = reportedDur > 0 && reportedDur <= 65 ? reportedDur : 0;
             adLastInfoTickRef.current = Date.now();
           } else {
+            bufferedMainExitTicks = 0;
             adEnteredAtLocal = 0;
             adPeakCurLocal = 0;
             adKnownDurLocal = 0;
             setIsAdPaused(false);
             setAdElapsedSec(0);
             setAdDurationSec(0);
-            // Ad just finished -> transition straight into main video with ZERO curtain/error flash!
+            // Ad just finished -> transition straight into main video & immediately re-lock 1080p HD!
             if (confirmedMainVidLocal) {
               markRealVideoStarted();
             }
+            lockedQualityApplied = false;
+            window.setTimeout(() => {
+              if (!adActiveRef.current) applyEmbedQualityLock(bestCascadeCodeLocal);
+            }, 350);
           }
         }
 
@@ -2091,9 +2190,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 markRealVideoStarted();
                 stopBuffering();
                 if (!mpPlayingRef.current) setMediaPlaying(true);
-                if (!lockedQualityApplied && bestCascadeCodeLocal && reportedCur > (resumeStartRef.current || 0) + 1.5) {
+                if (!lockedQualityApplied && bestCascadeCodeLocal && reportedCur > (resumeStartRef.current || 0) + 1.2) {
                   lockedQualityApplied = true;
-                  sendYtCommand("setPlaybackQuality", [bestCascadeCodeLocal]);
+                  if (qualityPrefRef.current !== "auto") {
+                    applyEmbedQualityLock(bestCascadeCodeLocal);
+                  }
                 }
               }
             } else if (delta > 0.08 && delta < 2.2 && pState !== 2 && pState !== 0 && pState !== 5 && pState !== -1 && !isShortAdDuration) {
@@ -2176,7 +2277,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const { default: Hls } = await import("hls.js");
       if (cancelled) return;
 
-      const lockedHlsUrl = appendHlsTargetHeight(hlsUrl, TARGET_MAX_HEIGHT);
+      const lockedHlsUrl = appendHlsTargetHeight(hlsUrl, qualityPrefToMaxHeight(qualityPrefRef.current));
       if (Hls.isSupported()) {
         const hls = new Hls({
           enableWorker: false,
@@ -3149,18 +3250,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (sw > 0 && sh > 0) {
         const fitW = Math.min(sw, (sh * 16) / 9);
         const fitH = Math.min(sh, (sw * 9) / 16);
+        const sx = fitW > 0 ? sw / fitW : 1;
+        const sy = fitH > 0 ? sh / fitH : 1;
+        // On 16:9 (or within 1.2% of 16:9 like 1366x768), render at exact 100% × 100% with ZERO GPU scale blur!
+        if (Math.abs(sx - 1) <= 0.012 && Math.abs(sy - 1) <= 0.012) {
+          return { position: "relative", width: "100%", height: "100%" };
+        }
         if (fsFillMode === "fill") {
-          const sx = fitW > 0 ? sw / fitW : 1;
-          const sy = fitH > 0 ? sh / fitH : 1;
-          const needsScale = Math.abs(sx - 1) > 0.002 || Math.abs(sy - 1) > 0.002;
           return {
             position: "relative",
-            width: `${fitW}px`,
-            height: `${fitH}px`,
-            ...(needsScale ? { transform: `scale(${sx.toFixed(5)}, ${sy.toFixed(5)})`, transformOrigin: "center center" } : {}),
+            width: `${Math.round(fitW)}px`,
+            height: `${Math.round(fitH)}px`,
+            transform: `scale(${sx.toFixed(5)}, ${sy.toFixed(5)})`,
+            transformOrigin: "center center",
           };
         }
-        return { position: "relative", width: `${fitW}px`, height: `${fitH}px` };
+        return { position: "relative", width: `${Math.round(fitW)}px`, height: `${Math.round(fitH)}px` };
       }
       return {
         position: "relative",
@@ -4218,6 +4323,30 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           )}
           {settingsPanel === "root" && (
             <div className="flex flex-col text-xs">
+              {isYouTube && (
+                <button
+                  type="button"
+                  onClick={() => setSettingsPanel("quality")}
+                  className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition"
+                >
+                  <span className="inline-flex items-center gap-2 font-bold">
+                    <Sparkles className="w-4 h-4 text-accent" />
+                    <span>کیفیت پخش</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[11px] text-white/75 font-en">
+                    <span>
+                      {QUALITY_PREF_OPTIONS.find((o) => o.code === qualityPref)?.label.split(" ")[0] || "1080p"}
+                      {reportedEmbedQuality === "hd1080"
+                        ? " · HD"
+                        : reportedEmbedQuality === "hd720"
+                        ? " · 720p"
+                        : ""}
+                    </span>
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setSettingsPanel("speed")}
@@ -4382,6 +4511,33 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </span>
                 <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-en text-white/75">?</kbd>
               </button>
+            </div>
+          )}
+
+          {settingsPanel === "quality" && (
+            <div className="flex flex-col text-xs">
+              <button
+                type="button"
+                onClick={() => setSettingsPanel("root")}
+                className="px-3.5 py-2 border-b border-white/10 flex items-center gap-1.5 font-bold"
+              >
+                <ChevronRight className="w-4 h-4" />
+                <span>کیفیت پخش ویدیو</span>
+              </button>
+              {QUALITY_PREF_OPTIONS.map((opt) => (
+                <button
+                  key={opt.code}
+                  type="button"
+                  onClick={() => {
+                    updateQualityPref(opt.code);
+                    setSettingsPanel("root");
+                  }}
+                  className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition"
+                >
+                  <span className="font-bold">{opt.label}</span>
+                  {qualityPref === opt.code && <Check className="w-4 h-4 text-accent shrink-0" />}
+                </button>
+              ))}
             </div>
           )}
 
