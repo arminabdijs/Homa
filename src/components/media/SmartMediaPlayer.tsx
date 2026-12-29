@@ -1665,8 +1665,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setEmbedErrorCode(null);
           setAutoNextCountdown(null);
           setMediaPlaying(true);
-          if (!adActiveRef.current && confirmedMainVidLocal) {
-            markRealVideoStarted();
+          if (!adActiveRef.current) {
+            if (confirmedMainVidLocal) {
+              markRealVideoStarted();
+            } else {
+              window.setTimeout(() => {
+                if (stateRef.current === 1 && !adActiveRef.current && !hasRealStartedLocal) {
+                  confirmedMainVidLocal = true;
+                  markRealVideoStarted();
+                }
+              }, 700);
+            }
           }
         } else if (st === 2) {
           stopBuffering();
@@ -2040,9 +2049,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setSelectedQualityUrl(ytStream.videoUrl);
             return;
           }
-          setYtStream((prev) =>
-            prev ? { ...prev, source: "direct-embed", videoUrl: undefined, audioUrl: undefined, hlsUrl: undefined } : prev
-          );
+          setForceRelayForVid(null);
+          setRelayBypassing(false);
+          if (relayOriginErrorRef.current !== null) {
+            setEmbedErrorCode(relayOriginErrorRef.current);
+          } else {
+            setYtStream((prev) =>
+              prev ? { ...prev, source: "direct-embed", videoUrl: undefined, audioUrl: undefined, hlsUrl: undefined } : prev
+            );
+          }
         });
 
         hls.loadSource(lockedHlsUrl);
@@ -2133,7 +2148,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // Automatic Black-Screen Stall Guard:
   // Keeps YouTube's chrome 100% clipped at ALL times (never unclips during normal loading!)
   useEffect(() => {
-    if (!useOfficialEmbed || !ytIframeLoaded || hasRealVideoStarted || isAdPlaying || embedErrorCode !== null || pipActive) {
+    if (!useOfficialEmbed || !ytIframeLoaded || hasRealVideoStarted || isAdPlaying || embedErrorCode !== null || pipActive || relayBypassing || loading || altEmbedMirrorIdx >= 0) {
       setStalledBlackScreen(false);
       if (stallTimerRef.current) {
         window.clearTimeout(stallTimerRef.current);
@@ -2175,7 +2190,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         stallTimerRef.current = null;
       }
     };
-  }, [useOfficialEmbed, ytIframeLoaded, hasRealVideoStarted, isAdPlaying, embedErrorCode, pipActive, item.videoId, reloadTick]);
+  }, [useOfficialEmbed, ytIframeLoaded, hasRealVideoStarted, isAdPlaying, embedErrorCode, pipActive, relayBypassing, loading, altEmbedMirrorIdx, item.videoId, reloadTick]);
 
   // Keep instant PiP window synced when switching videos while PiP is open
   useEffect(() => {
@@ -3396,9 +3411,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   return;
                 }
                 if (isYouTube) {
-                  setYtStream((prev) =>
-                    prev ? { ...prev, source: "direct-embed", videoUrl: undefined, audioUrl: undefined, hlsUrl: undefined } : prev
-                  );
+                  setForceRelayForVid(null);
+                  setRelayBypassing(false);
+                  if (relayOriginErrorRef.current !== null) {
+                    setEmbedErrorCode(relayOriginErrorRef.current);
+                  } else {
+                    setYtStream((prev) =>
+                      prev ? { ...prev, source: "direct-embed", videoUrl: undefined, audioUrl: undefined, hlsUrl: undefined } : prev
+                    );
+                  }
                 } else {
                   setErrorMsg("پخش ویدیو با خطا مواجه شد.");
                 }
@@ -3551,7 +3572,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       pointerEvents: "none",
                       opacity: 1,
                     }
-                  : adPassThrough
+                  : adPassThrough || startupBypassed
                   ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
                   : {
                       position: "absolute",
@@ -3581,13 +3602,32 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 )}
                 <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/35 to-black/45" />
 
-                {stalledBlackScreen ? (
+                {relayBypassing || loading ? (
+                  <div className="relative z-10 flex flex-col items-center gap-2.5 px-4 text-center">
+                    <svg
+                      className="sb-ring-svg w-11 h-11 sm:w-12 sm:h-12 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]"
+                      viewBox="0 0 50 50"
+                      aria-label="در حال اتصال به سرور رله"
+                    >
+                      <circle cx="25" cy="25" r="20" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="3.2" />
+                      <circle className="sb-ring-circle" cx="25" cy="25" r="20" fill="none" stroke="#ffffff" strokeWidth="3.2" />
+                    </svg>
+                    <span className="text-[11px] font-bold text-white/90 bg-black/65 px-3 py-1 rounded-full border border-white/15">
+                      در حال اتصال به سرور رله...
+                    </span>
+                  </div>
+                ) : stalledBlackScreen ? (
                   <div className="relative z-10 flex flex-col items-center gap-3 px-4 text-center animate-pop">
                     <button
                       type="button"
-                      onClick={() => recoverFromPausedAd(true)}
+                      onClick={() => {
+                        setStalledBlackScreen(false);
+                        setStartupNeedsTap(false);
+                        setStartupBypassed(true);
+                        sendYtCommand("playVideo");
+                      }}
                       className="w-14 h-14 rounded-full bg-[#ff0033] hover:bg-[#e0002d] text-white flex items-center justify-center shadow-[0_8px_28px_rgba(255,0,51,0.45)] transition active:scale-95"
-                      aria-label="تلاش مجدد پخش"
+                      aria-label="پخش مستقیم ویدیو"
                     >
                       <Play className="w-6 h-6 fill-current ml-0.5" />
                     </button>
@@ -3595,7 +3635,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => recoverFromPausedAd(true)}
-                        className="h-8 px-3.5 rounded-full bg-white/14 hover:bg-white/22 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 backdrop-blur-md transition"
+                        className="h-8 px-3 rounded-full bg-white/14 hover:bg-white/22 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 backdrop-blur-md transition"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         <span>تلاش مجدد</span>
@@ -3604,10 +3644,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => triggerRelayBypass("در حال اتصال به پخش مستقیم سرور رله...")}
-                          className="h-8 px-3.5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5 shadow-lg transition"
+                          className="h-8 px-3 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5 shadow-lg transition"
                         >
                           <ShieldCheck className="w-3.5 h-3.5" />
                           <span>پخش از سرور رله</span>
+                        </button>
+                      )}
+                      {item.videoId && (
+                        <button
+                          type="button"
+                          onClick={() => setAltEmbedMirrorIdx(0)}
+                          className="h-8 px-3 rounded-full bg-ok/20 hover:bg-ok/30 border border-ok/45 text-white text-xs font-bold inline-flex items-center gap-1.5 backdrop-blur-md transition"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          <span>پلیر جایگزین</span>
                         </button>
                       )}
                     </div>
@@ -3630,11 +3680,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       startupTapTimerRef.current = window.setTimeout(() => {
                         startupTapTimerRef.current = null;
                         if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
-                          sendYtCommand("mute");
-                          sendYtCommand("playVideo");
-                          setAutoplayMutedFallback(true);
+                          // If Android Chrome / Battery Saver strictly blocks cross-origin postMessage playVideo,
+                          // drop the curtain cleanly so the user can tap directly inside the player once!
+                          if (isMobileTouchDevice) {
+                            setStartupBypassed(true);
+                          } else {
+                            sendYtCommand("mute");
+                            sendYtCommand("playVideo");
+                            setAutoplayMutedFallback(true);
+                          }
                         }
-                      }, 900);
+                      }, 700);
                     }}
                     className="relative z-10 w-16 h-16 rounded-full bg-[#0e1015]/92 hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_10px_34px_rgba(0,0,0,0.75)] transition-all duration-150 hover:scale-105 active:scale-95 animate-pop"
                   >
