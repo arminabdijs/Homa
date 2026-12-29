@@ -289,15 +289,14 @@ export function buildDirectEmbedUrl(
   startSec = 0,
   preferredQuality?: string,
   mute = false,
-  useStandardDomain = false
+  useNoCookie = false
 ): string {
-  // Default to privacy-enhanced `youtube-nocookie.com` (`controls=0&fs=0&modestbranding=1`)
-  // -> avoids third-party cookie clashes & "Sign in" prompts on mobile/VPN while keeping 100% Madar Cinema HUD!
+  // Official www.youtube.com/embed (`controls=0&fs=0` -> 100% Madar Cinema HUD + works with user's YouTube session!)
+  // Uses `youtube-nocookie.com` ONLY on explicit Error 153 fallback (`useNoCookie = true`)!
   const params = new URLSearchParams({
     enablejsapi: "1",
     controls: "0",
     fs: "0",
-    modestbranding: "1",
     disablekb: "1",
     rel: "0",
     hl: "fa",
@@ -314,7 +313,7 @@ export function buildDirectEmbedUrl(
   if (mute) params.set("mute", "1");
   // Play the EXACT videoId without `list=` — our app manages the Mix/Playlist queue cleanly!
   if (videoId) {
-    const host = useStandardDomain ? "https://www.youtube.com" : "https://www.youtube-nocookie.com";
+    const host = useNoCookie ? "https://www.youtube-nocookie.com" : "https://www.youtube.com";
     return `${host}/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
   }
   if (playlistId) {

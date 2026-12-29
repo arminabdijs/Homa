@@ -34,6 +34,7 @@ import {
   VolumeX,
   WifiOff,
   X,
+  Youtube,
 } from "lucide-react";
 import clsx from "clsx";
 import type { MediaItem, YouTubeEngineMode } from "../../types/planner";
@@ -1571,7 +1572,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               }
               sendYtCommand("playVideo");
             }
-          }, 850);
+          }, 1600);
         }
         return;
       }
@@ -2213,14 +2214,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
         }, 2200);
       }
-    }, 1400);
+    }, 2200);
 
-    // 2. At 7s: only if truly stalled on network, show clean Retry / Relay inside Madar's curtain (still zero YouTube UI!)
+    // 2. At 11s: only if truly stalled on network, show clean Retry / Relay inside Madar's curtain (still zero YouTube UI!)
     stallTimerRef.current = window.setTimeout(() => {
       if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1) {
         setStalledBlackScreen(true);
       }
-    }, 7000);
+    }, 11000);
 
     return () => {
       window.clearTimeout(nudgeId);
@@ -3325,11 +3326,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               {item.videoId && (
                 <button
                   type="button"
-                  onClick={() => setAltEmbedMirrorIdx(2)}
+                  onClick={() => {
+                    const w = 920;
+                    const h = 560;
+                    const left = Math.max(0, Math.round((window.screen.width - w) / 2));
+                    const top = Math.max(0, Math.round((window.screen.height - h) / 2));
+                    window.open(
+                      `https://www.youtube.com/watch?v=${item.videoId}`,
+                      "madar_yt_popup",
+                      `width=${w},height=${h},left=${left},top=${top},noopener,noreferrer`
+                    );
+                  }}
                   className="h-9 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 text-xs font-bold inline-flex items-center gap-1.5 transition"
                 >
-                  <ShieldCheck className="w-3.5 h-3.5 text-accent" />
-                  <span>پلیر جایگزین ۲</span>
+                  <Youtube className="w-3.5 h-3.5 text-red-500" />
+                  <span>پخش در پنجره پاپ‌آپ</span>
                 </button>
               )}
               {(onNextOverride || onEndedOverride) && (

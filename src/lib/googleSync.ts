@@ -822,12 +822,7 @@ export function initGoogleSync(cbs: SyncCallbacks) {
   const profile = getStoredProfile();
   if (profile) {
     emitStatus(navigator.onLine ? "synced" : "offline", navigator.onLine ? "متصل به گوگل" : "آفلاین — ذخیره محلی");
-    loadGisScript().then((ok) => {
-      // Silently refresh expired 1-hour OAuth access token in background (ZERO popup!) if user already granted YouTube scope!
-      if (ok && navigator.onLine && wasYouTubeScopeGranted() && !hasYouTubeAccess()) {
-        requestToken("none", GOOGLE_SCOPES).catch(() => {});
-      }
-    });
+    loadGisScript();
   } else {
     emitStatus("disconnected", "ذخیره روی این دستگاه");
     if (isGoogleAuthConfigured()) loadGisScript();
