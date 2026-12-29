@@ -1063,7 +1063,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   }, [autoNextCountdown]);
 
   // =========================================================================
-  // 0ms INSTANT VIDEO INITIALIZATION
+  // 0ms INSTANT VIDEO INITIALIZATION (Runs ONLY when the actual media source or reloadTick changes!)
   // =========================================================================
   useEffect(() => {
     let cancelled = false;
@@ -1073,11 +1073,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setBoost2xActive(false);
     setStalledBlackScreen(false);
     if (stallTimerRef.current) { window.clearTimeout(stallTimerRef.current); stallTimerRef.current = null; }
-    if (forceRelayForVid && forceRelayForVid !== item.videoId) {
-      setForceRelayForVid(null);
-      setRelayBypassing(false);
-      autoRelayAttemptedRef.current = false;
-    }
+    autoRelayAttemptedRef.current = false;
+    relayOriginErrorRef.current = null;
+    embedRetryCountRef.current = 0;
+    setUseNoCookieEmbed(false);
+    setForceRelayForVid(null);
+    setRelayBypassing(false);
+    setAutoplayMutedFallback(startEmbedMuted && !muted && !userUnlockedAudioRef.current);
+    if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
+
     setSelectedQualityUrl("");
     setPreferHls(false);
     setFallbackIdx(0);
@@ -1086,7 +1090,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const canWarmSwitch = Boolean(
       item.kind === "youtube" &&
         item.videoId &&
-        !wantRelayStream &&
         !pipActive &&
         reloadTick === 0 &&
         ytBridgeReadyRef.current &&
@@ -1144,9 +1147,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (!url) setErrorMsg("این فایل روی دستگاه دیگری ذخیره شده و در حافظه این مرورگر موجود نیست.");
         })
         .finally(() => {
-          if (!cancelled) {
-            setLoading(false);
-                  }
+          if (!cancelled) setLoading(false);
         });
       return () => { cancelled = true; };
     }
@@ -1161,134 +1162,116 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (item.kind === "youtube" && item.videoId) {
       setLocalUrl(null);
       const vid = item.videoId;
-
-      if (!wantRelayStream) {
-        setYtStream({
-          source: "direct-embed",
-          videoId: vid,
-          title: item.title,
-          channel: item.channel || "",
-          durationSec: item.durationSec || 0,
-          thumbnail: posterThumb,
-          qualities: [],
-          related: [],
-          embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, undefined, startEmbedMuted),
-        });
-        setLoading(false);
-        if (canWarmSwitch) {
-          prevWarmVidRef.current = warmIframeVidRef.current;
-          warmSwitchStartedAtRef.current = Date.now();
-          warmIframeVidRef.current = vid;
-          startBuffering(10000, 120);
-          sendYtCommand("loadVideoById", [{ videoId: vid, startSeconds: resumeStartRef.current || 0 }]);
-          killYtNativeCaptions();
-        } else if (warmIframeVidRef.current && warmIframeVidRef.current !== vid) {
-          prevWarmVidRef.current = "";
-          warmSwitchStartedAtRef.current = 0;
-          warmIframeVidRef.current = vid;
-          setIframeEpoch((e) => e + 1);
-        }
-        return;
+      setYtStream({
+        source: "direct-embed",
+        videoId: vid,
+        title: item.title,
+        channel: item.channel || "",
+        durationSec: item.durationSec || 0,
+        thumbnail: posterThumb,
+        qualities: [],
+        related: [],
+        embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, undefined, startEmbedMuted),
+      });
+      setLoading(false);
+      if (canWarmSwitch) {
+        prevWarmVidRef.current = warmIframeVidRef.current;
+        warmSwitchStartedAtRef.current = Date.now();
+        warmIframeVidRef.current = vid;
+        startBuffering(10000, 120);
+        sendYtCommand("loadVideoById", [{ videoId: vid, startSeconds: resumeStartRef.current || 0 }]);
+        killYtNativeCaptions();
+      } else if (warmIframeVidRef.current && warmIframeVidRef.current !== vid) {
+        prevWarmVidRef.current = "";
+        warmSwitchStartedAtRef.current = 0;
+        warmIframeVidRef.current = vid;
+        setIframeEpoch((e) => e + 1);
       }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.kind, item.videoId, item.localBlobKey, item.url, reloadTick]);
 
-      if (preResolvedStream && preResolvedStream.videoId === vid && reloadTick === 0) {
-        setYtStream(preResolvedStream);
-        if (preResolvedStream.subtitles?.length) {
-          setSubtitleTracks(preResolvedStream.subtitles);
+  // =========================================================================
+  // ISOLATED RELAY STREAM BYPASS (NEVER resets Embed or loops on failure!)
+  // =========================================================================
+  useEffect(() => {
+    if (item.kind !== "youtube" || !item.videoId || forceRelayForVid !== item.videoId) return;
+    let cancelled = false;
+    const vid = item.videoId;
+
+    if (preResolvedStream && preResolvedStream.videoId === vid && reloadTick === 0 && relayRetryTick === 0) {
+      setYtStream(preResolvedStream);
+      if (preResolvedStream.subtitles?.length) {
+        setSubtitleTracks(preResolvedStream.subtitles);
+        setCaptionsFetched(true);
+      }
+      if (preResolvedStream.hlsUrl) setPreferHls(true);
+      else if (preResolvedStream.qualities?.length) {
+        const picked = pickBestQuality1080(preResolvedStream.qualities);
+        setSelectedQualityUrl(picked?.url || preResolvedStream.videoUrl || "");
+      } else if (preResolvedStream.videoUrl) {
+        setSelectedQualityUrl(preResolvedStream.videoUrl);
+      }
+      setRelayBypassing(false);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    resolveYouTubePlayable(vid, item.playlistId, "proxy", ytProxyUrl, reloadTick > 0 || relayRetryTick > 0, mpAudioOnly)
+      .then((resolved) => {
+        if (cancelled) return;
+        const hasPlayable = Boolean(resolved.videoUrl || resolved.audioUrl || resolved.hlsUrl);
+        setRelayBypassing(false);
+        if (!hasPlayable) {
+          setForceRelayForVid(null);
+          if (mpAudioOnly) {
+            setMediaAudioOnly(false);
+            addToast("استریم صوتی مستقیم برای این ویدیو محدود شده است؛ پخش عادی ادامه می‌یابد.", { type: "warn" });
+          } else if (relayOriginErrorRef.current !== null) {
+            // Stay cleanly on error recovery screen — ZERO iframe remount loop!
+            setEmbedErrorCode(relayOriginErrorRef.current);
+          } else {
+            addToast("استریم مستقیم سرور رله برای این ویدیو موقتاً محدود است؛ پخش استاندارد ادامه می‌یابد.", { type: "warn" });
+          }
+          return;
+        }
+        setEmbedErrorCode(null);
+        setYtStream(resolved);
+        if (resolved.subtitles?.length) {
+          setSubtitleTracks(resolved.subtitles);
           setCaptionsFetched(true);
         }
-        if (preResolvedStream.hlsUrl) {
+        if (resolved.hlsUrl) {
           setPreferHls(true);
-        } else if (preResolvedStream.qualities?.length) {
-          const picked = pickBestQuality1080(preResolvedStream.qualities);
-          setSelectedQualityUrl(picked?.url || preResolvedStream.videoUrl || "");
-        } else if (preResolvedStream.videoUrl) {
-          setSelectedQualityUrl(preResolvedStream.videoUrl);
+        } else if (resolved.qualities?.length) {
+          const picked = pickBestQuality1080(resolved.qualities);
+          setSelectedQualityUrl(picked?.url || resolved.videoUrl || "");
+        } else if (resolved.videoUrl) {
+          setSelectedQualityUrl(resolved.videoUrl);
         }
-        setLoading(false);
-        return;
-      }
+        onResolvedStream?.(resolved);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setRelayBypassing(false);
+        setForceRelayForVid(null);
+        if (mpAudioOnly) {
+          setMediaAudioOnly(false);
+          addToast("استریم صوتی مستقیم برای این ویدیو محدود شده است؛ پخش عادی ادامه می‌یابد.", { type: "warn" });
+        } else if (relayOriginErrorRef.current !== null) {
+          setEmbedErrorCode(relayOriginErrorRef.current);
+        } else {
+          addToast("اتصال به سرور رله انجام نشد؛ پخش استاندارد ادامه می‌یابد.", { type: "warn" });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
 
-      setLoading(true);
-      resolveYouTubePlayable(vid, item.playlistId, "proxy", ytProxyUrl, reloadTick > 0 || relayRetryTick > 0, mpAudioOnly)
-        .then((resolved) => {
-          if (cancelled) return;
-          const hasPlayable = Boolean(resolved.videoUrl || resolved.audioUrl || resolved.hlsUrl);
-          setRelayBypassing(false);
-          if (!hasPlayable && forceRelayForVid === vid) {
-            setForceRelayForVid(null);
-            if (mpAudioOnly) {
-              setMediaAudioOnly(false);
-              addToast("استریم صوتی مستقیم برای این ویدیو محدود شده است؛ پخش عادی ادامه می‌یابد.", { type: "warn" });
-            } else if (relayOriginErrorRef.current !== null) {
-              setEmbedErrorCode(relayOriginErrorRef.current);
-            } else {
-              addToast("استریم مستقیم سرور رله برای این ویدیو موقتاً محدود است؛ پخش استاندارد ادامه می‌یابد.", { type: "warn" });
-            }
-            return;
-          }
-          setYtStream(resolved);
-          if (resolved.subtitles?.length) {
-            setSubtitleTracks(resolved.subtitles);
-            setCaptionsFetched(true);
-          }
-          if (resolved.hlsUrl) {
-            setPreferHls(true);
-          } else if (resolved.qualities?.length) {
-            const picked = pickBestQuality1080(resolved.qualities);
-            setSelectedQualityUrl(picked?.url || resolved.videoUrl || "");
-          } else if (resolved.videoUrl) {
-            setSelectedQualityUrl(resolved.videoUrl);
-          }
-          onResolvedStream?.(resolved);
-        })
-        .catch(() => {
-          if (!cancelled) {
-            const wasAutoBypass = forceRelayForVid === vid;
-            setRelayBypassing(false);
-            if (wasAutoBypass) {
-              setForceRelayForVid(null);
-              if (mpAudioOnly) {
-                setMediaAudioOnly(false);
-                addToast("استریم صوتی مستقیم برای این ویدیو محدود شده است؛ پخش عادی ادامه می‌یابد.", { type: "warn" });
-              } else if (relayOriginErrorRef.current !== null) {
-                setEmbedErrorCode(relayOriginErrorRef.current);
-              } else {
-                addToast("اتصال به سرور رله انجام نشد؛ پخش استاندارد ادامه می‌یابد.", { type: "warn" });
-              }
-              return;
-            }
-            // Silent graceful fallback to instant Official Embed
-            setYtStream({
-              source: "direct-embed",
-              videoId: vid,
-              title: item.title,
-              channel: item.channel || "",
-              durationSec: item.durationSec || 0,
-              thumbnail: posterThumb,
-              qualities: [],
-              related: [],
-              embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, undefined, startEmbedMuted),
-            });
-          }
-        })
-        .finally(() => {
-          if (!cancelled) setLoading(false);
-        });
-      return () => { cancelled = true; };
-    }
-  }, [item.id, item.kind, item.videoId, item.playlistId, item.localBlobKey, item.url, wantRelayStream, ytProxyUrl, reloadTick, relayRetryTick, preResolvedStream]);
-
-  useEffect(() => {
-    autoRelayAttemptedRef.current = false;
-    relayOriginErrorRef.current = null;
-    embedRetryCountRef.current = 0;
-    setUseNoCookieEmbed(false);
-    setForceRelayForVid(null);
-    setRelayBypassing(false);
-    setAutoplayMutedFallback(startEmbedMuted && !muted && !userUnlockedAudioRef.current);
-    if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
-  }, [item.videoId, startEmbedMuted]);
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [forceRelayForVid, relayRetryTick, item.videoId, ytProxyUrl]);
 
   const pickBestSubtitleTrack = (tracks: YouTubeSubtitleTrack[], targetLang: string): YouTubeSubtitleTrack | null => {
     if (!tracks.length) return null;

@@ -1,8 +1,9 @@
-// Madar Lightweight PWA Service Worker (v13.3.0)
-// Caches ONLY static app shell & fonts for instant startup on Mobile/Tablet/Desktop.
-// NEVER intercepts /api/*, YouTube streams, Google APIs, or Cloud Sync!
-const CACHE_NAME = "madar-shell-v13-3";
-const SHELL_ASSETS = ["./", "./index.html", "./manifest.json", "./favicon.svg"];
+// Madar Ultra-Fast PWA Service Worker (v13.4.0)
+// - Network-first for HTML so every refresh loads the latest version cleanly
+// - Cache-first for Vite content-hashed /assets/* (0ms instant load, zero wasted bandwidth)
+// - Strict pass-through for all external APIs, YouTube, Google & Cloudflare Worker
+const CACHE_NAME = "madar-shell-v13-4";
+const SHELL_ASSETS = ["./manifest.json", "./favicon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -24,27 +25,43 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  // Strict pass-through for all external APIs, YouTube media, Google Auth & Cloudflare Workers
   if (url.origin !== self.location.origin) return;
   if (url.pathname.includes("/api/")) return;
 
-  // Network-first for HTML navigations so users always get fresh updates cleanly
+  // Network-first for HTML navigations
   if (req.mode === "navigate") {
     event.respondWith(
       fetch(req, { cache: "no-store" })
         .then((res) => {
           if (res && res.ok) {
             const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+            caches.open(CACHE_NAME).then((c) => c.put("./index.html", copy)).catch(() => {});
           }
           return res;
         })
-        .catch(() => caches.match(req).then((r) => r || caches.match("./index.html")))
+        .catch(() => caches.match("./index.html"))
     );
     return;
   }
 
-  // Stale-while-revalidate for hashed Vite JS/CSS/font/image assets
+  // Cache-first for immutable content-hashed Vite bundles & fonts (/assets/*)
+  if (url.pathname.includes("/assets/")) {
+    event.respondWith(
+      caches.match(req).then((cached) => {
+        if (cached) return cached;
+        return fetch(req).then((res) => {
+          if (res && res.ok && res.type === "basic") {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+          }
+          return res;
+        });
+      })
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for small static icons/manifest
   event.respondWith(
     caches.match(req).then((cached) => {
       const net = fetch(req)

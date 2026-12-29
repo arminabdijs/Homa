@@ -516,16 +516,18 @@ export async function pullUniversalCloud(isSignIn = false, userInitiated = false
         return;
       }
 
+      const localTs = Number(local.updatedAt) || 0;
+      const remoteTs = Number(remote.updatedAt) || 0;
       const localStr = JSON.stringify({ ...local, updatedAt: 0 });
       const mergedStr = JSON.stringify({ ...merged, updatedAt: 0 });
       const remoteStr = JSON.stringify({ ...remote, updatedAt: 0 });
 
-      if (mergedStr !== localStr) {
+      if (mergedStr !== localStr && remoteTs > 0) {
         cbs.replaceState({ ...merged, selectedDate: local.selectedDate || todayKey() }, false);
       }
       const mergedHash = await sha256Hex(mergedStr);
-      // ONLY upload back if actual content changed relative to remote (NEVER waste KV writes on identical content!)
-      if (mergedStr !== remoteStr) {
+      // Upload back ONLY when local actually has newer edits (or user clicked manual sync AND content differs)!
+      if (mergedStr !== remoteStr && (localTs > remoteTs || userInitiated)) {
         await pushUniversalCloudNow(true, mergedHash);
         if (userInitiated) cbs.onToast("همه ویدیوها و اطلاعات بین دستگاه‌ها همگام‌سازی شدند.");
       } else {
