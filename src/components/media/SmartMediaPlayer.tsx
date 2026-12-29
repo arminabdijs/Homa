@@ -826,6 +826,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const warmSwitchStartedAtRef = useRef<number>(0);
   const userUnlockedAudioRef = useRef<boolean>(false);
   const [startupNeedsTap, setStartupNeedsTap] = useState<boolean>(false);
+  const startupNeedsTapRef = useRef<boolean>(false);
+  startupNeedsTapRef.current = startupNeedsTap;
   const [startupBypassed, setStartupBypassed] = useState<boolean>(false);
   const startupTapTimerRef = useRef<number | null>(null);
   const bufUnstickTimerRef = useRef<number | null>(null);
@@ -2369,9 +2371,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     }, 1800);
 
-    // 2. At 11s: only if truly stalled on network, show clean Retry / Relay inside Madar's curtain (still zero YouTube UI!)
+    // 2. At 11s: only if truly stalled on network (NOT cleanly waiting for user Play tap!), show Retry / Relay inside Madar's curtain!
     stallTimerRef.current = window.setTimeout(() => {
-      if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1) {
+      if (!hasRealVideoStartedRef.current && !adActiveRef.current && !startupNeedsTapRef.current && stateRef.current !== 1) {
         setStalledBlackScreen(true);
       }
     }, 11000);
