@@ -1174,7 +1174,7 @@ export async function fetchYouTubeCaptions(
 ): Promise<YouTubeSubtitleTrack[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
-  const ck = `captions3:${videoId}:${proxy}`;
+  const ck = `captions4:${videoId}:${proxy}`;
   const cached = cacheGet<YouTubeSubtitleTrack[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {
@@ -1243,7 +1243,7 @@ export function parseWebVttCues(vttRaw: string): SubtitleCue[] {
 
 export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> {
   if (!vttUrl) return [];
-  const ck = `vtt3:${vttUrl}`;
+  const ck = `vtt4:${vttUrl}`;
   const cached = cacheGet<SubtitleCue[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {

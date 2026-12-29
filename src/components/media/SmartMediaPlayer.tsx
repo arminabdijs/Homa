@@ -47,7 +47,6 @@ import {
   fetchSubtitleCues,
   SUBTITLE_TRANSLATE_LANGUAGES,
   fetchYouTubeCaptions,
-  getEffectiveProxyUrl,
   formatDuration,
   getFastThumbnailUrl,
   fetchBrowserDirectSubtitles,
@@ -948,6 +947,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         return;
       }
       killYtNativeCaptions();
+      setSubtitleTracks([{
+        code: "local",
+        label: `فایل محلی (${file.name.slice(0, 20)})`,
+        isAuto: false,
+        isTranslatable: false,
+        url: "local://file",
+      }]);
+      setSelectedSubCode("local");
       setOriginalSubtitleCues([]);
       setSubtitleCues(cues);
       setCaptionsFetched(true);
@@ -984,10 +991,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     lastVideoKeyRef.current = currentVideoKey;
     const storeSnap = usePlannerStore.getState();
     const saved = item.videoId ? storeSnap.data.youtubeWatchProgress?.[item.videoId] : undefined;
-    const liveMiniSec =
+    const rawMiniSec =
       item.videoId && storeSnap.mediaPlayer.activeItem?.videoId === item.videoId
         ? Math.floor(storeSnap.mediaPlayer.currentTime || 0)
         : 0;
+    const itemDur = item.durationSec || saved?.durationSec || 0;
+    const liveMiniSec = rawMiniSec > 5 && (!itemDur || rawMiniSec < itemDur - 12) ? rawMiniSec : 0;
     const savedSec =
       saved &&
       !saved.completed &&
@@ -1182,6 +1191,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       item.kind === "youtube" &&
         item.videoId &&
         !pipActive &&
+        !keepNativeAudioOrRelay &&
+        !wantRelayStream &&
+        embedErrorCode === null &&
         reloadTick === 0 &&
         ytBridgeReadyRef.current &&
         ytIframeRef.current?.contentWindow &&
@@ -1439,17 +1451,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (cancelled) return;
           if (cues.length > 0) {
             killYtNativeCaptions();
-            const proxyBase = getEffectiveProxyUrl(ytProxyUrl);
-            if (proxyBase) {
-              setSubtitleTracks([{
-                code: "auto",
-                label: "زیرنویس خودکار",
-                isAuto: true,
-                isTranslatable: true,
-                url: `${proxyBase}/api/subtitles?vid=${encodeURIComponent(vid)}`,
-              }]);
-              setSelectedSubCode("auto");
-            }
+            setSubtitleTracks([{
+              code: "auto",
+              label: "زیرنویس خودکار",
+              isAuto: true,
+              isTranslatable: false,
+              url: "local://direct",
+            }]);
+            setSelectedSubCode("auto");
             setSubtitleCues(cues);
             setOriginalSubtitleCues(origCues);
             setCaptionsFetched(true);
@@ -1496,7 +1505,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setLoadingSubCues(false);
       return;
     }
-    if (!effectiveSubtitleUrl) return;
+    if (!effectiveSubtitleUrl || effectiveSubtitleUrl.startsWith("local://")) return;
     let cancelled = false;
     setLoadingSubCues(true);
     const needOrig = Boolean(subBilingual && isSubtitleTranslated && activeSubtitleTrack?.url && activeSubtitleTrack.url !== effectiveSubtitleUrl);
@@ -1532,6 +1541,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
         setSubtitleCues([]);
         setOriginalSubtitleCues([]);
+        addToast("متن زیرنویس این ویدیو توسط یوتیوب محدود شده است؛ می‌توانید فایل .srt/.vtt بارگذاری کنید.", { type: "warn" });
       })
       .finally(() => {
         if (!cancelled) setLoadingSubCues(false);
@@ -1666,13 +1676,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               !adActiveRef.current &&
               (stateRef.current === -1 || stateRef.current === 5)
             ) {
-              if (isMobileTouchDevice) {
-                sendYtCommand("mute");
-                setAutoplayMutedFallback(true);
-              }
+              // Works on BOTH Desktop (Chrome/Brave autoplay policy) AND Mobile!
+              sendYtCommand("mute");
+              setAutoplayMutedFallback(true);
               sendYtCommand("playVideo");
             }
-          }, 1600);
+          }, 1200);
         }
         return;
       }
@@ -1818,7 +1827,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             const d = durRef.current || item.durationSec || 0;
             recordVideoWatchProgress(item.videoId, curTimeRef.current, d);
           }
-        } else if (st === 0 && !adActiveRef.current && hasRealStartedLocal && !endedFiredRef.current) {
+        } else if (st === 0 && !adActiveRef.current && hasRealStartedLocal && !endedFiredRef.current && Date.now() - warmSwitchStartedAtRef.current > 1800) {
           stopBuffering();
           endedFiredRef.current = true;
           setMediaPlaying(false);
@@ -1915,9 +1924,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           !hasRealStartedLocal &&
             pState === 1 &&
             loadedFrac === 0 &&
+            reportedDur > 0 &&
+            reportedDur <= 65 &&
+            knownMainDur > 85 &&
             reportedCur > 0.45 &&
-            reportedCur < 120 &&
-            !(knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 3)
+            reportedCur < 65
         );
 
         // 4. Mid-roll ad sudden reset to 0s without user seek
@@ -2289,24 +2300,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
       return;
     }
-    // 1. At 2.2s: if still strictly unstarted (-1) or cued (5), gently nudge playback (mute ONLY on mobile!)
+    // 1. At 1.8s: if still strictly unstarted (-1) or cued (5), retry with muted autoplay (fixes Desktop Chrome/Brave & Mobile!)
     const nudgeId = window.setTimeout(() => {
       if (!hasRealVideoStartedRef.current && !adActiveRef.current && (stateRef.current === -1 || stateRef.current === 5)) {
-        if (isMobileTouchDevice) {
-          sendYtCommand("mute");
-          setAutoplayMutedFallback(true);
-        }
+        sendYtCommand("mute");
+        setAutoplayMutedFallback(true);
         sendYtCommand("playVideo");
-        // If browser STILL refuses autoplay after another 2.2s, show Madar's OWN clean Play button (never YouTube's chrome!)
+        // If browser/extension STILL refuses autoplay after 2s, show clean interactive Play button immediately!
         if (startupTapTimerRef.current) window.clearTimeout(startupTapTimerRef.current);
         startupTapTimerRef.current = window.setTimeout(() => {
           startupTapTimerRef.current = null;
           if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
             setStartupNeedsTap(true);
           }
-        }, 2200);
+        }, 2000);
       }
-    }, 2200);
+    }, 1800);
 
     // 2. At 11s: only if truly stalled on network, show clean Retry / Relay inside Madar's curtain (still zero YouTube UI!)
     stallTimerRef.current = window.setTimeout(() => {
@@ -2804,17 +2813,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
         if (directCues.length > 0) {
           killYtNativeCaptions();
-          const proxyBase = getEffectiveProxyUrl(ytProxyUrl);
-          if (proxyBase) {
-            setSubtitleTracks([{
-              code: "auto",
-              label: "زیرنویس خودکار",
-              isAuto: true,
-              isTranslatable: true,
-              url: `${proxyBase}/api/subtitles?vid=${encodeURIComponent(item.videoId)}`,
-            }]);
-            setSelectedSubCode("auto");
-          }
+          setSubtitleTracks([{
+            code: "auto",
+            label: "زیرنویس خودکار",
+            isAuto: true,
+            isTranslatable: false,
+            url: "local://direct",
+          }]);
+          setSelectedSubCode("auto");
           setSubtitleCues(directCues);
           setOriginalSubtitleCues(origCues);
           setCaptionsFetched(true);
@@ -3823,13 +3829,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
                           // If Android Chrome / Battery Saver strictly blocks cross-origin postMessage playVideo,
                           // drop the curtain cleanly so the user can tap directly inside the player once!
-                          if (isMobileTouchDevice) {
-                            setStartupBypassed(true);
-                          } else {
-                            sendYtCommand("mute");
-                            sendYtCommand("playVideo");
-                            setAutoplayMutedFallback(true);
-                          }
+                          // If Chrome/Brave/AdBlock blocks cross-origin postMessage playVideo (Desktop OR Mobile),
+                          // drop curtain cleanly so direct click starts the player immediately!
+                          sendYtCommand("mute");
+                          sendYtCommand("playVideo");
+                          setStartupBypassed(true);
                         }
                       }, 700);
                     }}
@@ -4085,7 +4089,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       <BilingualSubtitleOverlay
         cues={subtitleCues}
         secondaryCues={subBilingual ? originalSubtitleCues : []}
-        enabled={subtitlesEnabled && (!useOfficialEmbed || hasRealVideoStarted) && !pipActive && !adPassThrough}
+        enabled={subtitlesEnabled && (!useOfficialEmbed || hasRealVideoStarted || mpPlaying || subtitleCues.length > 0) && !pipActive && !adPassThrough}
         size={subtitleSize}
         bgStyle={subtitleBg}
         textColor={subtitleColor}
