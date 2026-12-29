@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.19.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.20.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -1316,7 +1316,8 @@ function extractCaptionTracks(data, originBase, videoId = "", clientTag = "") {
     const key = `${code}:${isAuto ? "asr" : "man"}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const name = textOf(t?.name) || code.toUpperCase();
+    const rawName = (textOf(t?.name) || code.toUpperCase()).replace(/\s*\((?:auto[- ]?generated|تولید\s*خودکار|خودکار)\)/gi, "").trim();
+    const name = rawName || code.toUpperCase();
     out.push({
       code,
       label: isAuto ? `${name} (خودکار)` : name,
@@ -1349,11 +1350,26 @@ function normalizeMarkerDigits(s) {
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
 }
 
+function normalizeGoogleTranslateSl(rawCode) {
+  const c = String(rawCode || "").trim().toLowerCase().replace(/_/g, "-");
+  if (!c || c === "auto" || c === "local" || c === "und" || c === "zxx") return "auto";
+  if (c === "zh-hans" || c === "zh-cn" || c === "zh-sg") return "zh-CN";
+  if (c === "zh-hant" || c === "zh-tw" || c === "zh-hk") return "zh-TW";
+  if (c === "iw") return "he";
+  if (c === "in") return "id";
+  if (c === "fil") return "tl";
+  if (c === "nb" || c === "nn") return "no";
+  const base = c.split("-")[0];
+  return /^[a-z]{2,3}$/.test(base) ? base : "auto";
+}
+
 function cleanSubtitleText(raw) {
-  return String(raw || "")
+  let s = String(raw || "")
     .replace(/\u200b|\u200e|\u200f|\ufeff/g, "")
     .replace(/<[^>]+>/g, "")
     .replace(/(?:@\s*@\s*[0-9۰-۹٠-٩]+\s*@\s*@|\[\s*#?\s*[0-9۰-۹٠-٩]+\s*\])/g, " ")
+    // Strip YouTube censored/empty ASR bracket artifacts (`[ __ ]`, `[   ]`, `[_]`, `[]`)!
+    .replace(/\[\s*[_\-–—.\s]*\s*\]/g, " ")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
     .replace(/ي/g, "ی")
@@ -1363,11 +1379,23 @@ function cleanSubtitleText(raw) {
     .replace(/[ \t]{2,}/g, " ")
     .replace(/\n{3,}/g, "\n")
     .trim();
+  if (/^[\[\]()_\-–—.\s]+$/.test(s)) return "";
+  return s;
 }
 
 function polishPersianText(raw, isFa = true) {
   let s = cleanSubtitleText(raw);
   if (!s || !isFa) return s;
+  // Normalize universal music / sound-effect captions cleanly into natural Persian
+  if (/^[\[\(]?\s*(?:music|संगीत|音楽|음악|音乐|音樂|müzik|música|musik|музыка|موسيقى|موسیقی|musique|♪+)\s*[\]\)]?$/i.test(s)) {
+    return "♪ موسیقی ♪";
+  }
+  if (/^[\[\(]?\s*(?:applause|तालियां|拍手|박수|掌声|alkış|aplausos|аплодисменты|تصفيق|تشویق)\s*[\]\)]?$/i.test(s)) {
+    return "[تشویق]";
+  }
+  if (/^[\[\(]?\s*(?:laughter|हंसी|笑い|웃음|笑声|gülüş|risas|смех|ضحك|خنده)\s*[\]\)]?$/i.test(s)) {
+    return "[خنده]";
+  }
   const rtlCount = (s.match(/[\u0600-\u06FF]/g) || []).length;
   if (rtlCount < 3) return s;
   // Clean fluent Persian ZWNJ (نیم‌فاصله) & punctuation normalization
@@ -1706,56 +1734,62 @@ function parseTranscriptResponseCues(trData) {
 }
 
 // LOGIN_REQUIRED-PROOF YouTube Official Transcript Fetcher:
-// InnerTube `next` succeeds even when `/player` returns `LOGIN_REQUIRED` on datacenter IPs!
-// Pairs WEB `next` params -> WEB `get_transcript` (with X-YouTube-Client-Name: 1 + live clientVersion + visitorData)
-// AND ANDROID `next` params -> ANDROID `get_transcript` (with X-YouTube-Client-Name: 3 + ANDROID_YT_UA + visitorData) in parallel!
+// Fetches fresh watch `next` session (WEB & ANDROID separately so each `params` matches its exact client!)
+// and passes `X-Origin`, `X-Youtube-Bootstrap-Logged-In: false`, `clientScreen: "WATCH"` to avoid HTTP 400 Precondition errors!
 async function fetchYouTubeTranscriptCues(videoId, env, diag = null) {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId || "")) return [];
   try {
-    const rtCfg = runtimeCfgCache.visitorData ? runtimeCfgCache : await getYouTubeRuntimeConfig().catch(() => runtimeCfgCache);
+    const rtCfg = runtimeCfgCache.webVersion ? runtimeCfgCache : await getYouTubeRuntimeConfig().catch(() => runtimeCfgCache);
     const webVer = rtCfg.webVersion || "2.20250925.01.00";
-    const baseWebCtx = {
-      client: {
-        clientName: "WEB",
-        clientVersion: webVer,
-        hl: "en",
-        gl: "US",
-        ...(rtCfg.visitorData ? { visitorData: rtCfg.visitorData } : {}),
-      },
-    };
-    const baseAndCtx = {
-      client: {
-        clientName: "ANDROID",
-        clientVersion: "20.10.38",
-        androidSdkVersion: 34,
-        hl: "en",
-        gl: "US",
-        ...(rtCfg.visitorData ? { visitorData: rtCfg.visitorData } : {}),
-      },
-    };
+    const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
+    // IMPORTANT: Do NOT inject `/embed` visitorData into `next` — let `next` mint a clean WATCH visitorData!
     const [webNext, andNext] = await Promise.all([
       ytInnerTube(
         "next",
-        { videoId, context: baseWebCtx },
+        {
+          videoId,
+          context: {
+            client: {
+              clientName: "WEB",
+              clientVersion: webVer,
+              clientScreen: "WATCH",
+              originalUrl: watchUrl,
+              hl: "en",
+              gl: "US",
+            },
+          },
+        },
         {
           "X-YouTube-Client-Name": "1",
           "X-YouTube-Client-Version": webVer,
-          ...(rtCfg.visitorData ? { "X-Goog-Visitor-Id": rtCfg.visitorData } : {}),
+          "X-Origin": "https://www.youtube.com",
+          "X-Youtube-Bootstrap-Logged-In": "false",
+          Referer: watchUrl,
         },
-        3000,
+        2800,
         true
       ).catch((e) => { if (diag) diag.webNextErr = String(e?.message || e); return null; }),
       ytInnerTube(
         "next",
-        { videoId, context: baseAndCtx },
+        {
+          videoId,
+          context: {
+            client: {
+              clientName: "ANDROID",
+              clientVersion: "20.10.38",
+              androidSdkVersion: 34,
+              hl: "en",
+              gl: "US",
+            },
+          },
+        },
         {
           "User-Agent": ANDROID_YT_UA,
           "X-YouTube-Client-Name": "3",
           "X-YouTube-Client-Version": "20.10.38",
-          ...(rtCfg.visitorData ? { "X-Goog-Visitor-Id": rtCfg.visitorData } : {}),
         },
-        3000,
+        2800,
         false
       ).catch((e) => { if (diag) diag.andNextErr = String(e?.message || e); return null; }),
     ]);
@@ -1779,15 +1813,13 @@ async function fetchYouTubeTranscriptCues(videoId, env, diag = null) {
 
     const wInfo = extractParams(webNext);
     const aInfo = extractParams(andNext);
-    const webVd = wInfo.vd || rtCfg.visitorData || "";
-    const andVd = aInfo.vd || rtCfg.visitorData || webVd || "";
 
     if (diag) {
       diag.webVer = webVer;
       diag.webParamsFound = Boolean(wInfo.params);
       diag.andParamsFound = Boolean(aInfo.params);
       diag.panelContFound = Boolean(wInfo.panelCont || aInfo.panelCont);
-      diag.hasVisitorData = Boolean(webVd || andVd);
+      diag.hasVisitorData = Boolean(wInfo.vd || aInfo.vd);
     }
 
     const jobs = [];
@@ -1802,7 +1834,9 @@ async function fetchYouTubeTranscriptCues(videoId, env, diag = null) {
             ...(includeWeb
               ? {
                   Origin: "https://www.youtube.com",
-                  Referer: `https://www.youtube.com/watch?v=${videoId}`,
+                  "X-Origin": "https://www.youtube.com",
+                  "X-Youtube-Bootstrap-Logged-In": "false",
+                  Referer: watchUrl,
                   Cookie: YT_CONSENT_COOKIE,
                   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
                 }
@@ -1811,61 +1845,56 @@ async function fetchYouTubeTranscriptCues(videoId, env, diag = null) {
           },
           body: JSON.stringify(body),
         },
-        3600
+        3200
       );
       if (!res.ok) {
         const errBody = await res.text().catch(() => "");
-        if (diag) diag[`${tag}Err`] = `HTTP ${res.status}: ${errBody.slice(0, 140)}`;
+        if (diag) diag[`${tag}Err`] = `HTTP ${res.status}: ${errBody.slice(0, 120)}`;
         throw new Error(`${tag} HTTP ${res.status}`);
       }
       const data = await res.json();
       const cues = parseTranscriptResponseCues(data);
       if (diag) diag[`${tag}Cues`] = cues.length;
-      if (!cues.length) {
-        if (diag) diag[`${tag}Keys`] = Object.keys(data || {}).slice(0, 6);
-        throw new Error(`${tag} 0 cues`);
-      }
+      if (!cues.length) throw new Error(`${tag} 0 cues`);
       return cues;
     };
 
-    // 1. WEB `get_transcript` with exact matching WEB headers & visitorData
-    const wParamUse = wInfo.params || aInfo.params;
-    if (wParamUse) {
+    if (wInfo.params) {
       jobs.push(
         callTranscript(
           "webTr",
           "get_transcript",
           {
-            params: wParamUse,
+            params: wInfo.params,
             context: {
               client: {
                 clientName: "WEB",
                 clientVersion: webVer,
+                clientScreen: "WATCH",
+                originalUrl: watchUrl,
                 hl: "en",
                 gl: "US",
-                ...(webVd ? { visitorData: webVd } : {}),
+                ...(wInfo.vd ? { visitorData: wInfo.vd } : {}),
               },
             },
           },
           {
             "X-YouTube-Client-Name": "1",
             "X-YouTube-Client-Version": webVer,
-            ...(webVd ? { "X-Goog-Visitor-Id": webVd } : {}),
+            ...(wInfo.vd ? { "X-Goog-Visitor-Id": wInfo.vd } : {}),
           },
           true
         )
       );
     }
 
-    // 2. ANDROID `get_transcript` (often bypasses WEB transcript restrictions on datacenter IPs!)
-    const aParamUse = aInfo.params || wInfo.params;
-    if (aParamUse) {
+    if (aInfo.params) {
       jobs.push(
         callTranscript(
           "andTr",
           "get_transcript",
           {
-            params: aParamUse,
+            params: aInfo.params,
             context: {
               client: {
                 clientName: "ANDROID",
@@ -1873,7 +1902,7 @@ async function fetchYouTubeTranscriptCues(videoId, env, diag = null) {
                 androidSdkVersion: 34,
                 hl: "en",
                 gl: "US",
-                ...(andVd ? { visitorData: andVd } : {}),
+                ...(aInfo.vd ? { visitorData: aInfo.vd } : {}),
               },
             },
           },
@@ -1881,14 +1910,13 @@ async function fetchYouTubeTranscriptCues(videoId, env, diag = null) {
             "User-Agent": ANDROID_YT_UA,
             "X-YouTube-Client-Name": "3",
             "X-YouTube-Client-Version": "20.10.38",
-            ...(andVd ? { "X-Goog-Visitor-Id": andVd } : {}),
+            ...(aInfo.vd ? { "X-Goog-Visitor-Id": aInfo.vd } : {}),
           },
           false
         )
       );
     }
 
-    // 3. Panel continuation fallback (2026 engagement-panel-searchable-transcript)
     const pCont = wInfo.panelCont || aInfo.panelCont;
     if (pCont) {
       jobs.push(
@@ -1901,16 +1929,18 @@ async function fetchYouTubeTranscriptCues(videoId, env, diag = null) {
               client: {
                 clientName: "WEB",
                 clientVersion: webVer,
+                clientScreen: "WATCH",
+                originalUrl: watchUrl,
                 hl: "en",
                 gl: "US",
-                ...(webVd ? { visitorData: webVd } : {}),
+                ...(wInfo.vd ? { visitorData: wInfo.vd } : {}),
               },
             },
           },
           {
             "X-YouTube-Client-Name": "1",
             "X-YouTube-Client-Version": webVer,
-            ...(webVd ? { "X-Goog-Visitor-Id": webVd } : {}),
+            ...(wInfo.vd ? { "X-Goog-Visitor-Id": wInfo.vd } : {}),
           },
           true
         )
@@ -1930,13 +1960,13 @@ function trackUrlHasXpe(u) {
   return typeof u === "string" && /[?&]exp=xpe\b/i.test(u);
 }
 
-// LOGIN_REQUIRED-PROOF Fresh Subtitle Fetcher (strictly <= 3 sockets per wave):
-// Wave A: WEB_EMBEDDED_PLAYER (#56 — exempt from LOGIN_REQUIRED on embeddable videos!) + ANDROID_VR (#28 w/ visitorData) + TVHTML5 (#7 w/ visitorData)
-// Wave B: ANDROID (#3 w/ visitorData) + IOS (#5 w/ visitorData) + Direct Watch HTML
+// Multi-Wave Non-POT / Anti-LOGIN_REQUIRED Fresh Subtitle Fetcher (strictly <= 3 sockets per wave):
+// Wave A: Clean ANDROID_VR (#28, NO web visitorData!) + TVHTML5_SIMPLY_EMBEDDED_PLAYER (#85 w/ STS) + WEB_EMBEDDED_PLAYER (#56 w/ STS)
+// Wave B: Clean ANDROID (#3) + Clean IOS (#5) + `/embed/{vid}` / `/watch` HTML
 async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = null) {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(vid || "")) return null;
-  const rtCfg = runtimeCfgCache.visitorData ? runtimeCfgCache : await getYouTubeRuntimeConfig().catch(() => runtimeCfgCache);
-  const vd = rtCfg.visitorData || "";
+  const rtCfg = runtimeCfgCache.sts > 19000 ? runtimeCfgCache : await getYouTubeRuntimeConfig().catch(() => runtimeCfgCache);
+  const pbCtx = { contentPlaybackContext: { html5Preference: "HTML5_PREF_WANTS", signatureTimestamp: rtCfg.sts } };
   const pref = String(preferredSrcLang || "").toLowerCase();
   const tl = String(tlang || "").trim();
 
@@ -1969,11 +1999,6 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
     const hasXpe = trackUrlHasXpe(rawUrl);
     const srcCode = String(tr.languageCode || "").toLowerCase();
     const needTr = Boolean(tl && tl !== "off" && !srcCode.startsWith(tl.toLowerCase()));
-    const u = new URL(rawUrl);
-    u.searchParams.set("fmt", "json3");
-    if (needTr) u.searchParams.set("tlang", tl);
-    else u.searchParams.delete("tlang");
-
     const hdrs = { "User-Agent": fetchUa, "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7" };
     if (includeWeb) {
       hdrs["Referer"] = "https://www.youtube.com/";
@@ -1981,40 +2006,30 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
       hdrs["Cookie"] = YT_CONSENT_COOKIE;
     }
 
-    // 1. Direct `json3` (+tlang if needed)
-    let res = await fetchWithTimeout(u.toString(), { headers: hdrs }, 2400);
+    // 1. PRIORITY: Fetch ORIGINAL untranslated `json3` -> coalesce complete sentences -> fluent Google Translate with exact `sl`!
+    //    (Avoids YouTube's terrible word-fragment `tlang=fa` on non-English ASR tracks like Hindi/Turkish/Japanese/Korean!)
+    const uOrig = new URL(rawUrl);
+    uOrig.searchParams.set("fmt", "json3");
+    uOrig.searchParams.delete("tlang");
+    let res = await fetchWithTimeout(uOrig.toString(), { headers: hdrs }, 2400);
     let txt = res.ok ? await res.text() : "";
     if (txt && txt.trim().startsWith("{")) {
-      const vtt = convertYouTubeJson3ToVtt(JSON.parse(txt));
-      if (vtt) {
-        if (diag) diag[name] = `OK json3 (xpe=${hasXpe})`;
-        return { vtt, didTranslate: needTr, engine: `fresh-${name}-json3` };
-      }
-    }
-
-    // 2. Retry same client's `baseUrl` WITHOUT `tlang` -> coalesce + indexed Google Translate!
-    if (needTr) {
-      u.searchParams.delete("tlang");
-      res = await fetchWithTimeout(u.toString(), { headers: hdrs }, 2400);
-      txt = res.ok ? await res.text() : "";
-      if (txt && txt.trim().startsWith("{")) {
-        const rawCues = parseJson3ToRawCues(JSON.parse(txt));
-        if (rawCues.length) {
-          const out = await translateSubtitleCues(rawCues, tl, { srcLang: srcCode });
-          const vtt = cuesToWebVtt(out);
-          if (vtt) {
-            if (diag) diag[name] = `OK gtranslate (${rawCues.length} cues, xpe=${hasXpe})`;
-            return { vtt, didTranslate: true, engine: `fresh-${name}-gtranslate` };
-          }
+      const rawCues = parseJson3ToRawCues(JSON.parse(txt));
+      if (rawCues.length) {
+        const out = needTr ? await translateSubtitleCues(rawCues, tl, { srcLang: srcCode }) : coalesceShortCues(rawCues);
+        const vtt = cuesToWebVtt(out);
+        if (vtt) {
+          if (diag) diag[name] = `OK ${needTr ? "gtranslate" : "json3"} (${rawCues.length} cues, xpe=${hasXpe})`;
+          return { vtt, didTranslate: needTr, engine: needTr ? `fresh-${name}-gtranslate` : `fresh-${name}-json3` };
         }
       }
     }
 
-    // 3. Try `srv3` XML format (or unmodified rawUrl XML)
-    u.searchParams.set("fmt", "srv3");
-    if (needTr) u.searchParams.set("tlang", tl);
-    else u.searchParams.delete("tlang");
-    res = await fetchWithTimeout(u.toString(), { headers: hdrs }, 2200);
+    // 2. Try `srv3` / unmodified raw XML -> coalesce -> fluent Google Translate with exact `sl`!
+    const uXml = new URL(rawUrl);
+    uXml.searchParams.set("fmt", "srv3");
+    uXml.searchParams.delete("tlang");
+    res = await fetchWithTimeout(uXml.toString(), { headers: hdrs }, 2200);
     txt = res.ok ? await res.text() : "";
     if (!txt) {
       res = await fetchWithTimeout(rawUrl, { headers: hdrs }, 2000);
@@ -2023,15 +2038,29 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
     if (txt) {
       const xCues = parseYouTubeXmlToCues(txt);
       if (xCues.length) {
-        const alreadyTr = Boolean(needTr && u.searchParams.get("tlang") && res.url.includes("tlang="));
-        const out = needTr && !alreadyTr ? await translateSubtitleCues(xCues, tl, { srcLang: srcCode }) : coalesceShortCues(xCues);
+        const out = needTr ? await translateSubtitleCues(xCues, tl, { srcLang: srcCode }) : coalesceShortCues(xCues);
         const vtt = cuesToWebVtt(out);
         if (vtt) {
           if (diag) diag[name] = `OK xml (${xCues.length} cues, xpe=${hasXpe})`;
-          return { vtt, didTranslate: needTr, engine: `fresh-${name}-srv3` };
+          return { vtt, didTranslate: needTr, engine: needTr ? `fresh-${name}-xml-gtranslate` : `fresh-${name}-xml` };
         }
       }
     }
+
+    // 3. Final fallback on this client: YouTube `json3` with `tlang`
+    if (needTr) {
+      uOrig.searchParams.set("tlang", tl);
+      res = await fetchWithTimeout(uOrig.toString(), { headers: hdrs }, 2200);
+      txt = res.ok ? await res.text() : "";
+      if (txt && txt.trim().startsWith("{")) {
+        const vtt = convertYouTubeJson3ToVtt(JSON.parse(txt));
+        if (vtt) {
+          if (diag) diag[name] = `OK yt-tlang (xpe=${hasXpe})`;
+          return { vtt, didTranslate: true, engine: `fresh-${name}-yttlang` };
+        }
+      }
+    }
+
     if (diag) diag[name] = `empty (status=${res.status}, len=${txt.length}, xpe=${hasXpe})`;
     throw new Error(`${name}: empty timedtext`);
   };
@@ -2052,34 +2081,9 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
     return await fetchTrackBodyToVtt(name, tr, includeWeb, fetchUa);
   };
 
-  // Wave A (3 sockets): WEB_EMBEDDED_PLAYER (#56) + ANDROID_VR (#28 w/ visitorData) + TVHTML5 (#7 w/ visitorData)
+  // Wave A (3 sockets): Clean ANDROID_VR (#28) + TVHTML5_SIMPLY_EMBEDDED_PLAYER (#85 w/ STS) + WEB_EMBEDDED_PLAYER (#56 w/ STS)
   try {
     return await Promise.any([
-      tryClient(
-        "web_emb",
-        {
-          videoId: vid,
-          context: {
-            client: {
-              clientName: "WEB_EMBEDDED_PLAYER",
-              clientVersion: "1.20250925.01.00",
-              hl: "en",
-              gl: "US",
-              ...(vd ? { visitorData: vd } : {}),
-            },
-            thirdParty: { embedUrl: "https://www.youtube.com/" },
-          },
-          contentCheckOk: true,
-          racyCheckOk: true,
-        },
-        {
-          "X-YouTube-Client-Name": "56",
-          "X-YouTube-Client-Version": "1.20250925.01.00",
-          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
-        },
-        true,
-        SAFARI_UA
-      ),
       tryClient(
         "vr",
         {
@@ -2095,50 +2099,56 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
               androidSdkVersion: 32,
               hl: "en",
               gl: "US",
-              ...(vd ? { visitorData: vd } : {}),
             },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
-        {
-          "User-Agent": VR_YT_UA,
-          "X-YouTube-Client-Name": "28",
-          "X-YouTube-Client-Version": "1.61.48",
-          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
-        },
+        { "User-Agent": VR_YT_UA, "X-YouTube-Client-Name": "28", "X-YouTube-Client-Version": "1.61.48" },
         false,
         VR_YT_UA
       ),
       tryClient(
-        "tv7",
+        "tv85",
         {
           videoId: vid,
+          playbackContext: pbCtx,
           context: {
-            client: {
-              clientName: "TVHTML5",
-              clientVersion: "7.20250925.12.00",
-              hl: "en",
-              gl: "US",
-              ...(vd ? { visitorData: vd } : {}),
-            },
+            client: { clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", clientVersion: "2.0", hl: "en", gl: "US" },
+            thirdParty: { embedUrl: "https://www.youtube.com/" },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
-        {
-          "User-Agent": TV_YT_UA,
-          "X-YouTube-Client-Name": "7",
-          "X-YouTube-Client-Version": "7.20250925.12.00",
-          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
-        },
+        { "X-YouTube-Client-Name": "85", "X-YouTube-Client-Version": "2.0" },
         true,
-        TV_YT_UA
+        SAFARI_UA
+      ),
+      tryClient(
+        "web_emb",
+        {
+          videoId: vid,
+          playbackContext: pbCtx,
+          context: {
+            client: {
+              clientName: "WEB_EMBEDDED_PLAYER",
+              clientVersion: "1.20250925.01.00",
+              hl: "en",
+              gl: "US",
+            },
+            thirdParty: { embedUrl: "https://www.youtube.com/" },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        { "X-YouTube-Client-Name": "56", "X-YouTube-Client-Version": "1.20250925.01.00" },
+        true,
+        SAFARI_UA
       ),
     ]);
   } catch {}
 
-  // Wave B (3 sockets): ANDROID (#3 w/ visitorData) + IOS (#5 w/ visitorData) + Watch HTML
+  // Wave B (3 sockets): Clean ANDROID (#3) + Clean IOS (#5) + Direct `/embed/{vid}` / `/watch` HTML
   try {
     return await Promise.any([
       tryClient(
@@ -2152,18 +2162,12 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
               androidSdkVersion: 34,
               hl: "en",
               gl: "US",
-              ...(vd ? { visitorData: vd } : {}),
             },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
-        {
-          "User-Agent": ANDROID_YT_UA,
-          "X-YouTube-Client-Name": "3",
-          "X-YouTube-Client-Version": "20.10.38",
-          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
-        },
+        { "User-Agent": ANDROID_YT_UA, "X-YouTube-Client-Name": "3", "X-YouTube-Client-Version": "20.10.38" },
         false,
         ANDROID_YT_UA
       ),
@@ -2181,18 +2185,12 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
               osVersion: "18.3.0.22D63",
               hl: "en",
               gl: "US",
-              ...(vd ? { visitorData: vd } : {}),
             },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
-        {
-          "User-Agent": IOS_YT_UA,
-          "X-YouTube-Client-Name": "5",
-          "X-YouTube-Client-Version": "20.10.4",
-          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
-        },
+        { "User-Agent": IOS_YT_UA, "X-YouTube-Client-Name": "5", "X-YouTube-Client-Version": "20.10.4" },
         false,
         IOS_YT_UA
       ),
@@ -2223,7 +2221,8 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
 // - Normalizes Persian/Arabic digits (`۰-۹`/`٠-٩`) in `@@k@@` markers -> ZERO dropped/untranslated cues!
 // - Coalesces short ASR fragments into complete clauses before translating (unless `preserveCount: true`)!
 // - Polishes Persian ZWNJ (نیم‌فاصله) & punctuation for genuinely fluent, natural Persian subtitles!
-async function translateTextBatchGoogle(batchTexts, tl) {
+async function translateTextBatchGoogle(batchTexts, tl, slRaw = "auto") {
+  const sl = normalizeGoogleTranslateSl(slRaw);
   const isFa = tl.startsWith("fa");
   const joined = batchTexts.map((t, k) => `@@${k}@@ ${t}`).join("\n");
 
@@ -2267,7 +2266,7 @@ async function translateTextBatchGoogle(batchTexts, tl) {
   // Endpoint 1: Official Google Translate GTX via POST (no URL length limit!)
   try {
     const res = await fetchWithTimeout(
-      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(tl)}&dt=t`,
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t`,
       {
         method: "POST",
         headers: {
@@ -2291,7 +2290,7 @@ async function translateTextBatchGoogle(batchTexts, tl) {
   // Endpoint 2: Fallback Google Translate `clients5` dict-chrome-ex via POST
   try {
     const res = await fetchWithTimeout(
-      `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=${encodeURIComponent(tl)}`,
+      `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}`,
       {
         method: "POST",
         headers: {
@@ -2370,7 +2369,7 @@ async function translateSubtitleCues(cues, targetLang, opts = {}) {
             }
             return;
           }
-          const outArr = await translateTextBatchGoogle(rawTexts, tl);
+          const outArr = await translateTextBatchGoogle(rawTexts, tl, knownSrc || "auto");
           if (!Array.isArray(outArr)) return;
           for (let k = 0; k < batch.length; k++) {
             if (outArr[k]) translated[batch[k].idx].text = outArr[k];
@@ -2415,66 +2414,75 @@ function parseVttOrSrtToCues(rawText) {
 }
 
 async function fetchFederatedCaptionTracks(vid, originBase) {
-  const jobs = [
-    ...SERVER_INVIDIOUS_FALLBACKS.slice(0, 2).map(async (base) => {
-      const res = await fetchWithTimeout(
-        `${base}/api/v1/captions/${encodeURIComponent(vid)}`,
-        { headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" } },
-        3200
-      );
-      if (!res.ok) throw new Error("inv captions fail");
-      const d = await res.json();
-      const caps = Array.isArray(d?.captions) ? d.captions : [];
-      const out = caps
-        .filter((c) => c?.url && (c.language_code || c.languageCode))
-        .map((c) => {
-          const code = String(c.language_code || c.languageCode || "en");
-          const absUrl = String(c.url).startsWith("/") ? `${base}${c.url}` : String(c.url);
-          const isAuto = /auto/i.test(String(c.label || ""));
-          return {
-            code,
-            label: c.label || code.toUpperCase(),
-            isAuto,
+  const tryWave = async (invBases, pipedBases) => {
+    const jobs = [
+      ...invBases.map(async (base) => {
+        const res = await fetchWithTimeout(
+          `${base}/api/v1/captions/${encodeURIComponent(vid)}`,
+          { headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" } },
+          3000
+        );
+        if (!res.ok) throw new Error("inv captions fail");
+        const d = await res.json();
+        const caps = Array.isArray(d?.captions) ? d.captions : [];
+        const out = caps
+          .filter((c) => c?.url && (c.language_code || c.languageCode))
+          .map((c) => {
+            const code = String(c.language_code || c.languageCode || "en");
+            const absUrl = String(c.url).startsWith("/") ? `${base}${c.url}` : String(c.url);
+            const isAuto = /auto/i.test(String(c.label || ""));
+            const cleanLbl = String(c.label || code.toUpperCase()).replace(/\s*\((?:auto[- ]?generated|تولید\s*خودکار|خودکار)\)/gi, "").trim();
+            return {
+              code,
+              label: isAuto ? `${cleanLbl || code.toUpperCase()} (خودکار)` : cleanLbl || code.toUpperCase(),
+              isAuto,
+              isTranslatable: true,
+              url: `${originBase}/api/subtitles?url=${encodeURIComponent(absUrl)}&vid=${encodeURIComponent(vid)}`,
+            };
+          });
+        if (!out.length) throw new Error("inv 0 captions");
+        return out;
+      }),
+      ...pipedBases.map(async (base) => {
+        const res = await fetchWithTimeout(
+          `${base}/streams/${encodeURIComponent(vid)}`,
+          { headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" } },
+          3000
+        );
+        if (!res.ok) throw new Error("piped captions fail");
+        const d = await res.json();
+        const subs = Array.isArray(d?.subtitles) ? d.subtitles : [];
+        const out = subs
+          .filter((s) => s?.url && s.code)
+          .map((s) => ({
+            code: String(s.code),
+            label: s.autoGenerated ? `${s.name || s.code} (خودکار)` : s.name || s.code,
+            isAuto: Boolean(s.autoGenerated),
             isTranslatable: true,
-            url: `${originBase}/api/subtitles?url=${encodeURIComponent(absUrl)}&vid=${encodeURIComponent(vid)}`,
-          };
-        });
-      if (!out.length) throw new Error("inv 0 captions");
-      return out;
-    }),
-    ...SERVER_PIPED_FALLBACKS.slice(0, 2).map(async (base) => {
-      const res = await fetchWithTimeout(
-        `${base}/streams/${encodeURIComponent(vid)}`,
-        { headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" } },
-        3200
-      );
-      if (!res.ok) throw new Error("piped captions fail");
-      const d = await res.json();
-      const subs = Array.isArray(d?.subtitles) ? d.subtitles : [];
-      const out = subs
-        .filter((s) => s?.url && s.code)
-        .map((s) => ({
-          code: String(s.code),
-          label: s.autoGenerated ? `${s.name || s.code} (خودکار)` : s.name || s.code,
-          isAuto: Boolean(s.autoGenerated),
-          isTranslatable: true,
-          url: `${originBase}/api/subtitles?url=${encodeURIComponent(s.url)}&vid=${encodeURIComponent(vid)}`,
-        }));
-      if (!out.length) throw new Error("piped 0 captions");
-      return out;
-    }),
-  ];
-  try {
-    const list = await Promise.any(jobs);
-    list.sort((a, b) => {
-      const score = (x) =>
-        (x.code.startsWith("fa") ? 45 : x.code.startsWith("en") ? 32 : 10) + (x.isAuto ? 0 : 18);
-      return score(b) - score(a);
-    });
-    return list.slice(0, 24);
-  } catch {
-    return [];
+            url: `${originBase}/api/subtitles?url=${encodeURIComponent(s.url)}&vid=${encodeURIComponent(vid)}`,
+          }));
+        if (!out.length) throw new Error("piped 0 captions");
+        return out;
+      }),
+    ];
+    return await Promise.any(jobs);
+  };
+
+  for (const [invS, pipS] of [
+    [SERVER_INVIDIOUS_FALLBACKS.slice(0, 2), SERVER_PIPED_FALLBACKS.slice(0, 2)],
+    [SERVER_INVIDIOUS_FALLBACKS.slice(2, 4), SERVER_PIPED_FALLBACKS.slice(2, 5)],
+  ]) {
+    try {
+      const list = await tryWave(invS, pipS);
+      list.sort((a, b) => {
+        const score = (x) =>
+          (x.code.startsWith("fa") ? 45 : x.code.startsWith("en") ? 32 : 10) + (x.isAuto ? 0 : 18);
+        return score(b) - score(a);
+      });
+      return list.slice(0, 24);
+    } catch {}
   }
+  return [];
 }
 
 async function fetchFederatedSubtitleCues(vid, preferredLang = "") {
@@ -2493,78 +2501,85 @@ async function fetchFederatedSubtitleCues(vid, preferredLang = "") {
     );
   };
 
-  // Race Invidious & Piped directly for actual VTT/SRT text!
-  const runners = [
-    ...SERVER_INVIDIOUS_FALLBACKS.slice(0, 2).map(async (base) => {
-      const res = await fetchWithTimeout(
-        `${base}/api/v1/captions/${encodeURIComponent(vid)}`,
-        { headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" } },
-        3000
-      );
-      if (!res.ok) throw new Error("inv cap list fail");
-      const d = await res.json();
-      const tracks = (Array.isArray(d?.captions) ? d.captions : [])
-        .filter((c) => c?.url)
-        .map((c) => ({
-          code: String(c.language_code || c.languageCode || "en"),
-          isAuto: /auto/i.test(String(c.label || "")),
-          rawUrl: String(c.url).startsWith("/") ? `${base}${c.url}` : String(c.url),
-        }));
-      const picked = pickTrack(tracks);
-      if (!picked) throw new Error("inv no track");
-      const vRes = await fetchWithTimeout(picked.rawUrl, { headers: { "User-Agent": "Mozilla/5.0" } }, 3200);
-      if (!vRes.ok) throw new Error("inv vtt fail");
-      const txt = await vRes.text();
-      const cues = parseVttOrSrtToCues(txt);
-      if (!cues.length) throw new Error("inv 0 cues");
-      return { cues, srcCode: picked.code, engine: "invidious-vtt" };
-    }),
-    ...SERVER_PIPED_FALLBACKS.slice(0, 2).map(async (base) => {
-      const res = await fetchWithTimeout(
-        `${base}/streams/${encodeURIComponent(vid)}`,
-        { headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" } },
-        3000
-      );
-      if (!res.ok) throw new Error("piped sub list fail");
-      const d = await res.json();
-      const tracks = (Array.isArray(d?.subtitles) ? d.subtitles : [])
-        .filter((s) => s?.url)
-        .map((s) => ({
-          code: String(s.code || "en"),
-          isAuto: Boolean(s.autoGenerated),
-          rawUrl: String(s.url),
-        }));
-      const picked = pickTrack(tracks);
-      if (!picked) throw new Error("piped no track");
-      const vRes = await fetchWithTimeout(picked.rawUrl, { headers: { "User-Agent": "Mozilla/5.0" } }, 3200);
-      if (!vRes.ok) throw new Error("piped vtt fail");
-      const txt = await vRes.text();
-      const cues = parseVttOrSrtToCues(txt);
-      if (!cues.length) throw new Error("piped 0 cues");
-      return { cues, srcCode: picked.code, engine: "piped-vtt" };
-    }),
-  ];
-  try {
+  const tryWave = async (invBases, pipedBases) => {
+    const runners = [
+      ...invBases.map(async (base) => {
+        const res = await fetchWithTimeout(
+          `${base}/api/v1/captions/${encodeURIComponent(vid)}`,
+          { headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" } },
+          2800
+        );
+        if (!res.ok) throw new Error("inv cap list fail");
+        const d = await res.json();
+        const tracks = (Array.isArray(d?.captions) ? d.captions : [])
+          .filter((c) => c?.url)
+          .map((c) => ({
+            code: String(c.language_code || c.languageCode || "en"),
+            isAuto: /auto/i.test(String(c.label || "")),
+            rawUrl: String(c.url).startsWith("/") ? `${base}${c.url}` : String(c.url),
+          }));
+        const picked = pickTrack(tracks);
+        if (!picked) throw new Error("inv no track");
+        const vRes = await fetchWithTimeout(picked.rawUrl, { headers: { "User-Agent": "Mozilla/5.0" } }, 3000);
+        if (!vRes.ok) throw new Error("inv vtt fail");
+        const txt = await vRes.text();
+        const cues = parseVttOrSrtToCues(txt);
+        if (!cues.length) throw new Error("inv 0 cues");
+        return { cues, srcCode: picked.code, engine: "invidious-vtt" };
+      }),
+      ...pipedBases.map(async (base) => {
+        const res = await fetchWithTimeout(
+          `${base}/streams/${encodeURIComponent(vid)}`,
+          { headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" } },
+          2800
+        );
+        if (!res.ok) throw new Error("piped sub list fail");
+        const d = await res.json();
+        const tracks = (Array.isArray(d?.subtitles) ? d.subtitles : [])
+          .filter((s) => s?.url)
+          .map((s) => ({
+            code: String(s.code || "en"),
+            isAuto: Boolean(s.autoGenerated),
+            rawUrl: String(s.url),
+          }));
+        const picked = pickTrack(tracks);
+        if (!picked) throw new Error("piped no track");
+        const vRes = await fetchWithTimeout(picked.rawUrl, { headers: { "User-Agent": "Mozilla/5.0" } }, 3000);
+        if (!vRes.ok) throw new Error("piped vtt fail");
+        const txt = await vRes.text();
+        const cues = parseVttOrSrtToCues(txt);
+        if (!cues.length) throw new Error("piped 0 cues");
+        return { cues, srcCode: picked.code, engine: "piped-vtt" };
+      }),
+    ];
     return await Promise.any(runners);
-  } catch {
-    return null;
+  };
+
+  for (const [invS, pipS] of [
+    [SERVER_INVIDIOUS_FALLBACKS.slice(0, 2), SERVER_PIPED_FALLBACKS.slice(0, 2)],
+    [SERVER_INVIDIOUS_FALLBACKS.slice(2, 4), SERVER_PIPED_FALLBACKS.slice(2, 5)],
+  ]) {
+    try {
+      return await tryWave(invS, pipS);
+    } catch {}
   }
+  return null;
 }
 
 // Proven 4-Way Parallel Caption Tracks Discovery (ZERO blocking config wait, ZERO web visitorData on Android!)
 // Wave 1 (strictly 4 sockets): ANDROID (clean) + TVHTML5_SIMPLY_EMBEDDED_PLAYER (#85) + Watch HTML + `next` getTranscriptEndpoint
 // Wave 2 (only if Wave 1 empty, <=4 sockets): IOS (clean) + WEB_EMBEDDED_PLAYER (#56) + Federated Invidious/Piped
 async function discoverYouTubeCaptionTracks(vid, originBase, env) {
-  const rtCfg = runtimeCfgCache.visitorData ? runtimeCfgCache : await getYouTubeRuntimeConfig().catch(() => runtimeCfgCache);
-  const vd = rtCfg.visitorData || "";
+  const rtCfg = runtimeCfgCache.sts > 19000 ? runtimeCfgCache : await getYouTubeRuntimeConfig().catch(() => runtimeCfgCache);
+  const pbCtx = { contentPlaybackContext: { html5Preference: "HTML5_PREF_WANTS", signatureTimestamp: rtCfg.sts } };
   const requireNonEmpty = (arr) => {
     if (Array.isArray(arr) && arr.length > 0) return arr;
     throw new Error("0 tracks");
   };
   const softWait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  // Wave 1 RACE (strictly 3 sockets, ~200ms!):
-  // ANDROID_VR (#28 w/ visitorData, 0ms) + WEB_EMBEDDED_PLAYER (#56, +80ms, exempt from LOGIN_REQUIRED!) + TVHTML5 (#7, +140ms)
+  // Wave 1 RACE (strictly 3 sockets, ~180ms):
+  // Clean ANDROID_VR (#28, NO web visitorData!, 0ms) + TVHTML5_SIMPLY_EMBEDDED_PLAYER (#85 w/ STS, +90ms) + WEB_EMBEDDED_PLAYER (#56 w/ STS, +140ms)
   try {
     return await Promise.any([
       ytInnerTube(
@@ -2582,18 +2597,12 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
               androidSdkVersion: 32,
               hl: "en",
               gl: "US",
-              ...(vd ? { visitorData: vd } : {}),
             },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
-        {
-          "User-Agent": VR_YT_UA,
-          "X-YouTube-Client-Name": "28",
-          "X-YouTube-Client-Version": "1.61.48",
-          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
-        },
+        { "User-Agent": VR_YT_UA, "X-YouTube-Client-Name": "28", "X-YouTube-Client-Version": "1.61.48" },
         2600,
         false
       ).then((d) => requireNonEmpty(extractCaptionTracks(d, originBase, vid, "vr"))),
@@ -2602,29 +2611,20 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
         "player",
         {
           videoId: vid,
+          playbackContext: pbCtx,
           context: {
-            client: {
-              clientName: "WEB_EMBEDDED_PLAYER",
-              clientVersion: "1.20250925.01.00",
-              hl: "en",
-              gl: "US",
-              ...(vd ? { visitorData: vd } : {}),
-            },
+            client: { clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", clientVersion: "2.0", hl: "en", gl: "US" },
             thirdParty: { embedUrl: "https://www.youtube.com/" },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
-        {
-          "X-YouTube-Client-Name": "56",
-          "X-YouTube-Client-Version": "1.20250925.01.00",
-          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
-        },
+        { "X-YouTube-Client-Name": "85", "X-YouTube-Client-Version": "2.0" },
         2600,
         true
       ).then(async (d) => {
         const list = requireNonEmpty(extractCaptionTracks(d, originBase, vid, "web"));
-        await softWait(80);
+        await softWait(90);
         return list;
       }),
 
@@ -2632,35 +2632,26 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
         "player",
         {
           videoId: vid,
+          playbackContext: pbCtx,
           context: {
-            client: {
-              clientName: "TVHTML5",
-              clientVersion: "7.20250925.12.00",
-              hl: "en",
-              gl: "US",
-              ...(vd ? { visitorData: vd } : {}),
-            },
+            client: { clientName: "WEB_EMBEDDED_PLAYER", clientVersion: "1.20250925.01.00", hl: "en", gl: "US" },
+            thirdParty: { embedUrl: "https://www.youtube.com/" },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
-        {
-          "User-Agent": TV_YT_UA,
-          "X-YouTube-Client-Name": "7",
-          "X-YouTube-Client-Version": "7.20250925.12.00",
-          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
-        },
+        { "X-YouTube-Client-Name": "56", "X-YouTube-Client-Version": "1.20250925.01.00" },
         2600,
         true
       ).then(async (d) => {
-        const list = requireNonEmpty(extractCaptionTracks(d, originBase, vid, "tv"));
+        const list = requireNonEmpty(extractCaptionTracks(d, originBase, vid, "web"));
         await softWait(140);
         return list;
       }),
     ]);
   } catch {}
 
-  // Wave 2 RACE (only if Wave 1 found 0 tracks, strictly 3 sockets): ANDROID (#3) + IOS (#5) + Watch HTML
+  // Wave 2 RACE (only if Wave 1 found 0 tracks, strictly 3 sockets): Clean ANDROID (#3) + Clean IOS (#5) + Watch HTML
   try {
     return await Promise.any([
       ytInnerTube(
@@ -2668,24 +2659,12 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
         {
           videoId: vid,
           context: {
-            client: {
-              clientName: "ANDROID",
-              clientVersion: "20.10.38",
-              androidSdkVersion: 34,
-              hl: "en",
-              gl: "US",
-              ...(vd ? { visitorData: vd } : {}),
-            },
+            client: { clientName: "ANDROID", clientVersion: "20.10.38", androidSdkVersion: 34, hl: "en", gl: "US" },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
-        {
-          "User-Agent": ANDROID_YT_UA,
-          "X-YouTube-Client-Name": "3",
-          "X-YouTube-Client-Version": "20.10.38",
-          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
-        },
+        { "User-Agent": ANDROID_YT_UA, "X-YouTube-Client-Name": "3", "X-YouTube-Client-Version": "20.10.38" },
         2500,
         false
       ).then((d) => requireNonEmpty(extractCaptionTracks(d, originBase, vid, "and"))),
@@ -2704,18 +2683,12 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
               osVersion: "18.3.0.22D63",
               hl: "en",
               gl: "US",
-              ...(vd ? { visitorData: vd } : {}),
             },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
-        {
-          "User-Agent": IOS_YT_UA,
-          "X-YouTube-Client-Name": "5",
-          "X-YouTube-Client-Version": "20.10.4",
-          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
-        },
+        { "User-Agent": IOS_YT_UA, "X-YouTube-Client-Name": "5", "X-YouTube-Client-Version": "20.10.4" },
         2500,
         false
       ).then((d) => requireNonEmpty(extractCaptionTracks(d, originBase, vid, "ios"))),
@@ -2741,8 +2714,7 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
     ]);
   } catch {}
 
-  // Wave 3 fallback (only when ALL `/player` clients got LOGIN_REQUIRED!):
-  // Federated Invidious/Piped + InnerTube `next` (`getTranscriptEndpoint`, immune to LOGIN_REQUIRED!)
+  // Wave 3 fallback: Federated Invidious/Piped (all healthy instances!) + InnerTube `next` (`getTranscriptEndpoint`)
   const [fedTracks, nextTrack] = await Promise.all([
     fetchFederatedCaptionTracks(vid, originBase).catch(() => []),
     ytInnerTubeSmart("next", { videoId: vid, context: WEB_CONTEXT }, env, 2500)
@@ -3746,8 +3718,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.19.0",
-            engine: "bordar-subs-all-lang-v7.19.0",
+            version: "7.20.0",
+            engine: "bordar-subs-fluent-v7.20.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -4948,41 +4920,59 @@ export default {
         let didTranslate = false;
         let engineUsed = "none";
 
-        // STAGE 1 (FAST ~180ms + QUALITY-FIRST, STRICTLY <= 3 SOCKETS):
+        // STAGE 1 (FLUENT-FIRST, STRICTLY <= 3 SOCKETS):
+        // When translating: ALWAYS prioritize ORIGINAL track -> merge full sentences -> Google Translate POST with exact `sl`!
+        // (YouTube's built-in `tlang=fa` on non-English ASR like Hindi/Turkish/Japanese/Korean mangles sentences word-by-word!)
         if (rawTarget && isYtTimedText) {
           try {
-            const stage1Jobs = [
-              fetchTimedText(rawTarget, "json3", needTranslate, 2400, false).then((jTxt) => {
-                if (!jTxt || !jTxt.trim().startsWith("{")) throw new Error("empty json3");
-                const converted = convertYouTubeJson3ToVtt(JSON.parse(jTxt));
-                if (!converted) throw new Error("0 cues json3");
-                return { vtt: converted, engine: "timedtext-json3" };
-              }),
-              fetchTimedText(rawTarget, "srv3", needTranslate, 2400, false).then(async (xTxt) => {
-                if (!xTxt) throw new Error("empty srv3");
-                const xCues = parseYouTubeXmlToCues(xTxt);
-                if (!xCues.length) throw new Error("0 cues srv3");
-                const cleaned = cuesToWebVtt(coalesceShortCues(xCues));
-                if (!cleaned) throw new Error("0 clean srv3");
-                await delay(140);
-                return { vtt: cleaned, engine: "timedtext-xml" };
-              }),
-            ];
+            const stage1Jobs = [];
             if (needTranslate) {
               stage1Jobs.push(
                 fetchTimedText(rawTarget, "json3", false, 2400, false).then(async (origTxt) => {
                   if (!origTxt || !origTxt.trim().startsWith("{")) throw new Error("empty orig json3");
                   const rawCues = parseJson3ToRawCues(JSON.parse(origTxt));
                   if (!rawCues.length) throw new Error("0 cues orig json3");
-                  await delay(220);
                   const trOut = await translateSubtitleCues(rawCues, tlang, { srcLang });
                   const vtt = cuesToWebVtt(trOut);
                   if (!vtt) throw new Error("0 vtt orig gtranslate");
                   return { vtt, engine: "timedtext-orig-gtranslate" };
+                }),
+                fetchTimedText(rawTarget, "srv3", false, 2400, false).then(async (origXml) => {
+                  if (!origXml) throw new Error("empty orig srv3");
+                  const xCues = parseYouTubeXmlToCues(origXml);
+                  if (!xCues.length) throw new Error("0 cues orig srv3");
+                  await delay(140);
+                  const trOut = await translateSubtitleCues(xCues, tlang, { srcLang });
+                  const vtt = cuesToWebVtt(trOut);
+                  if (!vtt) throw new Error("0 vtt xml gtranslate");
+                  return { vtt, engine: "timedtext-xml-gtranslate" };
+                }),
+                // Backup ONLY if Google Translate stalls or fails (+1400ms soft delay)
+                fetchTimedText(rawTarget, "json3", true, 2400, false).then(async (jTxt) => {
+                  if (!jTxt || !jTxt.trim().startsWith("{")) throw new Error("empty yt tlang");
+                  const converted = convertYouTubeJson3ToVtt(JSON.parse(jTxt));
+                  if (!converted) throw new Error("0 cues yt tlang");
+                  await delay(1400);
+                  return { vtt: converted, engine: "timedtext-yttlang-backup" };
                 })
               );
             } else {
               stage1Jobs.push(
+                fetchTimedText(rawTarget, "json3", false, 2400, false).then((jTxt) => {
+                  if (!jTxt || !jTxt.trim().startsWith("{")) throw new Error("empty json3");
+                  const converted = convertYouTubeJson3ToVtt(JSON.parse(jTxt));
+                  if (!converted) throw new Error("0 cues json3");
+                  return { vtt: converted, engine: "timedtext-json3" };
+                }),
+                fetchTimedText(rawTarget, "srv3", false, 2400, false).then(async (xTxt) => {
+                  if (!xTxt) throw new Error("empty srv3");
+                  const xCues = parseYouTubeXmlToCues(xTxt);
+                  if (!xCues.length) throw new Error("0 cues srv3");
+                  const cleaned = cuesToWebVtt(coalesceShortCues(xCues));
+                  if (!cleaned) throw new Error("0 clean srv3");
+                  await delay(140);
+                  return { vtt: cleaned, engine: "timedtext-xml" };
+                }),
                 fetchTimedText(rawTarget, "vtt", false, 2400, cTag === "web").then(async (vTxt) => {
                   if (!vTxt || !vTxt.includes("-->")) throw new Error("empty vtt");
                   const vCues = parseVttOrSrtToCues(vTxt);
@@ -5114,7 +5104,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.19.0",
+            workerVersion: "7.20.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,
@@ -5180,11 +5170,13 @@ export default {
       if (path === "/api/translate" && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
         const rawTl = String(body?.tl || "fa").trim();
+        const rawSl = String(body?.sl || "auto").trim();
         const tl = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,4})?$/.test(rawTl) ? rawTl : "fa";
+        const sl = normalizeGoogleTranslateSl(rawSl);
         const texts = Array.isArray(body?.texts) ? body.texts.slice(0, 120).map((t) => String(t || "").slice(0, 360)) : [];
         if (!texts.length) return jsonResponse({ texts: [], translatedCount: 0 }, request, 200, 0);
         const pseudoCues = texts.map((text, idx) => ({ startMs: idx * 1000, endMs: (idx + 1) * 1000, text }));
-        const outCues = await translateSubtitleCues(pseudoCues, tl, { preserveCount: true });
+        const outCues = await translateSubtitleCues(pseudoCues, tl, { preserveCount: true, srcLang: sl === "auto" ? "" : sl });
         let translatedCount = 0;
         const outTexts = outCues.map((c, idx) => {
           const t = String(c.text || "");

@@ -972,7 +972,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     killYtNativeCaptions();
 
     if (!tl || tl === "off" || !cuesNeedTranslation(cues, tl, opts?.sourceCode || "")) {
-      const ready = isFa ? cues.map((c) => ({ ...c, text: polishPersianSubtitleText(c.text) })) : cues;
+      const ready = (isFa ? cues.map((c) => ({ ...c, text: polishPersianSubtitleText(c.text) })) : cues).filter((c) => Boolean(c.text.trim()));
       if (!isStale()) {
         setSubTranslatingBg(false);
         setSubtitleCues(ready);
@@ -996,7 +996,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       onProgress: (partialTranslated, cleanOrig, done) => {
         if (isStale()) return;
         killYtNativeCaptions();
-        setSubtitleCues(partialTranslated);
+        setSubtitleCues(partialTranslated.filter((c) => Boolean(c.text.trim())));
         setOriginalSubtitleCues(origCues.length ? origCues : cleanOrig);
         if (!firstChunkDelivered) {
           firstChunkDelivered = true;

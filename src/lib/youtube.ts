@@ -1174,7 +1174,7 @@ export async function fetchYouTubeCaptions(
 ): Promise<YouTubeSubtitleTrack[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
-  const ck = `captions12:${videoId}:${proxy}`;
+  const ck = `captions13:${videoId}:${proxy}`;
   const cached = cacheGet<YouTubeSubtitleTrack[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {
@@ -1224,11 +1224,12 @@ export function parseWebVttCues(vttRaw: string): SubtitleCue[] {
       .replace(/&nbsp;/g, " ")
       .replace(/&#39;|&#x27;|&apos;/gi, "'")
       .replace(/&quot;/g, '"')
+      .replace(/\[\s*[_\-–—.\s]*\s*\]/g, " ")
       .replace(/ي/g, "ی")
       .replace(/ك/g, "ک")
       .replace(/[ \t]{2,}/g, " ")
       .trim();
-    if (!body) continue;
+    if (!body || /^[\[\]()_\-–—.\s]+$/.test(body)) continue;
 
     // Deduplicate YouTube rolling auto-caption lines, prefix builds & micro-overlaps
     const prev = cues[cues.length - 1];
@@ -1262,7 +1263,7 @@ export function parseWebVttCues(vttRaw: string): SubtitleCue[] {
 
 export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> {
   if (!vttUrl) return [];
-  const ck = `vtt13:${vttUrl}`;
+  const ck = `vtt14:${vttUrl}`;
   const cached = cacheGet<SubtitleCue[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {
@@ -1300,14 +1301,38 @@ function normalizeSubMarkerDigits(s: string): string {
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
 }
 
+function normalizeClientTranslateSl(rawCode?: string): string {
+  const c = String(rawCode || "").trim().toLowerCase().replace(/_/g, "-");
+  if (!c || c === "auto" || c === "local" || c === "und" || c === "zxx") return "auto";
+  if (c === "zh-hans" || c === "zh-cn" || c === "zh-sg") return "zh-CN";
+  if (c === "zh-hant" || c === "zh-tw" || c === "zh-hk") return "zh-TW";
+  if (c === "iw") return "he";
+  if (c === "in") return "id";
+  if (c === "fil") return "tl";
+  if (c === "nb" || c === "nn") return "no";
+  const base = c.split("-")[0];
+  return /^[a-z]{2,3}$/.test(base) ? base : "auto";
+}
+
 export function polishPersianSubtitleText(raw: string): string {
   let s = String(raw || "")
     .replace(/\u200b|\u200e|\u200f|\ufeff/g, "")
     .replace(/(?:@\s*@\s*[0-9۰-۹٠-٩]+\s*@\s*@|\[\s*#?\s*[0-9۰-۹٠-٩]+\s*\])/g, " ")
+    .replace(/\[\s*[_\-–—.\s]*\s*\]/g, " ")
     .replace(/ي/g, "ی")
     .replace(/ك/g, "ک")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
+  if (!s || /^[\[\]()_\-–—.\s]+$/.test(s)) return "";
+  if (/^[\[\(]?\s*(?:music|संगीत|音楽|음악|音乐|音樂|müzik|música|musik|музыка|موسيقى|موسیقی|musique|♪+)\s*[\]\)]?$/i.test(s)) {
+    return "♪ موسیقی ♪";
+  }
+  if (/^[\[\(]?\s*(?:applause|तालियां|拍手|박수|掌声|alkış|aplausos|аплодисменты|تصفيق|تشویق)\s*[\]\)]?$/i.test(s)) {
+    return "[تشویق]";
+  }
+  if (/^[\[\(]?\s*(?:laughter|हंसी|笑い|웃음|笑声|gülüş|risas|смех|ضحك|خنده)\s*[\]\)]?$/i.test(s)) {
+    return "[خنده]";
+  }
   const rtlCount = (s.match(/[\u0600-\u06FF]/g) || []).length;
   if (rtlCount < 3) return s;
   s = s
@@ -1509,7 +1534,8 @@ function batchLooksTranslated(orig: string[], translated: string[], tl: string):
   return true;
 }
 
-async function translateBatchDirectBrowser(texts: string[], tl: string): Promise<string[] | null> {
+async function translateBatchDirectBrowser(texts: string[], tl: string, slRaw = "auto"): Promise<string[] | null> {
+  const sl = normalizeClientTranslateSl(slRaw);
   if (!texts.length) return null;
   const isFa = tl.startsWith("fa");
   const joined = texts.map((t, k) => `@@${k}@@ ${t}`).join("\n");
@@ -1519,7 +1545,7 @@ async function translateBatchDirectBrowser(texts: string[], tl: string): Promise
     const tid = window.setTimeout(() => ctrl.abort(), 7000);
     try {
       const res = await fetch(
-        `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(tl)}&dt=t`,
+        `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t`,
         {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
@@ -1561,7 +1587,7 @@ async function translateBatchDirectBrowser(texts: string[], tl: string): Promise
       const tid = window.setTimeout(() => ctrl.abort(), 6000);
       try {
         const res = await fetch(
-          `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(subJoined)}`,
+          `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(subJoined)}`,
           { signal: ctrl.signal }
         );
         if (res.ok) {
@@ -1589,7 +1615,8 @@ async function translateBatchDirectBrowser(texts: string[], tl: string): Promise
   return null;
 }
 
-async function translateSingleBatchHybrid(texts: string[], tl: string, userProxyUrl?: string): Promise<string[] | null> {
+async function translateSingleBatchHybrid(texts: string[], tl: string, userProxyUrl?: string, slRaw = "auto"): Promise<string[] | null> {
+  const sl = normalizeClientTranslateSl(slRaw);
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const isFa = tl.startsWith("fa");
   if (proxy) {
@@ -1600,7 +1627,7 @@ async function translateSingleBatchHybrid(texts: string[], tl: string, userProxy
         const res = await fetch(`${proxy}/api/translate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ tl, texts }),
+          body: JSON.stringify({ tl, sl, texts }),
           signal: ctrl.signal,
         });
         if (res.ok) {
@@ -1615,7 +1642,7 @@ async function translateSingleBatchHybrid(texts: string[], tl: string, userProxy
       }
     } catch {}
   }
-  return await translateBatchDirectBrowser(texts, tl);
+  return await translateBatchDirectBrowser(texts, tl, sl);
 }
 
 // Progressive Universal All-Language -> Fluent Persian Translator:
@@ -1646,7 +1673,7 @@ export async function translateSubtitleCuesProgressively(
     return { cues: out, origCues: [] };
   }
 
-  const fullCacheKey = opts?.cacheKey ? `tr_full_v2:${opts.cacheKey}:${tl}:${merged.length}` : "";
+  const fullCacheKey = opts?.cacheKey ? `tr_full_v3:${opts.cacheKey}:${tl}:${merged.length}` : "";
   if (fullCacheKey) {
     const hit = cacheGet<SubtitleCue[]>(fullCacheKey);
     if (hit && hit.length === merged.length && !cuesNeedTranslation(hit, tl, "")) {
@@ -1712,7 +1739,7 @@ export async function translateSubtitleCuesProgressively(
       }
       return;
     }
-    const outTexts = await translateSingleBatchHybrid(texts, tl, userProxyUrl);
+    const outTexts = await translateSingleBatchHybrid(texts, tl, userProxyUrl, src || "auto");
     if (!outTexts || opts?.isCancelled?.()) return;
     let changed = false;
     for (let k = 0; k < b.items.length; k++) {
