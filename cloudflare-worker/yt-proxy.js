@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v6.6.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v6.7.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -2143,7 +2143,7 @@ async function resolveViaServerPiped(vid, originBase) {
     const audios = (Array.isArray(d?.audioStreams) ? d.audioStreams : [])
       .filter((a) => a?.url)
       .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
-    if (!hlsRaw && !muxed.length) throw new Error("Piped returned 0 playable video streams");
+    if (!hlsRaw && !muxed.length && !audios.length) throw new Error("Piped returned 0 playable streams");
 
     return {
       source: "worker",
@@ -2177,7 +2177,7 @@ async function resolveViaServerInvidious(vid, originBase) {
 
   const runs = SERVER_INVIDIOUS_FALLBACKS.slice(0, 3).map(async (base) => {
     const res = await fetchWithTimeout(
-      `${base}/api/v1/videos/${encodeURIComponent(vid)}?fields=title,author,lengthSeconds,hlsUrl,formatStreams`,
+      `${base}/api/v1/videos/${encodeURIComponent(vid)}?fields=title,author,lengthSeconds,hlsUrl,formatStreams,adaptiveFormats`,
       { headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" } },
       3200
     );
@@ -2192,8 +2192,21 @@ async function resolveViaServerInvidious(vid, originBase) {
         return { label: `${h}p`, height: h, url: wrapMedia(absUrl), hasAudio: true };
       })
       .sort((a, b) => b.height - a.height);
+    const adaptiveAudios = (Array.isArray(d?.adaptiveFormats) ? d.adaptiveFormats : [])
+      .filter((f) => f?.url && String(f.type || "").startsWith("audio/"))
+      .sort((a, b) => {
+        const aMp4 = String(a.type || "").includes("mp4") ? 1 : 0;
+        const bMp4 = String(b.type || "").includes("mp4") ? 1 : 0;
+        if (bMp4 !== aMp4) return bMp4 - aMp4;
+        return (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0);
+      });
+    const bestAudioRaw = adaptiveAudios[0]?.url
+      ? adaptiveAudios[0].url.startsWith("/")
+        ? `${base}${adaptiveAudios[0].url}`
+        : adaptiveAudios[0].url
+      : "";
 
-    if (!hlsRaw && !fmts.length) throw new Error("Invidious returned 0 streams");
+    if (!hlsRaw && !fmts.length && !bestAudioRaw) throw new Error("Invidious returned 0 streams");
     return {
       source: "worker",
       engine: "invidious-hls",
@@ -2204,7 +2217,7 @@ async function resolveViaServerInvidious(vid, originBase) {
       isLive: false,
       thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
       videoUrl: fmts[0]?.url,
-      audioUrl: fmts[0]?.url,
+      audioUrl: bestAudioRaw ? wrapMedia(bestAudioRaw) : fmts[0]?.url,
       hlsUrl: hlsRaw ? wrapHls(hlsRaw.startsWith("/") ? `${base}${hlsRaw}` : hlsRaw) : undefined,
       qualities: fmts,
       fallbackVideoUrls: fmts.slice(1).map((x) => x.url),
@@ -2220,10 +2233,12 @@ async function resolveBestStream(vid, originBase, env, ctx = null, preferAudioOn
   const wave1 = [];
   const cobalt = probes.find((p) => p.name === "cobalt-bridge");
   const ios = probes.find((p) => p.name === "ios-hls");
+  const vr = probes.find((p) => p.name === "android-vr");
   const tv = probes.find((p) => p.name === "tv-embed");
 
   if (cobalt) wave1.push(cobalt.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
   if (ios) wave1.push(ios.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
+  if (preferAudioOnly && vr) wave1.push(vr.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
   wave1.push(resolveViaServerInvidious(vid, originBase).then((r) => verifyAndRefineStream(r, preferAudioOnly)));
   wave1.push(resolveViaServerPiped(vid, originBase).then((r) => verifyAndRefineStream(r, preferAudioOnly)));
 
@@ -2624,8 +2639,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "6.6.0",
-            engine: "madar-cinema-v6.6.0",
+            version: "6.7.0",
+            engine: "madar-cinema-v6.7.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
