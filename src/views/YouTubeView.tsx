@@ -2257,11 +2257,26 @@ export const YouTubeView: React.FC = () => {
     }
   }, [loadingMoreFeed, loadingFeed, feedHasMore, feedVideos, activeFeedMode, tasteInput, feedPageIdx, region, data.settings.ytProxyUrl, feedContinuation, homeSubsConts]);
 
-  // Boot Home
+  // Align store mediaPlayer state when user refreshes directly on `#youtube/watch/:vid`
+  const bootWatchSyncedRef = useRef(false);
   useEffect(() => {
+    if (bootWatchSyncedRef.current) return;
+    if (page === "watch" && initialBootWatchItem) {
+      bootWatchSyncedRef.current = true;
+      playMediaItem(initialBootWatchItem, null, { audioOnly: false });
+    }
+  }, [page, initialBootWatchItem, playMediaItem]);
+
+  // Boot Home ONLY when actually viewing Home (never starve Watch page video bandwidth with 36 Home thumbnails!)
+  const homeLoadedSigRef = useRef("");
+  useEffect(() => {
+    if (page !== "home") return;
+    const sig = `${region}|${data.settings.ytProxyUrl || ""}|${hasPersonalProfile ? 1 : 0}`;
+    if (homeLoadedSigRef.current === sig && feedVideos.length > 0) return;
+    homeLoadedSigRef.current = sig;
     if (hasPersonalProfile) loadForYouFeed(region, true);
     else loadRandomFeed(region);
-  }, [region, data.settings.ytProxyUrl, hasPersonalProfile]);
+  }, [page, region, data.settings.ytProxyUrl, hasPersonalProfile]);
 
   // Watch Page parallel metadata + comments loader
   useEffect(() => {
@@ -2293,7 +2308,7 @@ export const YouTubeView: React.FC = () => {
         .finally(() => {
           if (!cancelled) setLoadingWatchMeta(false);
         });
-    }, 420);
+    }, 220);
 
     return () => {
       cancelled = true;

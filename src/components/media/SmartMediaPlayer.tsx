@@ -737,7 +737,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   hasRealVideoStartedRef.current = hasRealVideoStarted;
   const [isAdPlaying, setIsAdPlaying] = useState(false);
   const [isAdPaused, setIsAdPaused] = useState(false);
+  const [adElapsedSec, setAdElapsedSec] = useState(0);
+  const [adDurationSec, setAdDurationSec] = useState(0);
   const [manualAdMode, setManualAdMode] = useState(false);
+  const [startupNeedsManualTap, setStartupNeedsManualTap] = useState(false);
+  const [startupCurtainBypass, setStartupCurtainBypass] = useState(false);
+  const manualTapTimerRef = useRef<number | null>(null);
   const [bufferedSec, setBufferedSec] = useState(0);
 
   // Unified Cinema HUD, Settings, Subtitles, PiP, Fullscreen, Quick Note
@@ -907,7 +912,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     adActiveRef.current = false;
     setIsAdPlaying(false);
     setIsAdPaused(false);
+    setAdElapsedSec(0);
+    setAdDurationSec(0);
     setManualAdMode(false);
+    setStartupNeedsManualTap(false);
+    setStartupCurtainBypass(false);
+    if (manualTapTimerRef.current) { window.clearTimeout(manualTapTimerRef.current); manualTapTimerRef.current = null; }
     setEmbedErrorCode(null);
     setErrorMsg("");
     setRelayBypassing(true);
@@ -1413,8 +1423,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (!hasRealStartedLocal) {
           hasRealStartedLocal = true;
           setHasRealVideoStarted(true);
+          setStartupNeedsManualTap(false);
+          setStartupCurtainBypass(false);
           stopBuffering();
           if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
+          if (manualTapTimerRef.current) { window.clearTimeout(manualTapTimerRef.current); manualTapTimerRef.current = null; }
 
         }
         if (item.videoId && !reportedStartRef.current) {
@@ -1566,13 +1579,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setIsAdPlaying(detectedAd);
           if (!detectedAd) {
             setIsAdPaused(false);
+            setAdElapsedSec(0);
+            setAdDurationSec(0);
             setManualAdMode(false);
           }
         }
 
         if (adActiveRef.current) {
           stopBuffering();
+          setStartupNeedsManualTap(false);
           if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
+          if (manualTapTimerRef.current) { window.clearTimeout(manualTapTimerRef.current); manualTapTimerRef.current = null; }
+          if (reportedCur >= 0) setAdElapsedSec(Math.floor(reportedCur));
+          if (reportedDur > 0 && reportedDur <= 120) setAdDurationSec(Math.ceil(reportedDur));
           if (typeof info.playerState === "number") {
             stateRef.current = info.playerState;
             setYtPlayerState(info.playerState);
@@ -1856,17 +1875,28 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
     const nudgeId = window.setTimeout(() => {
-      if (curTimeRef.current <= 0.15 && stateRef.current !== 1 && stateRef.current !== 2 && stateRef.current !== 5) {
+      if (stateRef.current === -1 || stateRef.current === 5) {
+        sendYtCommand("mute");
         sendYtCommand("playVideo");
+        setAutoplayMutedFallback(true);
+        // If browser STILL blocks playback after another 1.4s, show Madar's OWN Play button inside our curtain
+        if (manualTapTimerRef.current) window.clearTimeout(manualTapTimerRef.current);
+        manualTapTimerRef.current = window.setTimeout(() => {
+          manualTapTimerRef.current = null;
+          if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
+            setStartupNeedsManualTap(true);
+          }
+        }, 1400);
       }
-    }, 2200);
+    }, 2000);
     stallTimerRef.current = window.setTimeout(() => {
-      if (curTimeRef.current <= 0.15 && stateRef.current !== 1 && stateRef.current !== 5) {
+      if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1) {
         setStalledBlackScreen(true);
       }
-    }, 9500);
+    }, 10000);
     return () => {
       window.clearTimeout(nudgeId);
+      if (manualTapTimerRef.current) { window.clearTimeout(manualTapTimerRef.current); manualTapTimerRef.current = null; }
       if (stallTimerRef.current) {
         window.clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
@@ -1935,6 +1965,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (bufferingDelayRef.current) window.clearTimeout(bufferingDelayRef.current);
       if (bufferingSafetyRef.current) window.clearTimeout(bufferingSafetyRef.current);
       if (autoplayFallbackTimerRef.current) window.clearTimeout(autoplayFallbackTimerRef.current);
+      if (manualTapTimerRef.current) window.clearTimeout(manualTapTimerRef.current);
     };
   }, []);
 
@@ -2584,10 +2615,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // Unclip & hand full click access to YouTube whenever an Ad is playing, manual Skip-Ad mode is on,
   // or before the real main video has confirmed playback (protects pre-roll Skip Ad 100%!)
 
-  // Direct native touch/click access to YouTube iframe BEFORE real playback starts OR during Ads:
-  // -> Unlocks mobile Chrome/Safari autoplay Policy on Tap #1 AND lets Skip Ad work natively (ZERO iframe resize!).
+  // Madar Seamless Startup Curtain:
+  // Masks YouTube's red Play button, black boot flash & internal spinner 100% until real video frames OR an ad begins!
+  const showMadarStartupCurtain = Boolean(
+    useOfficialEmbed &&
+      !hasRealVideoStarted &&
+      !adPassThrough &&
+      !embedErrorCode &&
+      !pipActive &&
+      !errorMsg &&
+      !startupCurtainBypass
+  );
+
+  // Direct native touch/click access to YouTube iframe ONLY during real Ads (so Skip Ad works natively!) or rare manual curtain bypass
   const allowDirectIframeAccess = Boolean(
-    useOfficialEmbed && (adPassThrough || !hasRealVideoStarted)
+    useOfficialEmbed && (adPassThrough || startupCurtainBypass)
   );
 
   // Gesture layer activates strictly AFTER real main video is playing (never swallows initial mobile Play tap or Skip Ad!)
@@ -2622,6 +2664,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       !stalledBlackScreen &&
       (loading || isBuffering || (useOfficialEmbed && !ytIframeLoaded) || (useOfficialEmbed && ytPlayerState === 3))
   );
+  const showStandaloneRingLoader = Boolean(showVisualLoader && !showMadarStartupCurtain);
   const ccAnyActive = subtitlesEnabled || ytNativeCcActive;
 
   return (
@@ -2675,7 +2718,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         )}
 
         {/* Sleek Top-Edge Indeterminate Shimmer Bar (Continuous until playback/ad begins!) */}
-        {showVisualLoader && (
+        {(showVisualLoader || (showMadarStartupCurtain && !startupNeedsManualTap && !stalledBlackScreen)) && (
           <div className="pointer-events-none absolute top-0 inset-x-0 z-40 h-[3px] overflow-hidden bg-white/10">
             <div className="sb-top-shimmer h-full w-1/2 bg-gradient-to-r from-transparent via-[#ff0033] to-transparent" />
           </div>
@@ -2706,8 +2749,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </button>
         )}
 
-        {/* Ultra-Clean Floating Ring Loader (No clunky dark box!) */}
-        {showVisualLoader && (
+        {/* Ultra-Clean Floating Ring Loader (Mid-playback buffering ONLY — startup curtain has its own single loader!) */}
+        {showStandaloneRingLoader && (
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center animate-fade">
             <svg
               className="sb-ring-svg w-11 h-11 sm:w-12 sm:h-12 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]"
@@ -3145,40 +3188,111 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               className="border-0 block"
             />
 
-            {(isAdPlaying || isAdPaused || manualAdMode || stalledBlackScreen) && (
-              <div className="absolute top-2.5 left-2.5 right-2.5 z-30 flex items-center justify-between gap-2 pointer-events-none">
-                <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
-                  {(isAdPaused || stalledBlackScreen) && (
+            {/* MADAR SEAMLESS CINEMA STARTUP CURTAIN:
+                Completely hides YouTube's red Play button, black boot frames & internal spinners until real video frames are playing! */}
+            {showMadarStartupCurtain && (
+              <div
+                dir="rtl"
+                className="absolute inset-0 z-25 bg-[#0a0b0e] flex flex-col items-center justify-center overflow-hidden transition-opacity duration-300"
+              >
+                {posterThumb && (
+                  <img
+                    src={posterThumb}
+                    alt=""
+                    className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-55 scale-[1.01]"
+                  />
+                )}
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/35 to-black/45" />
+
+                {stalledBlackScreen ? (
+                  <div className="relative z-10 flex flex-col items-center gap-3 px-4 text-center animate-pop">
                     <button
                       type="button"
                       onClick={() => recoverFromPausedAd(true)}
-                      className="h-8 px-3.5 rounded-full bg-[#ff0033] hover:bg-[#e0002d] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-[0_4px_20px_rgba(255,0,51,0.5)] animate-pop transition"
+                      className="w-14 h-14 rounded-full bg-[#ff0033] hover:bg-[#e0002d] text-white flex items-center justify-center shadow-[0_8px_28px_rgba(255,0,51,0.45)] transition active:scale-95"
+                      aria-label="تلاش مجدد پخش"
                     >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>ادامه پخش (رفع گیر تبلیغ)</span>
+                      <Play className="w-6 h-6 fill-current ml-0.5" />
                     </button>
-                  )}
+                    <div className="flex items-center gap-2 flex-wrap justify-center">
+                      <button
+                        type="button"
+                        onClick={() => recoverFromPausedAd(true)}
+                        className="h-8 px-3.5 rounded-full bg-white/14 hover:bg-white/22 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 backdrop-blur-md transition"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>تلاش مجدد</span>
+                      </button>
+                      {item.videoId && (
+                        <button
+                          type="button"
+                          onClick={() => triggerRelayBypass("در حال اتصال به پخش مستقیم بدون تبلیغ...")}
+                          className="h-8 px-3.5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5 shadow-lg transition"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>پخش از سرور رله</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : startupNeedsManualTap ? (
                   <button
                     type="button"
-                    onClick={() => recoverFromPausedAd(true)}
-                    title="بارگذاری مجدد پلیر در همین ثانیه"
-                    className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-white/20 border border-white/20 text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
+                    aria-label="شروع پخش ویدیو"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setStartupNeedsManualTap(false);
+                      setAutoplayMutedFallback(false);
+                      setMuted(false);
+                      sendYtCommand("unMute");
+                      sendYtCommand("setVolume", [Math.round((mpVolume || 0.85) * 100)]);
+                      sendYtCommand("playVideo");
+                      setMediaPlaying(true);
+                      if (manualTapTimerRef.current) window.clearTimeout(manualTapTimerRef.current);
+                      // If strict mobile browser still rejects postMessage playVideo, gently hand tap access to iframe once
+                      manualTapTimerRef.current = window.setTimeout(() => {
+                        manualTapTimerRef.current = null;
+                        if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
+                          setStartupCurtainBypass(true);
+                        }
+                      }, 1100);
+                    }}
+                    className="relative z-10 w-16 h-16 rounded-full bg-[#0e1015]/92 hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_10px_34px_rgba(0,0,0,0.75)] transition-all duration-150 hover:scale-105 active:scale-95 animate-pop"
                   >
-                    <RefreshCw className="w-3 h-3" />
-                    <span>بارگذاری مجدد</span>
+                    <Play className="w-7 h-7 fill-current ml-0.5" />
                   </button>
+                ) : (
+                  <div className="relative z-10 flex flex-col items-center gap-2.5">
+                    <svg
+                      className="sb-ring-svg w-11 h-11 sm:w-12 sm:h-12 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]"
+                      viewBox="0 0 50 50"
+                      aria-label="در حال بارگذاری ویدیو"
+                    >
+                      <circle cx="25" cy="25" r="20" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="3.2" />
+                      <circle className="sb-ring-circle" cx="25" cy="25" r="20" fill="none" stroke="#ffffff" strokeWidth="3.2" />
+                    </svg>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* MADAR INTEGRATED CINEMA AD HUD:
+                Native YouTube-style amber ad indicator + 5s Skip countdown right above the unobstructed native Skip Ad button! */}
+            {(isAdPlaying || isAdPaused || manualAdMode) && (
+              <>
+                {/* Discreet Top-Left Bypass Pill (1-tap ad-free switch without clutter!) */}
+                <div dir="rtl" className="absolute top-2.5 left-2.5 z-30 flex items-center gap-1.5 pointer-events-auto">
                   {item.videoId && (
                     <button
                       type="button"
-                      onClick={() => triggerRelayBypass("انتقال به پخش مستقیم سرور رله (بدون تبلیغ)...")}
-                      title="انتقال این ویدیو به سرور رله (بدون تبلیغ)"
-                      className="h-7 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg border border-white/20 text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
+                      onClick={() => triggerRelayBypass("در حال انتقال به پخش بدون تبلیغ...")}
+                      className="h-7 px-2.5 rounded-full bg-black/72 hover:bg-accent hover:text-accent-fg backdrop-blur-md border border-white/18 text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
                     >
                       <ShieldCheck className="w-3 h-3" />
                       <span>پخش بدون تبلیغ</span>
                     </button>
                   )}
-                  {(manualAdMode || isAdPlaying) && (
+                  {manualAdMode && (
                     <button
                       type="button"
                       onClick={() => {
@@ -3187,13 +3301,61 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         setIsAdPaused(false);
                         setManualAdMode(false);
                       }}
-                      className="h-8 px-3.5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold shadow-lg transition"
+                      className="h-7 px-2.5 rounded-full bg-accent text-accent-fg text-[10.5px] font-bold shadow-lg transition"
                     >
                       بازگشت به پلیر
                     </button>
                   )}
                 </div>
-              </div>
+
+                {/* Centered Clean Madar Resume Button ONLY if an ad freezes/pauses */}
+                {isAdPaused && (
+                  <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
+                    <button
+                      type="button"
+                      onClick={() => recoverFromPausedAd(true)}
+                      className="pointer-events-auto h-10 px-4 rounded-full bg-[#0e1015]/92 hover:bg-[#ff0033] border border-white/25 text-white text-xs font-bold inline-flex items-center gap-2 shadow-2xl animate-pop transition"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      <span>ادامه پخش</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Native-Style Bottom-Left Ad Badge + Countdown (100% pointer-events-none -> never blocks Skip Ad!) */}
+                <div
+                  dir="rtl"
+                  className="pointer-events-none absolute bottom-3 left-3 z-30 flex items-center gap-2 px-2.5 py-1 rounded-lg bg-black/72 backdrop-blur-md border border-white/12 text-white shadow-lg"
+                >
+                  <span className="px-1.5 py-0.5 rounded bg-amber-400 text-black text-[10px] font-extrabold leading-none">
+                    تبلیغ
+                  </span>
+                  {adDurationSec > 0 && (
+                    <span dir="ltr" className="text-[11px] font-en tabular-nums text-white/90 font-semibold">
+                      {formatDuration(Math.max(0, adDurationSec - adElapsedSec)) || "0:00"}
+                    </span>
+                  )}
+                  {adElapsedSec < 5 ? (
+                    <span className="text-[10.5px] text-white/80">
+                      · رد کردن پس از {toFaDigits(Math.max(1, 5 - adElapsedSec))} ثانیه
+                    </span>
+                  ) : (
+                    <span className="text-[10.5px] text-amber-300 font-bold">
+                      · دکمه رد کردن (Skip) فعال است
+                    </span>
+                  )}
+                </div>
+
+                {/* Thin YouTube-Style Amber Ad Progress Bar */}
+                {adDurationSec > 0 && (
+                  <div className="pointer-events-none absolute bottom-0 inset-x-0 z-30 h-[3px] bg-white/15">
+                    <div
+                      className="h-full bg-amber-400 transition-all duration-300"
+                      style={{ width: `${Math.min(100, Math.max(2, (adElapsedSec / Math.max(1, adDurationSec)) * 100))}%` }}
+                    />
+                  </div>
+                )}
+              </>
             )}
 
             {/* Full-Stage Gesture Layer while real video plays (prevents stray hover from waking YouTube's internal overlays!) */}
@@ -3219,7 +3381,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 onPointerDown={handleStagePointerDown}
                 onPointerUp={handleStagePointerUp}
                 onMouseMove={handleMouseMove}
-                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/58 backdrop-blur-[2px] animate-fade"
+                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/62 backdrop-blur-[3px] animate-fade"
               >
                 <button
                   type="button"
@@ -3261,7 +3423,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
       <BilingualSubtitleOverlay
         cues={subtitleCues}
-        enabled={subtitlesEnabled && !pipActive && !adPassThrough && !settingsOpen}
+        enabled={subtitlesEnabled && (!useOfficialEmbed || hasRealVideoStarted) && !pipActive && !adPassThrough && !settingsOpen}
         size={subtitleSize}
         bgStyle={subtitleBg}
         textColor={subtitleColor}
