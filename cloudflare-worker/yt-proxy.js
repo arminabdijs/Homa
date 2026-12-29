@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v6.8.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v6.9.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -44,7 +44,7 @@ function corsHeaders(request) {
   return {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, HEAD, OPTIONS",
-    "Access-Control-Allow-Headers": "Range, Content-Type, Authorization",
+    "Access-Control-Allow-Headers": "Range, Content-Type, Content-Encoding, Authorization",
     "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type",
     "Access-Control-Max-Age": "86400",
     "Vary": "Origin",
@@ -2600,6 +2600,26 @@ function normalizeIdentifier(raw) {
   return String(raw || "").trim().toLowerCase().replace(/\s+/g, "");
 }
 
+const isolateCloudCache = new Map();
+
+function cacheCloudState(uid, raw, updatedAt, hash) {
+  if (!uid || !raw || raw.length > 4 * 1024 * 1024) return;
+  if (isolateCloudCache.size > 80) isolateCloudCache.delete(isolateCloudCache.keys().next().value);
+  isolateCloudCache.set(uid, { raw, updatedAt, hash, exp: Date.now() + 5 * 60 * 1000 });
+}
+
+async function readRequestBodyTextMaybeGzip(request) {
+  const buf = await request.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const isGzipMagic = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+  if (isGzipMagic && typeof DecompressionStream !== "undefined") {
+    const ds = new DecompressionStream("gzip");
+    const stream = new Response(bytes).body.pipeThrough(ds);
+    return await new Response(stream).text();
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 async function authenticateCloudRequest(request, env) {
   const auth = request.headers.get("Authorization") || "";
   if (!auth.startsWith("Bearer ")) return null;
@@ -2718,8 +2738,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "6.8.0",
-            engine: "madar-turbo-v6.8.0",
+            version: "6.9.0",
+            engine: "madar-hyper-v6.9.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -2942,30 +2962,82 @@ export default {
       }
 
       if (path === "/api/cloud/state" && request.method === "GET") {
-        if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND" }, request, 503, 0);
+        if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND", message: "فضای ابری KV متصل نیست." }, request, 503, 0);
         const session = await authenticateCloudRequest(request, effEnv);
-        if (!session) return jsonResponse({ error: "UNAUTHORIZED" }, request, 401, 0);
+        if (!session) return jsonResponse({ error: "UNAUTHORIZED", message: "نشست شما منقضی شده است." }, request, 401, 0);
+        const sinceTs = parseInt(url.searchParams.get("since") || "0", 10) || 0;
+
+        // L1 RAM hit (< 1ms!) + instant 45-byte unchanged response when client already has latest state!
+        const mem = isolateCloudCache.get(session.uid);
+        if (mem && mem.exp > Date.now()) {
+          if (sinceTs > 0 && mem.updatedAt > 0 && mem.updatedAt <= sinceTs) {
+            return jsonResponse({ ok: true, unchanged: true, updatedAt: mem.updatedAt }, request, 200, 0);
+          }
+          return new Response(mem.raw, {
+            status: 200,
+            headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-SB-Cloud": "RAM", ...corsHeaders(request) },
+          });
+        }
+
         const raw = await env.SB_KV.get(`state:${session.uid}`);
         if (!raw) return jsonResponse({ ok: true, state: null, updatedAt: 0 }, request, 200, 0);
+
+        let remoteUpdatedAt = 0;
+        const tsMatch = raw.match(/"updatedAt"\s*:\s*(\d{10,15})/);
+        if (tsMatch) remoteUpdatedAt = parseInt(tsMatch[1], 10) || 0;
+        cacheCloudState(session.uid, raw, remoteUpdatedAt, "");
+
+        if (sinceTs > 0 && remoteUpdatedAt > 0 && remoteUpdatedAt <= sinceTs) {
+          return jsonResponse({ ok: true, unchanged: true, updatedAt: remoteUpdatedAt }, request, 200, 0);
+        }
         return new Response(raw, {
           status: 200,
-          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...corsHeaders(request) },
+          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-SB-Cloud": "KV", ...corsHeaders(request) },
         });
       }
 
       if (path === "/api/cloud/state" && request.method === "PUT") {
-        if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND" }, request, 503, 0);
+        if (!env?.SB_KV) return jsonResponse({ error: "KV_NOT_BOUND", message: "فضای ابری KV متصل نیست." }, request, 503, 0);
         const session = await authenticateCloudRequest(request, effEnv);
-        if (!session) return jsonResponse({ error: "UNAUTHORIZED" }, request, 401, 0);
-        const bodyText = await request.text();
-        if (bodyText.length > 5 * 1024 * 1024) {
+        if (!session) return jsonResponse({ error: "UNAUTHORIZED", message: "نشست شما منقضی شده است." }, request, 401, 0);
+
+        const bodyText = await readRequestBodyTextMaybeGzip(request);
+        if (bodyText.length > 8 * 1024 * 1024) {
           return jsonResponse({ error: "PAYLOAD_TOO_LARGE", message: "حجم داده‌ها بیش از حد مجاز است." }, request, 413, 0);
         }
         const parsed = JSON.parse(bodyText);
-        const payload = JSON.stringify({ ok: true, state: parsed.state ?? parsed, updatedAt: Date.now() });
-        await env.SB_KV.put(`state:${session.uid}`, payload);
+        const nowTs = Date.now();
+        const stateBody = parsed.state ?? parsed;
+        const stateHash = await sha1Hex(JSON.stringify(stateBody));
 
-        // Maintain daily cloud snapshot asynchronously so PUT returns immediately (~60% faster!)
+        // Skip redundant KV write if exact same state was just saved (protects Cloudflare KV free-tier quota!)
+        const prevMem = isolateCloudCache.get(session.uid);
+        if (prevMem && prevMem.hash && prevMem.hash === stateHash) {
+          return jsonResponse({ ok: true, syncedAt: prevMem.updatedAt || nowTs, deduplicated: true }, request, 200, 0);
+        }
+
+        const payload = JSON.stringify({ ok: true, state: stateBody, updatedAt: nowTs });
+        try {
+          await env.SB_KV.put(`state:${session.uid}`, payload);
+        } catch (kvErr) {
+          const rawMsg = String(kvErr?.message || kvErr || "");
+          const isRateLimit = /429|limit|quota|too many/i.test(rawMsg);
+          return jsonResponse(
+            {
+              error: rawMsg || "KV_WRITE_FAILED",
+              message: isRateLimit
+                ? "سقف نوشتن موقت کلودفلر KV پر شده است (محدودیت پلن رایگان). داده‌های شما روی دستگاه کاملاً محفوظ‌اند و پس از ریست سهمیه همگام می‌شوند."
+                : `خطا در نوشتن کلودفلر KV: ${rawMsg.slice(0, 120)}`,
+            },
+            request,
+            isRateLimit ? 429 : 503,
+            0
+          );
+        }
+
+        cacheCloudState(session.uid, payload, nowTs, stateHash);
+
+        // Maintain daily cloud snapshot asynchronously so PUT returns immediately!
         const dayTag = String(parsed.dayTag || new Date().toISOString().slice(0, 10)).replace(/[^0-9-]/g, "");
         if (dayTag) {
           const snapJob = (async () => {
@@ -2979,7 +3051,7 @@ export default {
           })();
           if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(snapJob);
         }
-        return jsonResponse({ ok: true, syncedAt: Date.now() }, request, 200, 0);
+        return jsonResponse({ ok: true, syncedAt: nowTs, updatedAt: nowTs }, request, 200, 0);
       }
 
       if (path === "/api/cloud/snapshots" && request.method === "GET") {

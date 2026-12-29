@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { memo, useEffect, useRef, useState } from "react";
 import {
   Cloud,
   Clock,
@@ -70,6 +70,23 @@ function formatSyncTime(ts?: number | null): string {
   }).format(new Date(ts));
 }
 
+// Isolated 1Hz Live Clock — prevents the entire 800-line SettingsView from re-rendering every single second!
+const SettingsLiveClock = memo(() => {
+  useEffect(() => {
+    const tick = () => {
+      const p = getNowParts();
+      setLiveTimeStr(`${pad2(p.h)}:${pad2(p.m)}:${pad2(p.s)}`);
+    };
+    const id = window.setInterval(tick, 1000);
+    const unsub = subscribeClock(() => tick());
+    return () => {
+      window.clearInterval(id);
+      unsub();
+    };
+  }, []);
+  return <><SettingsLiveClock /></>;
+});
+
 export const SettingsView: React.FC = () => {
   const data = usePlannerStore((s) => s.data);
   const setTheme = usePlannerStore((s) => s.setTheme);
@@ -106,20 +123,8 @@ export const SettingsView: React.FC = () => {
   const alarmFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const update = () => {
-      const p = getNowParts();
-      setLiveTimeStr(`${pad2(p.h)}:${pad2(p.m)}:${pad2(p.s)}`);
-    };
-    update();
-    const id = window.setInterval(update, 1000);
-    const unsub = subscribeClock((st) => {
-      setClockSt(st);
-      update();
-    });
-    return () => {
-      window.clearInterval(id);
-      unsub();
-    };
+    const unsub = subscribeClock((st) => setClockSt(st));
+    return () => unsub();
   }, []);
 
   const cfg = data.settings;
@@ -267,14 +272,15 @@ export const SettingsView: React.FC = () => {
               <div className="flex items-center gap-2 flex-wrap shrink-0">
                 <button
                   type="button"
+                  disabled={syncStatus === "syncing"}
                   onClick={() => {
                     if (universalUser?.mode === "cloud") pullUniversalCloud(false, true);
                     else if (googleProfile) pullAndReconcile(false, true);
                   }}
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition"
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition disabled:opacity-65"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>همگام‌سازی فوری</span>
+                  <RefreshCw className={clsx("w-3.5 h-3.5", syncStatus === "syncing" && "animate-spin")} />
+                  <span>{syncStatus === "syncing" ? "در حال همگام‌سازی..." : "همگام‌سازی فوری"}</span>
                 </button>
                 <button
                   type="button"

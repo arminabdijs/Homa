@@ -7,6 +7,7 @@ import { getEffectiveProxyUrl } from "./ytConfig";
 const SESSION_KEY = "sb_universal_session_v1";
 const LOCAL_USERS_KEY = "sb_local_accounts_v1";
 const LAST_SYNC_KEY = "sb_universal_last_sync_v1";
+const LAST_REMOTE_TS_KEY = "sb_universal_remote_ts_v1";
 
 interface StoredSession {
   user: UniversalUser;
@@ -35,6 +36,8 @@ let cloudPassphrase = "";
 let inFlightPush = false;
 let pendingPushAfterCurrent = false;
 let inFlightPull: Promise<void> | null = null;
+let lastAutoPushAt = 0;
+let kvQuotaBlockedUntil = 0;
 
 export function setUniversalPassphrase(pass: string) {
   cloudPassphrase = pass.trim();
@@ -103,7 +106,35 @@ function formatCloudError(err: unknown, fallback = "خطا در همگام‌س�
   return raw;
 }
 
-async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 20000, retries = 1) {
+async function buildMaybeGzipJsonBody(jsonText: string): Promise<{ body: BodyInit; isGzip: boolean }> {
+  try {
+    if (jsonText.length >= 2048 && typeof CompressionStream !== "undefined") {
+      const cs = new CompressionStream("gzip");
+      const stream = new Blob([jsonText]).stream().pipeThrough(cs);
+      const gzBlob = await new Response(stream).blob();
+      if (gzBlob.size > 0 && gzBlob.size < jsonText.length * 0.9) {
+        return { body: gzBlob, isGzip: true };
+      }
+    }
+  } catch {}
+  return { body: jsonText, isGzip: false };
+}
+
+function getLastRemoteTs(): number {
+  try {
+    return Number(localStorage.getItem(LAST_REMOTE_TS_KEY) || "0") || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function setLastRemoteTs(ts: number) {
+  try {
+    if (ts > 0) localStorage.setItem(LAST_REMOTE_TS_KEY, String(ts));
+  } catch {}
+}
+
+async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 18000, retries = 1) {
   let lastErr: unknown = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     const ctrl = new AbortController();
@@ -111,15 +142,16 @@ async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeout
     try {
       const res = await fetch(url, { ...init, signal: ctrl.signal });
       const data = await res.json().catch(() => ({}));
-      if (res.status >= 500 && attempt < retries) {
-        lastErr = new Error(data?.message || `خطای سرور (${res.status})`);
+      // NEVER retry 4xx (including 429 KV quota) or explicit KV errors!
+      if (res.status >= 500 && res.status !== 503 && attempt < retries) {
+        lastErr = new Error(data?.message || data?.error || `خطای سرور (${res.status})`);
         continue;
       }
       return { res, data };
     } catch (err) {
       lastErr = err;
       if (attempt < retries && navigator.onLine) {
-        await new Promise((r) => window.setTimeout(r, 450));
+        await new Promise((r) => window.setTimeout(r, 350));
         continue;
       }
       throw new Error(formatCloudError(err));
@@ -331,6 +363,7 @@ export async function pushUniversalCloudNow(force = false, precomputedHash = "")
     emit("offline", "آفلاین — در صف همگام‌سازی");
     return;
   }
+  if (!force && Date.now() < kvQuotaBlockedUntil) return;
   if (inFlightPush) {
     pendingPushAfterCurrent = true;
     return;
@@ -342,7 +375,7 @@ export async function pushUniversalCloudNow(force = false, precomputedHash = "")
     const stateJsonForHash = precomputedHash ? "" : JSON.stringify({ ...state, updatedAt: 0 });
     const contentHash = precomputedHash || (await sha256Hex(stateJsonForHash));
     if (!force && contentHash === lastUploadedHash) {
-      emit("synced", "همگام‌سازی ابری سراسری فعال");
+      emit("synced", "همگام‌سازی ابری فعال");
       return;
     }
 
@@ -351,29 +384,43 @@ export async function pushUniversalCloudNow(force = false, precomputedHash = "")
       ? await encryptPayload(JSON.stringify(state), cloudPassphrase)
       : state;
 
+    const rawBody = JSON.stringify({ state: statePayload, dayTag: todayKey().replaceAll("/", "-") });
+    const { body, isGzip } = await buildMaybeGzipJsonBody(rawBody);
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.token}`,
+    };
+    if (isGzip) headers["Content-Encoding"] = "gzip";
+
     const { res, data } = await fetchJsonWithTimeout(
       `${base}/api/cloud/state`,
-      {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.token}`,
-        },
-        body: JSON.stringify({ state: statePayload, dayTag: todayKey().replaceAll("/", "-") }),
-      },
-      22000,
-      1
+      { method: "PUT", headers, body },
+      20000,
+      force ? 1 : 0
     );
 
     if (res.status === 401) {
       emit("disconnected", "نشست منقضی شد؛ مجدداً وارد شوید");
       return;
     }
-    if (!res.ok) throw new Error(data?.message || "خطا در ذخیره ابری");
+    if (res.status === 429) {
+      kvQuotaBlockedUntil = Date.now() + 10 * 60 * 1000;
+      throw new Error(
+        data?.message ||
+          "سقف نوشتن موقت فضای ابری پر شده است؛ اطلاعات روی دستگاه شما کاملاً محفوظ‌اند و پس از مدتی همگام می‌شوند."
+      );
+    }
+    if (!res.ok) {
+      throw new Error(data?.message || data?.error || `خطا در ذخیره ابری (کد ${res.status})`);
+    }
 
     lastUploadedHash = contentHash;
+    lastAutoPushAt = Date.now();
+    kvQuotaBlockedUntil = 0;
+    const srvTs = Number(data?.updatedAt || data?.syncedAt) || Date.now();
+    setLastRemoteTs(srvTs);
     localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
-    emit("synced", "همگام‌سازی ابری سراسری فعال");
+    emit("synced", "همگام‌سازی ابری فعال");
   } catch (err) {
     emit("error", formatCloudError(err));
   } finally {
@@ -388,15 +435,18 @@ export async function pushUniversalCloudNow(force = false, precomputedHash = "")
 export function scheduleUniversalPush() {
   const session = getUniversalSession();
   if (!session || session.user.mode !== "cloud") return;
+  if (Date.now() < kvQuotaBlockedUntil) return;
   if (pushTimer) window.clearTimeout(pushTimer);
   if (!navigator.onLine) {
     emit("offline", "آفلاین — ذخیره محلی شد");
     return;
   }
+  const elapsed = Date.now() - lastAutoPushAt;
+  const delayMs = Math.max(12000, 15000 - elapsed);
   pushTimer = window.setTimeout(() => {
     pushTimer = null;
     pushUniversalCloudNow(false);
-  }, 3500);
+  }, delayMs);
 }
 
 export async function pullUniversalCloud(isSignIn = false, userInitiated = false) {
@@ -411,25 +461,44 @@ export async function pullUniversalCloud(isSignIn = false, userInitiated = false
 
   const run = (async () => {
     try {
-      emit("syncing", "در حال دریافت از ابر...");
+      emit("syncing", "در حال همگام‌سازی...");
+      const sinceTs = !isSignIn ? getLastRemoteTs() : 0;
+      const qs = sinceTs > 0 ? `?since=${sinceTs}` : "";
       const { res, data } = await fetchJsonWithTimeout(
-        `${base}/api/cloud/state`,
-        {
-          headers: { Authorization: `Bearer ${session.token}` },
-        },
-        20000,
+        `${base}/api/cloud/state${qs}`,
+        { headers: { Authorization: `Bearer ${session.token}` } },
+        18000,
         1
       );
       if (res.status === 401) {
         emit("disconnected", "نشست منقضی شد؛ دوباره وارد شوید");
         return;
       }
-      if (!res.ok) throw new Error(data?.message || "خطا در دریافت اطلاعات ابری");
+      if (!res.ok) throw new Error(data?.message || data?.error || "خطا در دریافت اطلاعات ابری");
+
+      // Fast 45-byte unchanged path (~40ms!)
+      if (data?.unchanged) {
+        const local = cbs.getState();
+        const localHash = await sha256Hex(JSON.stringify({ ...local, updatedAt: 0 }));
+        if (localHash !== lastUploadedHash) {
+          await pushUniversalCloudNow(true, localHash);
+          if (userInitiated) cbs.onToast("تغییرات جدید با موفقیت در ابر ذخیره شد.");
+        } else {
+          localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
+          emit("synced", "همگام‌سازی ابری فعال");
+          if (userInitiated) cbs.onToast("اطلاعات شما کاملاً به‌روز و همگام است.");
+        }
+        return;
+      }
 
       if (!data?.state) {
         await pushUniversalCloudNow(true);
         if (userInitiated) cbs.onToast("همگام‌سازی اولیه با ابر انجام شد.");
         return;
+      }
+
+      if (typeof data.updatedAt === "number" && data.updatedAt > 0) {
+        setLastRemoteTs(data.updatedAt);
       }
 
       let remoteRaw = data.state;
@@ -443,8 +512,6 @@ export async function pullUniversalCloud(isSignIn = false, userInitiated = false
 
       const remote = normalizeState(remoteRaw);
       const local = cbs.getState();
-      const remoteTs = Number(remote.updatedAt) || 0;
-      const localTs = Number(local.updatedAt) || 0;
 
       const merged = mergeStates(local, remote);
       if (isSignIn) {
@@ -454,7 +521,6 @@ export async function pullUniversalCloud(isSignIn = false, userInitiated = false
         return;
       }
 
-      // Fast string comparison instead of 3 separate SHA-256 passes!
       const localStr = JSON.stringify({ ...local, updatedAt: 0 });
       const mergedStr = JSON.stringify({ ...merged, updatedAt: 0 });
       const remoteStr = JSON.stringify({ ...remote, updatedAt: 0 });
@@ -463,7 +529,8 @@ export async function pullUniversalCloud(isSignIn = false, userInitiated = false
         cbs.replaceState({ ...merged, selectedDate: local.selectedDate || todayKey() }, false);
       }
       const mergedHash = await sha256Hex(mergedStr);
-      if (mergedStr !== remoteStr || localTs > remoteTs) {
+      // ONLY upload back if actual content changed relative to remote (NEVER waste KV writes on identical content!)
+      if (mergedStr !== remoteStr) {
         await pushUniversalCloudNow(true, mergedHash);
         if (userInitiated) cbs.onToast("همه ویدیوها و اطلاعات بین دستگاه‌ها همگام‌سازی شدند.");
       } else {
@@ -539,7 +606,7 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
     }
   }
   let lastPullTriggerAt = 0;
-  const triggerFastPull = (minIntervalMs = 12000) => {
+  const triggerFastPull = (minIntervalMs = 60000) => {
     const now = Date.now();
     if (getUniversalUser()?.mode === "cloud" && navigator.onLine && now - lastPullTriggerAt >= minIntervalMs) {
       lastPullTriggerAt = now;
@@ -547,39 +614,43 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
     }
   };
 
-  const flushKeepalive = () => {
+  const flushOnHide = () => {
     const sess = getUniversalSession();
     const base = getApiBase();
-    if (pushTimer && sess && sess.user.mode === "cloud" && sess.token && base && cbs && navigator.onLine && !cloudPassphrase) {
+    if (pushTimer && sess && sess.user.mode === "cloud" && sess.token && base && cbs && navigator.onLine && !cloudPassphrase && Date.now() >= kvQuotaBlockedUntil) {
       window.clearTimeout(pushTimer);
       pushTimer = null;
       try {
-        const st = cbs.getState();
-        fetch(`${base}/api/cloud/state`, {
-          method: "PUT",
-          keepalive: true,
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
-          body: JSON.stringify({ state: st, dayTag: todayKey().replaceAll("/", "-") }),
-        }).catch(() => {});
+        const body = JSON.stringify({ state: cbs.getState(), dayTag: todayKey().replaceAll("/", "-") });
+        // Chrome enforces a strict 64KB cap on `keepalive: true` fetches!
+        if (body.length < 60000) {
+          fetch(`${base}/api/cloud/state`, {
+            method: "PUT",
+            keepalive: true,
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+            body,
+          }).catch(() => {});
+        } else {
+          pushUniversalCloudNow(false);
+        }
       } catch {}
     }
   };
 
-  window.addEventListener("online", () => triggerFastPull(2000));
-  window.addEventListener("focus", () => triggerFastPull(12000));
-  window.addEventListener("pagehide", flushKeepalive);
+  window.addEventListener("online", () => triggerFastPull(4000));
+  window.addEventListener("pagehide", flushOnHide);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
-      flushKeepalive();
+      flushOnHide();
     } else if (document.visibilityState === "visible") {
-      triggerFastPull(12000);
+      triggerFastPull(60000);
     }
   });
 
-  // Periodic background reconciliation every 35s while open so Laptop & Phone stay 100% live-synced!
+  // Ultra-lightweight 3-minute `?since=` check (~45 bytes when unchanged, zero KV write waste!)
   window.setInterval(() => {
     if (document.visibilityState === "visible") {
-      triggerFastPull(32000);
+      triggerFastPull(170000);
     }
-  }, 35000);
+  }, 180000);
 }

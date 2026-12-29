@@ -864,14 +864,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const currentVideoKey = `${item.id}_${item.videoId || ""}`;
   if (lastVideoKeyRef.current !== currentVideoKey) {
     lastVideoKeyRef.current = currentVideoKey;
-    const saved = item.videoId ? usePlannerStore.getState().data.youtubeWatchProgress?.[item.videoId] : undefined;
-    resumeStartRef.current =
+    const storeSnap = usePlannerStore.getState();
+    const saved = item.videoId ? storeSnap.data.youtubeWatchProgress?.[item.videoId] : undefined;
+    const liveMiniSec =
+      item.videoId && storeSnap.mediaPlayer.activeItem?.videoId === item.videoId
+        ? Math.floor(storeSnap.mediaPlayer.currentTime || 0)
+        : 0;
+    const savedSec =
       saved &&
       !saved.completed &&
       saved.progressSec > 5 &&
       (!saved.durationSec || saved.progressSec < saved.durationSec - 12)
         ? Math.floor(saved.progressSec)
         : 0;
+    resumeStartRef.current = Math.max(savedSec, liveMiniSec);
   }
 
   const sendYtCommand = (func: string, args: unknown[] = []) => {
@@ -1561,11 +1567,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             onPlaybackStartedRef.current?.(item.videoId);
             const warmVid = item.videoId;
             const warmPl = item.playlistId;
-            window.setTimeout(() => {
-              if (warmIframeVidRef.current === warmVid) {
-                prefetchYouTubeAudioStream(warmVid, warmPl, ytProxyUrl);
-              }
-            }, 3500);
+            if (isMobileTouchDevice) {
+              window.setTimeout(() => {
+                if (warmIframeVidRef.current === warmVid) {
+                  prefetchYouTubeAudioStream(warmVid, warmPl, ytProxyUrl);
+                }
+              }, 3500);
+            }
           }
 
         }
