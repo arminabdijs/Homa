@@ -1213,28 +1213,47 @@ export function parseWebVttCues(vttRaw: string): SubtitleCue[] {
     const start = parseVttTimestamp(startRaw.trim().split(/\s+/)[0]);
     const end = parseVttTimestamp(endRaw.trim().split(/\s+/)[0]);
     if (end <= start || end - start < 0.04) continue;
-    const body = lines
+    let body = lines
       .slice(timeIdx + 1)
       .join("\n")
       .replace(/<[^>]+>/g, "")
+      .replace(/\u200b|\u200e|\u200f|\ufeff/g, "")
       .replace(/&amp;/g, "&")
       .replace(/&lt;/g, "<")
       .replace(/&gt;/g, ">")
       .replace(/&nbsp;/g, " ")
-      .replace(/&#39;/g, "'")
+      .replace(/&#39;|&#x27;|&apos;/gi, "'")
       .replace(/&quot;/g, '"')
+      .replace(/ي/g, "ی")
+      .replace(/ك/g, "ک")
       .replace(/[ \t]{2,}/g, " ")
       .trim();
     if (!body) continue;
 
-    // Deduplicate YouTube rolling auto-caption lines & micro-overlaps
+    // Deduplicate YouTube rolling auto-caption lines, prefix builds & micro-overlaps
     const prev = cues[cues.length - 1];
-    if (prev && prev.text === body && start <= prev.end + 0.35) {
-      prev.end = Math.max(prev.end, end);
-      continue;
-    }
-    if (prev && prev.end > start && start > prev.start + 0.05) {
-      prev.end = start;
+    if (prev) {
+      if (prev.text === body && start <= prev.end + 0.4) {
+        prev.end = Math.max(prev.end, end);
+        continue;
+      }
+      const prevLines = prev.text.split("\n").map((l) => l.trim()).filter(Boolean);
+      const curLines = body.split("\n").map((l) => l.trim()).filter(Boolean);
+      if (prevLines.length > 0 && curLines.length >= 2 && curLines[0] === prevLines[prevLines.length - 1]) {
+        body = curLines.slice(1).join("\n").trim();
+        if (!body) {
+          prev.end = Math.max(prev.end, end);
+          continue;
+        }
+      }
+      if (start - prev.start < 1.6 && body.startsWith(prev.text) && body.length > prev.text.length && body.length <= 110) {
+        prev.text = body;
+        prev.end = Math.max(prev.end, end);
+        continue;
+      }
+      if (prev.end > start && start > prev.start + 0.05) {
+        prev.end = start;
+      }
     }
     cues.push({ start, end, text: body });
   }
@@ -1243,7 +1262,7 @@ export function parseWebVttCues(vttRaw: string): SubtitleCue[] {
 
 export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> {
   if (!vttUrl) return [];
-  const ck = `vtt4:${vttUrl}`;
+  const ck = `vtt5:${vttUrl}`;
   const cached = cacheGet<SubtitleCue[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {

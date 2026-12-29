@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.10.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.11.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -1341,7 +1341,68 @@ function fmtVttMs(ms) {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(mil).padStart(3, "0")}`;
 }
 
-// Convert YouTube's official `fmt=json3` timedtext into exact, flicker-free WebVTT (supports `tlang=fa`!)
+function cleanSubtitleText(raw) {
+  return String(raw || "")
+    .replace(/\u200b|\u200e|\u200f|\ufeff/g, "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/ي/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n")
+    .trim();
+}
+
+function dedupeAndSmoothCues(rawCues) {
+  if (!Array.isArray(rawCues) || !rawCues.length) return [];
+  const sorted = rawCues
+    .map((c) => ({
+      startMs: Math.max(0, Math.round(Number(c?.startMs) || 0)),
+      endMs: Math.max(0, Math.round(Number(c?.endMs) || 0)),
+      text: cleanSubtitleText(c?.text || ""),
+    }))
+    .filter((c) => c.text.length > 0 && Number.isFinite(c.startMs))
+    .sort((a, b) => a.startMs - b.startMs);
+
+  const out = [];
+  for (const cur of sorted) {
+    if (cur.endMs <= cur.startMs + 60) cur.endMs = cur.startMs + 3200;
+    const prev = out[out.length - 1];
+    if (prev) {
+      // 1. Exact duplicate cue -> extend duration
+      if (prev.text === cur.text && cur.startMs <= prev.endMs + 400) {
+        prev.endMs = Math.max(prev.endMs, cur.endMs);
+        continue;
+      }
+      // 2. YouTube rolling 2-line caption: cur starts with prev's last line -> strip repeated line!
+      const prevLines = prev.text.split("\n").map((l) => l.trim()).filter(Boolean);
+      const curLines = cur.text.split("\n").map((l) => l.trim()).filter(Boolean);
+      if (prevLines.length > 0 && curLines.length >= 2) {
+        const lastPrev = prevLines[prevLines.length - 1];
+        if (curLines[0] === lastPrev) {
+          cur.text = curLines.slice(1).join("\n").trim();
+          if (!cur.text) {
+            prev.endMs = Math.max(prev.endMs, cur.endMs);
+            continue;
+          }
+        }
+      }
+      // 3. Progressive word-by-word prefix build (cur starts with prev.text within 1.8s) -> replace prev cleanly!
+      if (cur.startMs - prev.startMs < 1800 && cur.text.startsWith(prev.text) && cur.text.length > prev.text.length && cur.text.length <= 110) {
+        prev.text = cur.text;
+        prev.endMs = Math.max(prev.endMs, cur.endMs);
+        continue;
+      }
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
+// Convert YouTube's official `fmt=json3` timedtext into exact, clean, flicker-free WebVTT (supports `tlang=fa`!)
 function convertYouTubeJson3ToVtt(jsonObj) {
   const events = Array.isArray(jsonObj?.events) ? jsonObj.events : [];
   if (!events.length) return "";
@@ -1349,75 +1410,55 @@ function convertYouTubeJson3ToVtt(jsonObj) {
 
   for (const ev of events) {
     if (typeof ev?.tStartMs !== "number" || !Array.isArray(ev?.segs)) continue;
-    const joined = ev.segs
-      .map((s) => (typeof s?.utf8 === "string" ? s.utf8 : ""))
-      .join("")
-      .replace(/\r\n/g, "\n")
-      .replace(/[ \t]+\n/g, "\n")
-      .replace(/\n[ \t]+/g, "\n")
-      .replace(/[ \t]{2,}/g, " ")
-      .replace(/\n{3,}/g, "\n\n")
-      .trim();
+    const joined = cleanSubtitleText(
+      ev.segs.map((s) => (typeof s?.utf8 === "string" ? s.utf8 : "")).join("")
+    );
     if (!joined) continue;
 
     const startMs = Math.max(0, ev.tStartMs);
     const durMs = typeof ev.dDurationMs === "number" && ev.dDurationMs > 0 ? ev.dDurationMs : 0;
     const prev = rawCues[rawCues.length - 1];
 
-    // Merge YouTube append fragments or consecutive identical lines cleanly
-    if (ev.aAppend === 1 && prev && startMs - prev.startMs < 3500 && prev.text.length < 90) {
-      prev.text = `${prev.text}\n${joined}`.trim();
+    // Merge YouTube append fragments cleanly into natural lines (max ~84 chars)
+    if (ev.aAppend === 1 && prev && startMs - prev.startMs < 3200 && prev.text.length + joined.length < 88) {
+      prev.text = `${prev.text} ${joined}`.replace(/[ \t]{2,}/g, " ").trim();
       if (durMs > 0) prev.endMs = Math.max(prev.endMs, startMs + durMs);
       continue;
     }
-    if (prev && prev.text === joined && startMs <= prev.endMs + 250) {
+    if (prev && prev.text === joined && startMs <= prev.endMs + 300) {
       if (durMs > 0) prev.endMs = Math.max(prev.endMs, startMs + durMs);
       continue;
     }
 
     rawCues.push({
       startMs,
-      endMs: durMs > 0 ? startMs + durMs : startMs + 4200,
+      endMs: durMs > 0 ? startMs + durMs : startMs + 4000,
       text: joined,
     });
   }
 
-  if (!rawCues.length) return "";
-
-  // Clamp overlaps cleanly to next cue's start so subtitles match YouTube's exact crisp cadence
-  const lines = ["WEBVTT", ""];
-  for (let i = 0; i < rawCues.length; i++) {
-    const cur = rawCues[i];
-    const nxt = rawCues[i + 1];
-    let endMs = cur.endMs;
-    if (nxt && nxt.startMs > cur.startMs + 80 && endMs > nxt.startMs) {
-      endMs = nxt.startMs;
-    }
-    if (endMs <= cur.startMs + 40) endMs = cur.startMs + 500;
-    lines.push(`${fmtVttMs(cur.startMs)} --> ${fmtVttMs(endMs)}`);
-    lines.push(cur.text);
-    lines.push("");
-  }
-  return lines.join("\n");
+  return cuesToWebVtt(rawCues);
 }
 
 function cuesToWebVtt(rawCues) {
-  if (!Array.isArray(rawCues) || !rawCues.length) return "";
-  const sorted = [...rawCues]
-    .filter((c) => c && c.text && Number.isFinite(c.startMs))
-    .sort((a, b) => a.startMs - b.startMs);
-  if (!sorted.length) return "";
+  const clean = dedupeAndSmoothCues(rawCues);
+  if (!clean.length) return "";
   const lines = ["WEBVTT", ""];
-  for (let i = 0; i < sorted.length; i++) {
-    const cur = sorted[i];
-    const nxt = sorted[i + 1];
-    let endMs = Number.isFinite(cur.endMs) && cur.endMs > cur.startMs ? cur.endMs : cur.startMs + 3800;
-    if (nxt && nxt.startMs > cur.startMs + 80 && endMs > nxt.startMs) {
-      endMs = nxt.startMs;
+  for (let i = 0; i < clean.length; i++) {
+    const cur = clean[i];
+    const nxt = clean[i + 1];
+    let endMs = Number.isFinite(cur.endMs) && cur.endMs > cur.startMs ? cur.endMs : cur.startMs + 3600;
+    if (nxt && nxt.startMs > cur.startMs + 80) {
+      if (endMs > nxt.startMs) {
+        endMs = nxt.startMs;
+      } else if (nxt.startMs - endMs < 240) {
+        // Bridge tiny <240ms gaps so subtitles never blink/flicker between consecutive sentences!
+        endMs = nxt.startMs;
+      }
     }
-    if (endMs <= cur.startMs + 40) endMs = cur.startMs + 500;
+    if (endMs <= cur.startMs + 60) endMs = cur.startMs + 600;
     lines.push(`${fmtVttMs(cur.startMs)} --> ${fmtVttMs(endMs)}`);
-    lines.push(String(cur.text).trim());
+    lines.push(cur.text);
     lines.push("");
   }
   return lines.join("\n");
@@ -1699,31 +1740,31 @@ async function translateSubtitleCues(cues, targetLang) {
     }
   }
 
-  const SEP = "\n|||SB_SEP|||\n";
-
-  // Pack cues into <= 3400-char chunks (waves of 3 -> strictly under Cloudflare 6-socket cap!)
+  // Pack cues with exact numeric index tags `[#k]` (waves of 3 -> strictly under Cloudflare 6-socket cap!)
   const chunks = [];
   let curBatch = [];
   let curLen = 0;
   for (let i = 0; i < cues.length; i++) {
-    const cleanTxt = String(cues[i].text || "").replace(/\s+/g, " ").trim();
-    if (curBatch.length >= 55 || (curLen + cleanTxt.length + SEP.length > 3400 && curBatch.length > 0)) {
+    const cleanTxt = cleanSubtitleText(cues[i].text || "").replace(/\n+/g, " ");
+    if (!cleanTxt) continue;
+    const itemLen = cleanTxt.length + 10;
+    if (curBatch.length >= 45 || (curLen + itemLen > 3100 && curBatch.length > 0)) {
       chunks.push(curBatch);
       curBatch = [];
       curLen = 0;
     }
-    curBatch.push({ idx: i, text: cleanTxt });
-    curLen += cleanTxt.length + SEP.length;
+    curBatch.push({ idx: i, localIdx: curBatch.length, text: cleanTxt });
+    curLen += itemLen;
   }
   if (curBatch.length) chunks.push(curBatch);
 
   const translated = cues.map((c) => ({ ...c }));
-  for (let w = 0; w < chunks.length && w < 12; w += 3) {
+  for (let w = 0; w < chunks.length && w < 14; w += 3) {
     const wave = chunks.slice(w, w + 3);
     await Promise.all(
       wave.map(async (batch) => {
         try {
-          const joined = batch.map((b) => b.text).join(SEP);
+          const joined = batch.map((b) => `[#${b.localIdx}] ${b.text}`).join("\n");
           const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(joined)}`;
           const res = await fetchWithTimeout(
             gUrl,
@@ -1736,15 +1777,29 @@ async function translateSubtitleCues(cues, targetLang) {
             ? arr[0].map((seg) => (Array.isArray(seg) ? String(seg[0] || "") : "")).join("")
             : "";
           if (!fullOut) return;
-          const parts = fullOut.split(/\s*\|\|\|\s*SB_SEP\s*\|\|\|\s*/i);
-          if (parts.length === batch.length) {
-            for (let k = 0; k < batch.length; k++) {
-              const t = parts[k].trim();
-              if (t) translated[batch[k].idx].text = t;
+
+          // Parse indexed `[#k]` markers back to exact original cue indices (100% immune to newline drift!)
+          const tagRx = /\[\s*#\s*(\d+)\s*\]/g;
+          const matches = [];
+          let m;
+          while ((m = tagRx.exec(fullOut)) !== null) {
+            matches.push({ localIdx: parseInt(m[1], 10), pos: m.index, end: m.index + m[0].length });
+          }
+          if (matches.length >= Math.max(1, Math.floor(batch.length * 0.6))) {
+            for (let k = 0; k < matches.length; k++) {
+              const curM = matches[k];
+              const nxtM = matches[k + 1];
+              const segText = cleanSubtitleText(fullOut.slice(curM.end, nxtM ? nxtM.pos : fullOut.length));
+              const targetItem = batch[curM.localIdx];
+              if (targetItem && segText) {
+                translated[targetItem.idx].text = segText;
+              }
             }
           } else {
-            // Fallback split by newlines if separator count shifted slightly
-            const altParts = fullOut.split(/\n+/).map((x) => x.replace(/\|\|\|\s*SB_SEP\s*\|\|\|/gi, "").trim()).filter(Boolean);
+            const altParts = fullOut
+              .split(/\n+/)
+              .map((x) => cleanSubtitleText(x.replace(/\[\s*#\s*\d+\s*\]/g, "")))
+              .filter(Boolean);
             for (let k = 0; k < Math.min(batch.length, altParts.length); k++) {
               if (altParts[k]) translated[batch[k].idx].text = altParts[k];
             }
@@ -3070,8 +3125,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.10.0",
-            engine: "madar-subs-fast-v7.10.0",
+            version: "7.11.0",
+            engine: "madar-subs-hq-v7.11.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -4325,33 +4380,40 @@ export default {
           let didTranslate = false;
           let engineUsed = "none";
 
-          // Stage 1 RACE (STRICTLY <= 3 SOCKETS, resolves in ~150ms on FIRST valid format instead of waiting for all 3!):
+          // Stage 1 QUALITY-FIRST PARALLEL (STRICTLY <= 3 SOCKETS):
+          // Prefers crisp structured `json3` > `srv3` > deduplicated `vtt` so auto-captions NEVER show rolling karaoke duplicates!
           if (rawTarget && isYtTimedText) {
-            try {
-              const win1 = await Promise.any([
-                fetchTimedText(rawTarget, "json3", needTranslate, 2400, false).then((jTxt) => {
-                  if (!jTxt || !jTxt.trim().startsWith("{")) throw new Error("empty json3");
-                  const converted = convertYouTubeJson3ToVtt(JSON.parse(jTxt));
-                  if (!converted) throw new Error("0 cues json3");
-                  return { vtt: converted, engine: "timedtext-json3" };
-                }),
-                fetchTimedText(rawTarget, "vtt", needTranslate, 2400, cTag === "web").then((vTxt) => {
-                  if (!vTxt || !vTxt.includes("-->")) throw new Error("empty vtt");
-                  return { vtt: vTxt.trim().startsWith("WEBVTT") ? vTxt : `WEBVTT\n\n${vTxt}`, engine: "timedtext-vtt" };
-                }),
-                fetchTimedText(rawTarget, "srv3", needTranslate, 2400, false).then((xTxt) => {
-                  if (!xTxt) throw new Error("empty srv3");
-                  const xCues = parseYouTubeXmlToCues(xTxt);
-                  if (!xCues.length) throw new Error("0 cues srv3");
-                  return { vtt: cuesToWebVtt(xCues), engine: "timedtext-xml" };
-                }),
-              ]);
-              if (win1?.vtt) {
-                finalVtt = win1.vtt;
+            const [jTxt, xTxt, vTxt] = await Promise.all([
+              fetchTimedText(rawTarget, "json3", needTranslate, 2300, false).catch(() => ""),
+              fetchTimedText(rawTarget, "srv3", needTranslate, 2300, false).catch(() => ""),
+              fetchTimedText(rawTarget, "vtt", needTranslate, 2300, cTag === "web").catch(() => ""),
+            ]);
+            if (jTxt && jTxt.trim().startsWith("{")) {
+              try {
+                const converted = convertYouTubeJson3ToVtt(JSON.parse(jTxt));
+                if (converted) {
+                  finalVtt = converted;
+                  didTranslate = needTranslate;
+                  engineUsed = "timedtext-json3";
+                }
+              } catch {}
+            }
+            if (!finalVtt && xTxt) {
+              const xCues = parseYouTubeXmlToCues(xTxt);
+              if (xCues.length) {
+                finalVtt = cuesToWebVtt(xCues);
                 didTranslate = needTranslate;
-                engineUsed = win1.engine;
+                engineUsed = "timedtext-xml";
               }
-            } catch {}
+            }
+            if (!finalVtt && vTxt && vTxt.includes("-->")) {
+              const vCues = parseVttOrSrtToCues(vTxt);
+              if (vCues.length) {
+                finalVtt = cuesToWebVtt(vCues);
+                didTranslate = needTranslate;
+                engineUsed = "timedtext-vtt-clean";
+              }
+            }
           } else if (rawTarget) {
             const directTxt = await fetchTimedText(rawTarget, "", false, 3000, false).catch(() => "");
             const directCues = parseVttOrSrtToCues(directTxt);
