@@ -581,6 +581,7 @@ interface Props {
   onPrevOverride?: () => void;
   onNextOverride?: () => void;
   onResolvedStream?: (stream: ResolvedYouTubeStream) => void;
+  onPlaybackStarted?: (videoId: string) => void;
   onEndedOverride?: () => void;
   onCaptureTimestamp?: (sec: number) => void;
   onQuickSaveNote?: (sec: number, text: string) => void;
@@ -608,6 +609,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   onPrevOverride,
   onNextOverride,
   onResolvedStream,
+  onPlaybackStarted,
   onEndedOverride,
   onCaptureTimestamp,
   onQuickSaveNote,
@@ -669,6 +671,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   onNextRef.current = onNextOverride;
   const onPrevRef = useRef(onPrevOverride);
   onPrevRef.current = onPrevOverride;
+  const onPlaybackStartedRef = useRef(onPlaybackStarted);
+  onPlaybackStartedRef.current = onPlaybackStarted;
   const autoplayNextRef = useRef(autoplayNext);
   autoplayNextRef.current = autoplayNext;
   const repeatRef = useRef(mpRepeat);
@@ -731,6 +735,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [muted, setMuted] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
   const [ytBridgeReady, setYtBridgeReady] = useState(false);
+  ytBridgeReadyRef.current = ytBridgeReady;
   const [ytIframeLoaded, setYtIframeLoaded] = useState(false);
   const [hasRealVideoStarted, setHasRealVideoStarted] = useState(false);
   const hasRealVideoStartedRef = useRef<boolean>(false);
@@ -740,9 +745,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [adElapsedSec, setAdElapsedSec] = useState(0);
   const [adDurationSec, setAdDurationSec] = useState(0);
   const [manualAdMode, setManualAdMode] = useState(false);
-  const [startupNeedsManualTap, setStartupNeedsManualTap] = useState(false);
-  const [startupCurtainBypass, setStartupCurtainBypass] = useState(false);
-  const manualTapTimerRef = useRef<number | null>(null);
+  const [iframeEpoch, setIframeEpoch] = useState(0);
+  const ytBridgeReadyRef = useRef<boolean>(false);
+  const warmIframeVidRef = useRef<string>("");
+  const userUnlockedAudioRef = useRef<boolean>(false);
   const [bufferedSec, setBufferedSec] = useState(0);
 
   // Unified Cinema HUD, Settings, Subtitles, PiP, Fullscreen, Quick Note
@@ -870,6 +876,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   // Strictly suppress YouTube's built-in captions module so ONLY Madar's custom subtitle overlay renders!
   const killYtNativeCaptions = () => {
+    sendYtCommand("setOption", ["captions", "track", {}]);
     sendYtCommand("unloadModule", ["captions"]);
     sendYtCommand("unloadModule", ["cc"]);
   };
@@ -920,9 +927,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setAdElapsedSec(0);
     setAdDurationSec(0);
     setManualAdMode(false);
-    setStartupNeedsManualTap(false);
-    setStartupCurtainBypass(false);
-    if (manualTapTimerRef.current) { window.clearTimeout(manualTapTimerRef.current); manualTapTimerRef.current = null; }
     setEmbedErrorCode(null);
     setErrorMsg("");
     setRelayBypassing(true);
@@ -1018,14 +1022,29 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setFallbackIdx(0);
     setLoopA(null);
     setLoopB(null);
-    setYtBridgeReady(false);
-    setYtIframeLoaded(false);
+    const canWarmSwitch = Boolean(
+      item.kind === "youtube" &&
+        item.videoId &&
+        !wantRelayStream &&
+        !pipActive &&
+        reloadTick === 0 &&
+        ytBridgeReadyRef.current &&
+        ytIframeRef.current?.contentWindow &&
+        warmIframeVidRef.current &&
+        warmIframeVidRef.current !== item.videoId
+    );
+    if (!canWarmSwitch) {
+      setYtBridgeReady(false);
+      setYtIframeLoaded(false);
+    }
     setHasRealVideoStarted(false);
     adActiveRef.current = false;
     lastMainTimeRef.current = resumeStartRef.current;
     if (adRecoveryTimerRef.current) { window.clearTimeout(adRecoveryTimerRef.current); adRecoveryTimerRef.current = null; }
     setIsAdPlaying(false);
     setIsAdPaused(false);
+    setAdElapsedSec(0);
+    setAdDurationSec(0);
     setManualAdMode(false);
     if (manualAdTimerRef.current) { window.clearTimeout(manualAdTimerRef.current); manualAdTimerRef.current = null; }
     if (resumeWatchdogRef.current) { window.clearTimeout(resumeWatchdogRef.current); resumeWatchdogRef.current = null; }
@@ -1092,6 +1111,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, undefined, startEmbedMuted),
         });
         setLoading(false);
+        if (canWarmSwitch) {
+          warmIframeVidRef.current = vid;
+          startBuffering(10000, 150);
+          sendYtCommand("loadVideoById", [{ videoId: vid, startSeconds: resumeStartRef.current || 0 }]);
+          killYtNativeCaptions();
+        } else if (warmIframeVidRef.current && warmIframeVidRef.current !== vid) {
+          warmIframeVidRef.current = vid;
+          setIframeEpoch((e) => e + 1);
+        }
         return;
       }
 
@@ -1173,7 +1201,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     autoRelayAttemptedRef.current = false;
     setForceRelayForVid(null);
     setRelayBypassing(false);
-    setAutoplayMutedFallback(startEmbedMuted && !muted);
+    setAutoplayMutedFallback(startEmbedMuted && !muted && !userUnlockedAudioRef.current);
     if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
   }, [item.videoId, startEmbedMuted]);
 
@@ -1210,10 +1238,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
-  // Auto-load captions slightly deferred (550ms) so the video player gets 100% of initial mobile/Wi-Fi bandwidth!
+  // Bandwidth-first captions loader: fires immediately once video starts playing (or after 1200ms fallback)
   useEffect(() => {
     if (!subtitlesEnabled || !item.videoId || captionsFetched) return;
     let cancelled = false;
+    const delayMs = hasRealVideoStarted || wantRelayStream ? 80 : 1200;
     const delayId = window.setTimeout(() => {
       if (cancelled) return;
       setLoadingCaptions(true);
@@ -1230,13 +1259,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         .finally(() => {
           if (!cancelled) setLoadingCaptions(false);
         });
-    }, 150);
+    }, delayMs);
     return () => {
       cancelled = true;
       window.clearTimeout(delayId);
       setLoadingCaptions(false);
     };
-  }, [subtitlesEnabled, item.videoId, captionsFetched, ytProxyUrl, translateLang]);
+  }, [subtitlesEnabled, item.videoId, captionsFetched, ytProxyUrl, translateLang, hasRealVideoStarted, wantRelayStream]);
 
   const activeSubtitleTrack = useMemo(
     () => subtitleTracks.find((t) => t.code === selectedSubCode) || pickBestSubtitleTrack(subtitleTracks, translateLang),
@@ -1311,19 +1340,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     ? ""
     : selectedQualityUrl || ytStream?.videoUrl || "";
 
-  // Strictly memoized Official YouTube Embed URL -> 0ms instant Google CDN playback, ZERO reload on Theater/Fullscreen/Focus!
+  // Persistent Warm YouTube Embed URL:
+  // Computed ONLY on cold mount / reloadTick / iframeEpoch -> switching videos uses instant `loadVideoById` (~300ms, ZERO 2MB JS reload!)
   const officialEmbedSrc = useMemo(() => {
     if (!useOfficialEmbed || !item.videoId || pipActive) return "";
+    warmIframeVidRef.current = item.videoId;
+    const shouldStartMuted = startEmbedMuted && !userUnlockedAudioRef.current;
     const base = buildDirectEmbedUrl(
       item.videoId,
       item.playlistId,
       true,
       resumeStartRef.current,
       undefined,
-      startEmbedMuted
+      shouldStartMuted
     );
     return `${base}&widgetid=${widgetIdRef.current}`;
-  }, [useOfficialEmbed, item.videoId, item.playlistId, reloadTick, pipActive, startEmbedMuted]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useOfficialEmbed, reloadTick, iframeEpoch, pipActive]);
 
   // =========================================================================
   // TWO-WAY YOUTUBE POSTMESSAGE BRIDGE + 4-SIGNAL AD DETECTOR + HISTORY SYNC
@@ -1331,7 +1364,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   useEffect(() => {
     if (!useOfficialEmbed || !item.videoId || pipActive) return;
     let lastSaveTs = 0;
-    let gotFirstMessage = false;
+    let gotFirstMessage = ytBridgeReadyRef.current;
     adActiveRef.current = false;
     let hasRealStartedLocal = false;
     let confirmedMainVidLocal = false;
@@ -1381,8 +1414,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         setYtBridgeReady(true);
         setYtIframeLoaded(true);
         killYtNativeCaptions();
-        sendYtCommand("setPlaybackQuality", ["hd1080"]);
-        if (muted || startEmbedMuted) sendYtCommand("mute");
+        if (muted || (startEmbedMuted && !userUnlockedAudioRef.current)) sendYtCommand("mute");
         if (mpPlaybackRate && mpPlaybackRate !== 1) {
           sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
         }
@@ -1429,13 +1461,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (!hasRealStartedLocal) {
           hasRealStartedLocal = true;
           setHasRealVideoStarted(true);
-          setStartupNeedsManualTap(false);
-          setStartupCurtainBypass(false);
           stopBuffering();
           killYtNativeCaptions();
           window.setTimeout(killYtNativeCaptions, 1200);
+          window.setTimeout(killYtNativeCaptions, 3000);
           if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
-          if (manualTapTimerRef.current) { window.clearTimeout(manualTapTimerRef.current); manualTapTimerRef.current = null; }
+          if (item.videoId) onPlaybackStartedRef.current?.(item.videoId);
 
         }
         if (item.videoId && !reportedStartRef.current) {
@@ -1598,9 +1629,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         if (adActiveRef.current) {
           stopBuffering();
-          setStartupNeedsManualTap(false);
           if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
-          if (manualTapTimerRef.current) { window.clearTimeout(manualTapTimerRef.current); manualTapTimerRef.current = null; }
           if (reportedCur >= 0) setAdElapsedSec(Math.floor(reportedCur));
           if (reportedDur > 0 && reportedDur <= 120) setAdDurationSec(Math.ceil(reportedDur));
           if (typeof info.playerState === "number") {
@@ -1651,7 +1680,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 markRealVideoStarted();
                 stopBuffering();
                 if (!mpPlayingRef.current) setMediaPlaying(true);
-                if (!lockedQualityApplied && bestCascadeCodeLocal) {
+                if (!lockedQualityApplied && bestCascadeCodeLocal && reportedCur > (resumeStartRef.current || 0) + 2.2) {
                   lockedQualityApplied = true;
                   sendYtCommand("setPlaybackQuality", [bestCascadeCodeLocal]);
                 }
@@ -1888,24 +1917,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         sendYtCommand("mute");
         sendYtCommand("playVideo");
         setAutoplayMutedFallback(true);
-        // If browser STILL blocks playback after another 1.4s, show Madar's OWN Play button inside our curtain
-        if (manualTapTimerRef.current) window.clearTimeout(manualTapTimerRef.current);
-        manualTapTimerRef.current = window.setTimeout(() => {
-          manualTapTimerRef.current = null;
-          if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
-            setStartupNeedsManualTap(true);
-          }
-        }, 1400);
       }
-    }, 2000);
+    }, 1800);
     stallTimerRef.current = window.setTimeout(() => {
-      if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1) {
+      if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 5) {
         setStalledBlackScreen(true);
       }
-    }, 10000);
+    }, 9000);
     return () => {
       window.clearTimeout(nudgeId);
-      if (manualTapTimerRef.current) { window.clearTimeout(manualTapTimerRef.current); manualTapTimerRef.current = null; }
       if (stallTimerRef.current) {
         window.clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
@@ -1974,7 +1994,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (bufferingDelayRef.current) window.clearTimeout(bufferingDelayRef.current);
       if (bufferingSafetyRef.current) window.clearTimeout(bufferingSafetyRef.current);
       if (autoplayFallbackTimerRef.current) window.clearTimeout(autoplayFallbackTimerRef.current);
-      if (manualTapTimerRef.current) window.clearTimeout(manualTapTimerRef.current);
     };
   }, []);
 
@@ -2221,6 +2240,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       // - Once playing: single tap toggles HUD (stays 4.5s) without pausing!
       if (isTouchInput) {
         if (autoplayMutedFallback) {
+          userUnlockedAudioRef.current = true;
           setAutoplayMutedFallback(false);
           setMuted(false);
           sendYtCommand("unMute");
@@ -2620,24 +2640,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // Unclip & hand full click access to YouTube whenever an Ad is playing, manual Skip-Ad mode is on,
   // or before the real main video has confirmed playback (protects pre-roll Skip Ad 100%!)
 
-  // Madar Seamless Startup Curtain:
-  // Masks YouTube's red Play button, black boot flash & internal spinner 100% until real video frames OR an ad begins!
-  const showMadarStartupCurtain = Boolean(
-    useOfficialEmbed &&
-      !hasRealVideoStarted &&
-      !adPassThrough &&
-      !embedErrorCode &&
-      !pipActive &&
-      !errorMsg &&
-      !startupCurtainBypass
-  );
-
-  // Direct native touch/click access to YouTube iframe ONLY during real Ads (so Skip Ad works natively!) or rare manual curtain bypass
+  // Direct native touch/click access to YouTube iframe BEFORE real playback starts OR during Ads:
+  // -> Unobstructed mobile tap unlock + 100% native Skip Ad + ZERO occlusion throttling!
   const allowDirectIframeAccess = Boolean(
-    useOfficialEmbed && (adPassThrough || startupCurtainBypass)
+    useOfficialEmbed && (adPassThrough || !hasRealVideoStarted)
   );
 
-  // Gesture layer activates strictly AFTER real main video is playing (never swallows initial mobile Play tap or Skip Ad!)
+  // Gesture layer activates immediately once real main video is playing (blocks hover from waking YouTube's UI!)
   const enableEmbedGestureLayer = Boolean(
     useOfficialEmbed && hasRealVideoStarted && !adPassThrough && !embedErrorCode && !pipActive
   );
@@ -2647,8 +2656,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     useOfficialEmbed && hasRealVideoStarted && !mpPlaying && !adPassThrough && !pipActive && !embedErrorCode && autoNextCountdown === null
   );
 
-  // Cinema HUD activates cleanly once main video has started on Embed (or immediately for Native/Relay).
-  // Before start, YouTube's iframe is 100% uncovered so any mobile tap hits the iframe directly & unlocks audio!
+  // Cinema HUD activates seamlessly once main video is playing on Embed (or immediately on Native/Relay)
   const showCinemaHud = Boolean(
     hasControllablePlayer &&
       (!useOfficialEmbed || hasRealVideoStarted) &&
@@ -2658,9 +2666,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       !errorMsg
   );
 
-  // Truthful, zero-glitch loader:
-  // - Visible ONLY while iframe is initially fetching (`!ytIframeLoaded`), Relay/Local is loading, or real buffering (`ytPlayerState === 3`)
-  // - Once iframe renders & waits for mobile tap (`state === -1` or `5`), loader hides so YouTube's Play button is 100% clear!
+  // Lightweight, truthful loader (ONLY during iframe fetch, Relay/Local load, or genuine buffering — NEVER blocks taps!)
   const showVisualLoader = Boolean(
     !embedErrorCode &&
       !pipActive &&
@@ -2669,7 +2675,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       !stalledBlackScreen &&
       (loading || isBuffering || (useOfficialEmbed && !ytIframeLoaded) || (useOfficialEmbed && ytPlayerState === 3))
   );
-  const showStandaloneRingLoader = Boolean(showVisualLoader && !showMadarStartupCurtain);
   const ccAnyActive = subtitlesEnabled;
 
   return (
@@ -2723,7 +2728,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         )}
 
         {/* Sleek Top-Edge Indeterminate Shimmer Bar (Continuous until playback/ad begins!) */}
-        {(showVisualLoader || (showMadarStartupCurtain && !startupNeedsManualTap && !stalledBlackScreen)) && (
+        {showVisualLoader && (
           <div className="pointer-events-none absolute top-0 inset-x-0 z-40 h-[3px] overflow-hidden bg-white/10">
             <div className="sb-top-shimmer h-full w-1/2 bg-gradient-to-r from-transparent via-[#ff0033] to-transparent" />
           </div>
@@ -2735,6 +2740,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
+              userUnlockedAudioRef.current = true;
               setAutoplayMutedFallback(false);
               setMuted(false);
               const el = activeMediaEl();
@@ -2755,7 +2761,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         )}
 
         {/* Ultra-Clean Floating Ring Loader (Mid-playback buffering ONLY — startup curtain has its own single loader!) */}
-        {showStandaloneRingLoader && (
+        {showVisualLoader && (
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center animate-fade">
             <svg
               className="sb-ring-svg w-11 h-11 sm:w-12 sm:h-12 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]"
@@ -3159,13 +3165,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 : { position: "relative", width: "100%", height: "100%" }
             }
           >
-            {/* 2x Virtual-HD Viewport + Zero-Crop Vertical Overflow Clip (static from t=0 -> ZERO mid-playback resize!):
-                1. Vertically clips YouTube's top title bar, channel avatar, Watch Later, Share, YouTube logo & More Videos shelf 100% out of view!
-                2. In normal/mobile mode, `width: 200%; scale(0.5)` presents a ~1900px-2280px physical viewport to YouTube's ABR so it unlocks REAL 1080p -> 720p -> 480p instead of capping phones at 360p!
-                3. Snaps to 100% ONLY during a detected ad (`adPassThrough`) so native Skip Ad works cleanly. */}
+            {/* Persistent Warm 100% x 100% YouTube IFrame:
+                - Persistent key (`yt-persist-${reloadTick}-${iframeEpoch}`): switching videos calls `loadVideoById` (~300ms, ZERO 2MB JS reload!)
+                - Pure 100% x 100% with ZERO `scale(0.5)` and ZERO opaque curtain -> 100% Android/iOS GPU compatibility & instant start! */}
             <iframe
               ref={ytIframeRef}
-              key={`${item.videoId}-${reloadTick}`}
+              key={`yt-persist-${reloadTick}-${iframeEpoch}`}
               src={officialEmbedSrc}
               aria-label={item.title}
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
@@ -3179,122 +3184,43 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     win.postMessage(JSON.stringify({ event: "listening", id: widgetIdRef.current, channel: "widget" }), "*");
                     win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: widgetIdRef.current }), "*");
                     win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: widgetIdRef.current }), "*");
+                    win.postMessage(JSON.stringify({ event: "command", func: "setOption", args: ["captions", "track", {}], id: widgetIdRef.current }), "*");
                     win.postMessage(JSON.stringify({ event: "command", func: "unloadModule", args: ["captions"], id: widgetIdRef.current }), "*");
                   } catch {}
                 };
                 ping();
-                window.setTimeout(ping, 450);
+                window.setTimeout(ping, 400);
               }}
-              style={
-                adPassThrough
-                  ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
-                  : effectiveFullscreen
-                  ? {
-                      position: "absolute",
-                      left: 0,
-                      width: "100%",
-                      top: "-220px",
-                      height: "calc(100% + 440px)",
-                      pointerEvents: allowDirectIframeAccess ? "auto" : "none",
-                    }
-                  : {
-                      position: "absolute",
-                      top: "50%",
-                      left: "50%",
-                      width: "200%",
-                      height: "calc(200% + 560px)",
-                      transform: "translate(-50%, -50%) scale(0.5)",
-                      transformOrigin: "center center",
-                      pointerEvents: allowDirectIframeAccess ? "auto" : "none",
-                    }
-              }
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                pointerEvents: allowDirectIframeAccess ? "auto" : "none",
+              }}
               className="border-0 block"
             />
 
-            {/* MADAR SEAMLESS CINEMA STARTUP CURTAIN:
-                Completely hides YouTube's red Play button, black boot frames & internal spinners until real video frames are playing! */}
-            {showMadarStartupCurtain && (
-              <div
-                dir="rtl"
-                className="absolute inset-0 z-25 bg-[#0a0b0e] flex flex-col items-center justify-center overflow-hidden transition-opacity duration-300"
-              >
-                {posterThumb && (
-                  <img
-                    src={posterThumb}
-                    alt=""
-                    className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-55 scale-[1.01]"
-                  />
-                )}
-                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/35 to-black/45" />
-
-                {stalledBlackScreen ? (
-                  <div className="relative z-10 flex flex-col items-center gap-3 px-4 text-center animate-pop">
-                    <button
-                      type="button"
-                      onClick={() => recoverFromPausedAd(true)}
-                      className="w-14 h-14 rounded-full bg-[#ff0033] hover:bg-[#e0002d] text-white flex items-center justify-center shadow-[0_8px_28px_rgba(255,0,51,0.45)] transition active:scale-95"
-                      aria-label="تلاش مجدد پخش"
-                    >
-                      <Play className="w-6 h-6 fill-current ml-0.5" />
-                    </button>
-                    <div className="flex items-center gap-2 flex-wrap justify-center">
-                      <button
-                        type="button"
-                        onClick={() => recoverFromPausedAd(true)}
-                        className="h-8 px-3.5 rounded-full bg-white/14 hover:bg-white/22 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 backdrop-blur-md transition"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        <span>تلاش مجدد</span>
-                      </button>
-                      {item.videoId && (
-                        <button
-                          type="button"
-                          onClick={() => triggerRelayBypass("در حال اتصال به پخش مستقیم بدون تبلیغ...")}
-                          className="h-8 px-3.5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5 shadow-lg transition"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>پخش از سرور رله</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ) : startupNeedsManualTap ? (
+            {/* Minimal Non-Blocking Rescue Pill ONLY if network genuinely stalled > 9s at 0:00 */}
+            {stalledBlackScreen && !isAdPlaying && !manualAdMode && (
+              <div dir="rtl" className="absolute top-2.5 left-2.5 z-30 flex items-center gap-1.5 pointer-events-auto">
+                <button
+                  type="button"
+                  onClick={() => recoverFromPausedAd(true)}
+                  className="h-7 px-3 rounded-full bg-black/80 hover:bg-white/20 backdrop-blur-md border border-white/20 text-white text-[11px] font-bold inline-flex items-center gap-1.5 shadow-lg transition"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>بارگذاری مجدد</span>
+                </button>
+                {item.videoId && (
                   <button
                     type="button"
-                    aria-label="شروع پخش ویدیو"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setStartupNeedsManualTap(false);
-                      setAutoplayMutedFallback(false);
-                      setMuted(false);
-                      sendYtCommand("unMute");
-                      sendYtCommand("setVolume", [Math.round((mpVolume || 0.85) * 100)]);
-                      sendYtCommand("playVideo");
-                      setMediaPlaying(true);
-                      if (manualTapTimerRef.current) window.clearTimeout(manualTapTimerRef.current);
-                      // If strict mobile browser still rejects postMessage playVideo, gently hand tap access to iframe once
-                      manualTapTimerRef.current = window.setTimeout(() => {
-                        manualTapTimerRef.current = null;
-                        if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
-                          setStartupCurtainBypass(true);
-                        }
-                      }, 1100);
-                    }}
-                    className="relative z-10 w-16 h-16 rounded-full bg-[#0e1015]/92 hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_10px_34px_rgba(0,0,0,0.75)] transition-all duration-150 hover:scale-105 active:scale-95 animate-pop"
+                    onClick={() => triggerRelayBypass("در حال اتصال به پخش مستقیم سرور رله...")}
+                    className="h-7 px-3 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-[11px] font-bold inline-flex items-center gap-1.5 shadow-lg transition"
                   >
-                    <Play className="w-7 h-7 fill-current ml-0.5" />
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>پخش از رله</span>
                   </button>
-                ) : (
-                  <div className="relative z-10 flex flex-col items-center gap-2.5">
-                    <svg
-                      className="sb-ring-svg w-11 h-11 sm:w-12 sm:h-12 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]"
-                      viewBox="0 0 50 50"
-                      aria-label="در حال بارگذاری ویدیو"
-                    >
-                      <circle cx="25" cy="25" r="20" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="3.2" />
-                      <circle className="sb-ring-circle" cx="25" cy="25" r="20" fill="none" stroke="#ffffff" strokeWidth="3.2" />
-                    </svg>
-                  </div>
                 )}
               </div>
             )}
@@ -3404,7 +3330,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 onPointerDown={handleStagePointerDown}
                 onPointerUp={handleStagePointerUp}
                 onMouseMove={handleMouseMove}
-                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/62 backdrop-blur-[3px] animate-fade"
+                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/74 backdrop-blur-[5px] animate-fade"
               >
                 <button
                   type="button"
@@ -3979,7 +3905,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <button
                   type="button"
                   title={muted ? "وصل صدا (M)" : "بی‌صدا (M)"}
-                  onClick={() => { setAutoplayMutedFallback(false); setMuted((m) => !m); }}
+                  onClick={() => { userUnlockedAudioRef.current = true; setAutoplayMutedFallback(false); setMuted((m) => !m); }}
                   className="w-7 h-7 rounded-full hover:bg-white/15 text-white/85 hover:text-white inline-flex items-center justify-center transition"
                 >
                   {muted || mpVolume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}

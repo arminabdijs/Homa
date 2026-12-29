@@ -1351,6 +1351,8 @@ export const YouTubeView: React.FC = () => {
     () => initialBootWatchItem || (activeMediaItem?.kind === "youtube" ? activeMediaItem : null)
   );
   const [watchMeta, setWatchMeta] = useState<YouTubeWatchMetadata | null>(null);
+  const [watchStartedVid, setWatchStartedVid] = useState<string>("");
+  const watchMetaFetchedKeyRef = useRef<string>("");
   const [watchRefreshNonce, setWatchRefreshNonce] = useState<number>(0);
   const [refreshingCurrentPage, setRefreshingCurrentPage] = useState<boolean>(false);
   const [watchStreamMeta, setWatchStreamMeta] = useState<ResolvedYouTubeStream | null>(null);
@@ -2278,12 +2280,12 @@ export const YouTubeView: React.FC = () => {
     else loadRandomFeed(region);
   }, [page, region, data.settings.ytProxyUrl, hasPersonalProfile]);
 
-  // Watch Page parallel metadata + comments loader
+  // Reset Watch metadata immediately on video change (without competing for network sockets!)
   useEffect(() => {
     const vid = watchItem?.videoId;
     if (page !== "watch" || !vid) return;
-    let cancelled = false;
-
+    const reqKey = `${vid}|${watchRefreshNonce}`;
+    if (watchMetaFetchedKeyRef.current === reqKey) return;
     setLoadingWatchMeta(true);
     setWatchMeta(null);
     setRelatedExtra([]);
@@ -2291,9 +2293,19 @@ export const YouTubeView: React.FC = () => {
     setDescExpanded(false);
     setNoteCapturedSec(null);
     setCommentsSort("top");
-    // Yield initial 260ms so the video iframe connects and fetches first video segments at full speed!
+  }, [page, watchItem?.videoId, watchRefreshNonce]);
+
+  // Video-first Watch metadata loader: waits until video confirms frame #1 (or 1100ms max fallback), NEVER clears once loaded!
+  useEffect(() => {
+    const vid = watchItem?.videoId;
+    if (page !== "watch" || !vid) return;
+    const reqKey = `${vid}|${watchRefreshNonce}`;
+    if (watchMetaFetchedKeyRef.current === reqKey) return;
+    let cancelled = false;
+    const delayMs = watchStartedVid === vid ? 0 : 1100;
     const metaDelayId = window.setTimeout(() => {
       if (cancelled) return;
+      watchMetaFetchedKeyRef.current = reqKey;
       fetchWatchDetails(vid, data.settings.ytProxyUrl, "", watchRefreshNonce > 0)
         .then((meta) => {
           if (!cancelled && meta) {
@@ -2308,13 +2320,13 @@ export const YouTubeView: React.FC = () => {
         .finally(() => {
           if (!cancelled) setLoadingWatchMeta(false);
         });
-    }, 220);
+    }, delayMs);
 
     return () => {
       cancelled = true;
       window.clearTimeout(metaDelayId);
     };
-  }, [page, watchItem?.videoId, watchRefreshNonce, data.settings.ytProxyUrl]);
+  }, [page, watchItem?.videoId, watchRefreshNonce, data.settings.ytProxyUrl, watchStartedVid]);
 
   // Fast Comments Effect: waits briefly for watchMeta.commentsToken (saves a full InnerTube round-trip!)
   // and yields initial 180ms bandwidth to the video player so playback starts immediately.
@@ -2441,6 +2453,7 @@ export const YouTubeView: React.FC = () => {
     (item: MediaItem, keepQueue = false, pushHistory = true) => {
       if (!keepQueue) setYtQueue(null);
       setWatchStreamMeta(null);
+      setWatchStartedVid("");
       setWatchItem(item);
       playMediaItem(item, null, { audioOnly: false });
       setPage("watch");
@@ -3902,6 +3915,7 @@ export const YouTubeView: React.FC = () => {
               onPrevOverride={handlePlayPrevVideo}
               onNextOverride={handlePlayNextVideo}
               onResolvedStream={(st) => setWatchStreamMeta(st)}
+              onPlaybackStarted={(vid) => setWatchStartedVid(vid)}
               onEndedOverride={handlePlayNextVideo}
               onCaptureTimestamp={(sec) => {
                 setNoteCapturedSec(Math.floor(sec));
