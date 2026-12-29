@@ -800,6 +800,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [forceRelayForVid, setForceRelayForVid] = useState<string | null>(null);
   const [relayRetryTick, setRelayRetryTick] = useState<number>(0);
   const [useNoCookieEmbed, setUseNoCookieEmbed] = useState<boolean>(false);
+  const [altEmbedMirrorIdx, setAltEmbedMirrorIdx] = useState<number>(-1);
+  const noCookieTriedRef = useRef<boolean>(false);
   const relayOriginErrorRef = useRef<number | null>(null);
   const embedRetryCountRef = useRef<number>(0);
   const [relayBypassing, setRelayBypassing] = useState<boolean>(false);
@@ -1076,7 +1078,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     autoRelayAttemptedRef.current = false;
     relayOriginErrorRef.current = null;
     embedRetryCountRef.current = 0;
+    noCookieTriedRef.current = false;
     setUseNoCookieEmbed(false);
+    setAltEmbedMirrorIdx(-1);
     setForceRelayForVid(null);
     setRelayBypassing(false);
     setAutoplayMutedFallback(startEmbedMuted && !muted && !userUnlockedAudioRef.current);
@@ -1543,8 +1547,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setIframeEpoch((e) => e + 1);
           return;
         }
-        // 2. YouTube Error 153 -> clean 1x retry via `youtube-nocookie.com` before Relay!
-        if (code === 153 && !useNoCookieEmbed) {
+        // 2. YouTube Error 153 -> clean 1x retry via `youtube-nocookie.com` before Relay (ref-guarded, never loops!)
+        if (code === 153 && !noCookieTriedRef.current) {
+          noCookieTriedRef.current = true;
           setUseNoCookieEmbed(true);
           setIframeEpoch((e) => e + 1);
           return;
@@ -3153,8 +3158,49 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           </div>
         )}
 
+        {/* Inline Alternate Mirror Player (plays Embed-blocked videos right inside Madar!) */}
+        {!miniBarMode && altEmbedMirrorIdx >= 0 && item.videoId && (() => {
+          const mirrors = [
+            { name: "پلیر جایگزین ۱ (Invidious)", url: `https://inv.nadeko.net/embed/${encodeURIComponent(item.videoId)}?autoplay=1&local=true` },
+            { name: "پلیر جایگزین ۲ (Yewtu)", url: `https://yewtu.be/embed/${encodeURIComponent(item.videoId)}?autoplay=1&local=true` },
+            { name: "پلیر جایگزین ۳ (Piped)", url: `https://piped.video/embed/${encodeURIComponent(item.videoId)}?autoplay=1` },
+          ];
+          const curM = mirrors[altEmbedMirrorIdx % mirrors.length];
+          return (
+            <div className="absolute inset-0 z-50 bg-black flex flex-col">
+              <iframe
+                key={`alt-mirror-${altEmbedMirrorIdx}-${item.videoId}`}
+                src={curM.url}
+                title={item.title}
+                allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                allowFullScreen
+                referrerPolicy="no-referrer"
+                className="w-full h-full border-0"
+              />
+              <div className="absolute top-2.5 right-2.5 left-2.5 z-10 flex items-center justify-between gap-2 pointer-events-none">
+                <div className="pointer-events-auto flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAltEmbedMirrorIdx((i) => (i + 1) % mirrors.length)}
+                    className="h-7 px-2.5 rounded-full bg-black/80 hover:bg-black border border-white/20 text-white text-[11px] font-bold backdrop-blur-md transition"
+                  >
+                    تعویض سرور ({curM.name})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAltEmbedMirrorIdx(-1)}
+                    className="h-7 px-2.5 rounded-full bg-black/80 hover:bg-black border border-white/20 text-white/90 text-[11px] font-bold backdrop-blur-md transition"
+                  >
+                    بستن
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Embed Error Recovery (100% Opaque — ZERO YouTube broken text bleed-through!) */}
-        {!miniBarMode && embedErrorCode !== null && useOfficialEmbed && (
+        {!miniBarMode && altEmbedMirrorIdx < 0 && embedErrorCode !== null && useOfficialEmbed && (
           <div className="absolute inset-0 z-40 bg-surface p-6 text-center flex flex-col items-center justify-center gap-3.5">
             {posterThumb && (
               <img src={posterThumb} alt="" className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-12" />
@@ -3167,9 +3213,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 {embedErrorCode === 101 || embedErrorCode === 150 || embedErrorCode === 153
                   ? "صاحب این ویدیو پخش داخل سایت‌های دیگر (Embed) را بسته است"
                   : "در بارگذاری پخش این ویدیو خطا رخ داد"}
+                <span dir="ltr" className="inline-block mr-1.5 text-[10px] font-en px-1.5 py-0.5 rounded bg-surface-2 text-ink-3 align-middle">
+                  #{embedErrorCode}
+                </span>
               </div>
               <p className="text-xs text-ink-2 leading-6">
-                می‌توانید مجدداً از سرور رله (پخش مستقیم بدون محدودیت) تلاش کنید یا ویدیو را در پنجره شناور یوتیوب باز کنید.
+                می‌توانید از سرور رله، پلیر جایگزین داخل برنامه یا پنجره پاپ‌آپ یوتیوب این ویدیو را تماشا کنید.
               </p>
             </div>
             <div className="relative z-10 flex items-center flex-wrap justify-center gap-2 pt-1">
@@ -3186,9 +3235,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               {item.videoId && (
                 <button
                   type="button"
+                  onClick={() => setAltEmbedMirrorIdx(0)}
+                  className="h-9 px-4 rounded-xl bg-ok/15 hover:bg-ok/25 border border-ok/40 text-ok text-xs font-bold inline-flex items-center gap-1.5 transition"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>پلیر جایگزین داخل برنامه</span>
+                </button>
+              )}
+              {item.videoId && (
+                <button
+                  type="button"
                   onClick={() => {
                     autoRelayAttemptedRef.current = false;
                     relayOriginErrorRef.current = null;
+                    noCookieTriedRef.current = false;
                     setEmbedErrorCode(null);
                     setReloadTick((t) => t + 1);
                   }}

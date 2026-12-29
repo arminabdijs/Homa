@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.2.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.3.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -1910,9 +1910,11 @@ function parsePlayerResponse(data, vid, engineName, originBase) {
 
 async function buildStreamProbes(vid, originBase, env, ctx = null) {
   const probes = [];
-  // Use warm cached STS instantly (0ms!), refresh in background if expired!
-  const rtCfg = runtimeCfgCache;
-  if (rtCfg.exp <= Date.now()) {
+  // Ensure live `visitorData` & `sts` exist before calling IOS/VR/TV InnerTube!
+  let rtCfg = runtimeCfgCache;
+  if (!rtCfg.visitorData) {
+    rtCfg = await getYouTubeRuntimeConfig().catch(() => runtimeCfgCache);
+  } else if (rtCfg.exp <= Date.now()) {
     const refreshJob = getYouTubeRuntimeConfig().catch(() => {});
     if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(refreshJob);
   }
@@ -2057,6 +2059,7 @@ async function buildStreamProbes(vid, originBase, env, ctx = null) {
               androidSdkVersion: 32,
               hl: "en",
               gl: "US",
+              ...(rtCfg.visitorData ? { visitorData: rtCfg.visitorData } : {}),
             },
           },
           contentCheckOk: true,
@@ -2066,6 +2069,7 @@ async function buildStreamProbes(vid, originBase, env, ctx = null) {
           "User-Agent": "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
           "X-YouTube-Client-Name": "28",
           "X-YouTube-Client-Version": "1.61.48",
+          ...(rtCfg.visitorData ? { "X-Goog-Visitor-Id": rtCfg.visitorData } : {}),
         },
         4200,
         false
@@ -2225,15 +2229,15 @@ const SERVER_INVIDIOUS_FALLBACKS = [
   "https://invidious.perennialte.ch",
 ];
 
-async function resolveViaServerPiped(vid, originBase) {
+async function resolveViaServerPiped(vid, originBase, sliceStart = 0, count = 2) {
   const wrapMedia = (u) => (isAllowedHost(u) ? `${originBase}/api/media?url=${encodeURIComponent(u)}` : u);
   const wrapHls = (u) => (isAllowedHost(u) ? `${originBase}/api/hls?url=${encodeURIComponent(u)}` : u);
 
-  const runs = SERVER_PIPED_FALLBACKS.slice(0, 3).map(async (base) => {
+  const runs = SERVER_PIPED_FALLBACKS.slice(sliceStart, sliceStart + count).map(async (base) => {
     const res = await fetchWithTimeout(
       `${base}/streams/${encodeURIComponent(vid)}`,
       { headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" } },
-      3200
+      3400
     );
     if (!res.ok) throw new Error(`Piped ${base} HTTP ${res.status}`);
     const d = await res.json();
@@ -2272,27 +2276,57 @@ async function resolveViaServerPiped(vid, originBase) {
   return await Promise.any(runs);
 }
 
-async function resolveViaServerInvidious(vid, originBase) {
+// Rewrites Invidious stream URLs to `local=true` proxy paths on the Invidious host
+// so Google NEVER rejects them with 403 IP-mismatch when fetched by Cloudflare Worker!
+function toInvidiousLocalUrl(rawUrl, base) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  try {
+    const abs = rawUrl.startsWith("/") ? `${base}${rawUrl}` : rawUrl;
+    const parsed = new URL(abs);
+    if (parsed.hostname.endsWith("googlevideo.com")) {
+      const prox = new URL(`${base}${parsed.pathname}${parsed.search}`);
+      prox.searchParams.set("local", "true");
+      return prox.toString();
+    }
+    if (parsed.origin === new URL(base).origin) {
+      parsed.searchParams.set("local", "true");
+      return parsed.toString();
+    }
+    return abs;
+  } catch {
+    return "";
+  }
+}
+
+async function resolveViaServerInvidious(vid, originBase, sliceStart = 0, count = 2) {
   const wrapMedia = (u) => (isAllowedHost(u) ? `${originBase}/api/media?url=${encodeURIComponent(u)}` : u);
   const wrapHls = (u) => (isAllowedHost(u) ? `${originBase}/api/hls?url=${encodeURIComponent(u)}` : u);
 
-  const runs = SERVER_INVIDIOUS_FALLBACKS.slice(0, 3).map(async (base) => {
+  const runs = SERVER_INVIDIOUS_FALLBACKS.slice(sliceStart, sliceStart + count).map(async (base) => {
     const res = await fetchWithTimeout(
-      `${base}/api/v1/videos/${encodeURIComponent(vid)}?fields=title,author,lengthSeconds,hlsUrl,formatStreams,adaptiveFormats`,
+      `${base}/api/v1/videos/${encodeURIComponent(vid)}?local=true&fields=title,author,lengthSeconds,hlsUrl,formatStreams,adaptiveFormats`,
       { headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" } },
-      3200
+      3400
     );
     if (!res.ok) throw new Error(`Invidious ${base} HTTP ${res.status}`);
     const d = await res.json();
-    const hlsRaw = typeof d?.hlsUrl === "string" && d.hlsUrl ? d.hlsUrl : "";
+    const hlsRaw = typeof d?.hlsUrl === "string" && d.hlsUrl ? toInvidiousLocalUrl(d.hlsUrl, base) : "";
     const fmts = (Array.isArray(d?.formatStreams) ? d.formatStreams : [])
       .filter((f) => f?.url)
       .map((f) => {
         const h = parseInt(String(f.qualityLabel || f.resolution || "360"), 10) || 360;
-        const absUrl = f.url.startsWith("/") ? `${base}${f.url}` : f.url;
-        return { label: `${h}p`, height: h, url: wrapMedia(absUrl), hasAudio: true };
+        const localUrl = toInvidiousLocalUrl(f.url, base);
+        return { label: `${h}p`, height: h, url: wrapMedia(localUrl), hasAudio: true };
       })
+      .filter((x) => Boolean(x.url))
       .sort((a, b) => b.height - a.height);
+
+    // Always append Invidious's stable `latest_version?itag=18&local=true` as fallback muxed stream!
+    const latest18 = wrapMedia(`${base}/latest_version?id=${encodeURIComponent(vid)}&itag=18&local=true`);
+    if (!fmts.length) {
+      fmts.push({ label: "360p", height: 360, url: latest18, hasAudio: true });
+    }
+
     const adaptiveAudios = (Array.isArray(d?.adaptiveFormats) ? d.adaptiveFormats : [])
       .filter((f) => f?.url && String(f.type || "").startsWith("audio/"))
       .sort((a, b) => {
@@ -2301,64 +2335,67 @@ async function resolveViaServerInvidious(vid, originBase) {
         if (bMp4 !== aMp4) return bMp4 - aMp4;
         return (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0);
       });
-    const bestAudioRaw = adaptiveAudios[0]?.url
-      ? adaptiveAudios[0].url.startsWith("/")
-        ? `${base}${adaptiveAudios[0].url}`
-        : adaptiveAudios[0].url
-      : "";
+    const bestAudioRaw = adaptiveAudios[0]?.url ? toInvidiousLocalUrl(adaptiveAudios[0].url, base) : "";
 
-    if (!hlsRaw && !fmts.length && !bestAudioRaw) throw new Error("Invidious returned 0 streams");
     return {
       source: "worker",
-      engine: "invidious-hls",
+      engine: "invidious-local",
       videoId: vid,
       title: d.title || "",
       channel: d.author || "",
       durationSec: Number(d.lengthSeconds) || 0,
       isLive: false,
       thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
-      videoUrl: fmts[0]?.url,
-      audioUrl: bestAudioRaw ? wrapMedia(bestAudioRaw) : fmts[0]?.url,
-      hlsUrl: hlsRaw ? wrapHls(hlsRaw.startsWith("/") ? `${base}${hlsRaw}` : hlsRaw) : undefined,
+      videoUrl: fmts[0]?.url || latest18,
+      audioUrl: bestAudioRaw ? wrapMedia(bestAudioRaw) : fmts[0]?.url || latest18,
+      hlsUrl: hlsRaw ? wrapHls(hlsRaw) : undefined,
       qualities: fmts,
-      fallbackVideoUrls: fmts.slice(1).map((x) => x.url),
+      fallbackVideoUrls: [...fmts.slice(1).map((x) => x.url), latest18],
     };
   });
 
   return await Promise.any(runs);
 }
 
+// Strictly <= 4 concurrent outbound fetches per wave (NEVER exceeds Cloudflare Workers' 6-socket cap!)
 async function resolveBestStream(vid, originBase, env, ctx = null, preferAudioOnly = false) {
   const { probes } = await buildStreamProbes(vid, originBase, env, ctx);
-  // Wave 1 (<= 4 concurrent): Optional Cobalt bridge + IOS HLS + Invidious + Piped IN PARALLEL!
-  const wave1 = [];
   const cobalt = probes.find((p) => p.name === "cobalt-bridge");
   const ios = probes.find((p) => p.name === "ios-hls");
   const vr = probes.find((p) => p.name === "android-vr");
   const andp = probes.find((p) => p.name === "android-adaptive");
   const tv = probes.find((p) => p.name === "tv-embed");
 
+  // Wave 1 (strictly 3-4 sockets): Cobalt (if set) + ANDROID_VR + IOS HLS + Invidious local=true (top 2)
+  const wave1 = [];
   if (cobalt) wave1.push(cobalt.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
-  if (ios) wave1.push(ios.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
   if (vr) wave1.push(vr.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
-  wave1.push(resolveViaServerInvidious(vid, originBase).then((r) => verifyAndRefineStream(r, preferAudioOnly)));
-  if (!cobalt) wave1.push(resolveViaServerPiped(vid, originBase).then((r) => verifyAndRefineStream(r, preferAudioOnly)));
+  if (ios) wave1.push(ios.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
+  if (!cobalt) wave1.push(resolveViaServerInvidious(vid, originBase, 0, 2).then((r) => verifyAndRefineStream(r, preferAudioOnly)));
 
   try {
     return await Promise.any(wave1);
-  } catch (aggErr) {
-    // Wave 2 parallel fallback: TV_EMBEDDED + ANDROID_ADAPTIVE
+  } catch (aggErr1) {
+    // Wave 2 (strictly 4 sockets): TVHTML5 + ANDROID_ADAPTIVE + Piped (top 2)
     const wave2 = [];
     if (tv) wave2.push(tv.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
     if (andp) wave2.push(andp.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
-    if (wave2.length) {
+    wave2.push(resolveViaServerPiped(vid, originBase, 0, 2).then((r) => verifyAndRefineStream(r, preferAudioOnly)));
+    try {
+      return await Promise.any(wave2);
+    } catch (aggErr2) {
+      // Wave 3 (strictly 2 sockets): Secondary Invidious local=true instances
       try {
-        return await Promise.any(wave2);
+        const inv2 = await resolveViaServerInvidious(vid, originBase, 2, 2);
+        return await verifyAndRefineStream(inv2, preferAudioOnly);
       } catch {}
+      const errs = [
+        ...(Array.isArray(aggErr1?.errors) ? aggErr1.errors : [aggErr1]),
+        ...(Array.isArray(aggErr2?.errors) ? aggErr2.errors : [aggErr2]),
+      ];
+      const msg = errs.map((e) => String(e?.message || e)).join(" | ");
+      throw new Error(msg || "All stream probes failed");
     }
-    const errs = Array.isArray(aggErr?.errors) ? aggErr.errors : [aggErr];
-    const msg = errs.map((e) => String(e?.message || e)).join(" | ");
-    throw new Error(msg || "All stream probes failed");
   }
 }
 
@@ -2763,8 +2800,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.2.0",
-            engine: "madar-ultra-v7.2.0",
+            version: "7.3.0",
+            engine: "madar-relay-v7.3.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
