@@ -971,3 +971,113 @@ if (typeof window !== "undefined") {
     if (document.visibilityState === "hidden") flushPendingLocalPersist();
   });
 }
+
+
+// =========================================================================
+// DURABLE YOUTUBE WATCH VAULT (Survives cache/localStorage clears & Cloud-Free!)
+// =========================================================================
+const YT_WATCH_VAULT_DB = "BordarWatchVaultDB";
+const YT_WATCH_VAULT_STORE = "watch_progress";
+const YT_WATCH_VAULT_LS_KEY = "bordar_yt_watch_vault_v1";
+const YT_WATCH_VAULT_MEM_KEY = "__bordarYtWatchVault";
+
+function openYtWatchVaultDb(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    try {
+      if (typeof indexedDB === "undefined") return resolve(null);
+      const req = indexedDB.open(YT_WATCH_VAULT_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(YT_WATCH_VAULT_STORE)) {
+          db.createObjectStore(YT_WATCH_VAULT_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function readYtWatchVaultSync(): Record<string, VideoWatchProgress> {
+  const g = globalThis as unknown as Record<string, unknown>;
+  if (g[YT_WATCH_VAULT_MEM_KEY] && typeof g[YT_WATCH_VAULT_MEM_KEY] === "object") {
+    return { ...(g[YT_WATCH_VAULT_MEM_KEY] as Record<string, VideoWatchProgress>) };
+  }
+  try {
+    if (typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem(YT_WATCH_VAULT_LS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          g[YT_WATCH_VAULT_MEM_KEY] = parsed;
+          return { ...parsed };
+        }
+      }
+    }
+  } catch {}
+  return {};
+}
+
+export function loadYtWatchVaultSync(): Record<string, VideoWatchProgress> {
+  return readYtWatchVaultSync();
+}
+
+export function saveYtWatchVaultSync(vault: Record<string, VideoWatchProgress>): void {
+  const clean: Record<string, VideoWatchProgress> = {};
+  for (const [k, v] of Object.entries(vault || {})) {
+    if (k && v && typeof v === "object") clean[k] = v;
+  }
+  const g = globalThis as unknown as Record<string, unknown>;
+  g[YT_WATCH_VAULT_MEM_KEY] = clean;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(YT_WATCH_VAULT_LS_KEY, JSON.stringify(clean));
+    }
+  } catch {}
+  void (async () => {
+    const db = await openYtWatchVaultDb();
+    if (!db) return;
+    try {
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction(YT_WATCH_VAULT_STORE, "readwrite");
+        tx.objectStore(YT_WATCH_VAULT_STORE).put(clean, "entries");
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch {}
+  })();
+}
+
+export async function hydrateYtWatchVaultFromIdb(): Promise<Record<string, VideoWatchProgress>> {
+  const current = readYtWatchVaultSync();
+  const db = await openYtWatchVaultDb();
+  if (!db) return current;
+  try {
+    const stored = await new Promise<Record<string, VideoWatchProgress> | null>((resolve) => {
+      const tx = db.transaction(YT_WATCH_VAULT_STORE, "readonly");
+      const req = tx.objectStore(YT_WATCH_VAULT_STORE).get("entries");
+      req.onsuccess = () => resolve((req.result as Record<string, VideoWatchProgress>) || null);
+      req.onerror = () => resolve(null);
+    });
+    if (!stored || typeof stored !== "object") return current;
+    const merged: Record<string, VideoWatchProgress> = { ...stored };
+    for (const [k, v] of Object.entries(current)) {
+      const prev = merged[k];
+      if (!prev || (v.watchedAt || 0) >= (prev.watchedAt || 0)) {
+        merged[k] = v;
+      }
+    }
+    const g = globalThis as unknown as Record<string, unknown>;
+    g[YT_WATCH_VAULT_MEM_KEY] = merged;
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(YT_WATCH_VAULT_LS_KEY, JSON.stringify(merged));
+      }
+    } catch {}
+    return merged;
+  } catch {
+    return current;
+  }
+}

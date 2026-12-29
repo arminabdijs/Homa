@@ -550,6 +550,10 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
     async boot() {
       const loaded = await loadInitialState();
+      const vault = await hydrateYtWatchVaultFromIdb();
+      if (Object.keys(vault).length > 0) {
+        loaded.youtubeWatchProgress = { ...(loaded.youtubeWatchProgress || {}), ...vault };
+      }
       setPreferredTimezone(loaded.settings.timezone || "auto");
 
       // Always open on real today's date (never stay stuck on a stale/future selectedDate from a prior session)
