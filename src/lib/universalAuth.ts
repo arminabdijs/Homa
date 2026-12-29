@@ -32,6 +32,9 @@ let cbs: UniversalSyncCallbacks | null = null;
 let pushTimer: number | null = null;
 let lastUploadedHash = "";
 let cloudPassphrase = "";
+let inFlightPush = false;
+let pendingPushAfterCurrent = false;
+let inFlightPull: Promise<void> | null = null;
 
 export function setUniversalPassphrase(pass: string) {
   cloudPassphrase = pass.trim();
@@ -92,23 +95,46 @@ function saveLocalAccounts(map: Record<string, LocalAccountRecord>) {
   } catch {}
 }
 
-async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 6000) {
-  const ctrl = new AbortController();
-  const id = window.setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { ...init, signal: ctrl.signal });
-    const data = await res.json().catch(() => ({}));
-    return { res, data };
-  } finally {
-    window.clearTimeout(id);
+function formatCloudError(err: unknown, fallback = "خطا در همگام‌سازی ابری"): string {
+  const raw = err instanceof Error ? err.message : String(err || "");
+  if (!raw || /abort|timeout|timed out|failed to fetch|networkerror/i.test(raw)) {
+    return "زمان اتصال به سرور ابری طولانی شد؛ اتصال اینترنت را بررسی کرده و دوباره تلاش کنید.";
   }
+  return raw;
+}
+
+async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 20000, retries = 1) {
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const ctrl = new AbortController();
+    const id = window.setTimeout(() => ctrl.abort("timeout"), timeoutMs);
+    try {
+      const res = await fetch(url, { ...init, signal: ctrl.signal });
+      const data = await res.json().catch(() => ({}));
+      if (res.status >= 500 && attempt < retries) {
+        lastErr = new Error(data?.message || `خطای سرور (${res.status})`);
+        continue;
+      }
+      return { res, data };
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries && navigator.onLine) {
+        await new Promise((r) => window.setTimeout(r, 450));
+        continue;
+      }
+      throw new Error(formatCloudError(err));
+    } finally {
+      window.clearTimeout(id);
+    }
+  }
+  throw new Error(formatCloudError(lastErr));
 }
 
 export async function checkUniversalCloudReady(): Promise<boolean> {
   const base = getApiBase();
   if (!base || !navigator.onLine) return false;
   try {
-    const { res, data } = await fetchJsonWithTimeout(`${base}/health`, {}, 3500);
+    const { res, data } = await fetchJsonWithTimeout(`${base}/health`, {}, 6000, 0);
     return Boolean(res.ok && data?.hasCloudKV);
   } catch {
     return false;
@@ -297,7 +323,7 @@ export function logoutUniversalAccount(silent = false) {
   }
 }
 
-export async function pushUniversalCloudNow(force = false) {
+export async function pushUniversalCloudNow(force = false, precomputedHash = "") {
   const session = getUniversalSession();
   if (!cbs || !session || session.user.mode !== "cloud" || !session.token) return;
   const base = getApiBase();
@@ -305,10 +331,16 @@ export async function pushUniversalCloudNow(force = false) {
     emit("offline", "آفلاین — در صف همگام‌سازی");
     return;
   }
+  if (inFlightPush) {
+    pendingPushAfterCurrent = true;
+    return;
+  }
 
+  inFlightPush = true;
   try {
     const state = cbs.getState();
-    const contentHash = await sha256Hex(JSON.stringify({ ...state, updatedAt: 0 }));
+    const stateJsonForHash = precomputedHash ? "" : JSON.stringify({ ...state, updatedAt: 0 });
+    const contentHash = precomputedHash || (await sha256Hex(stateJsonForHash));
     if (!force && contentHash === lastUploadedHash) {
       emit("synced", "همگام‌سازی ابری سراسری فعال");
       return;
@@ -319,14 +351,19 @@ export async function pushUniversalCloudNow(force = false) {
       ? await encryptPayload(JSON.stringify(state), cloudPassphrase)
       : state;
 
-    const { res, data } = await fetchJsonWithTimeout(`${base}/api/cloud/state`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.token}`,
+    const { res, data } = await fetchJsonWithTimeout(
+      `${base}/api/cloud/state`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.token}`,
+        },
+        body: JSON.stringify({ state: statePayload, dayTag: todayKey().replaceAll("/", "-") }),
       },
-      body: JSON.stringify({ state: statePayload, dayTag: todayKey().replaceAll("/", "-") }),
-    });
+      22000,
+      1
+    );
 
     if (res.status === 401) {
       emit("disconnected", "نشست منقضی شد؛ مجدداً وارد شوید");
@@ -338,7 +375,13 @@ export async function pushUniversalCloudNow(force = false) {
     localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
     emit("synced", "همگام‌سازی ابری سراسری فعال");
   } catch (err) {
-    emit("error", err instanceof Error ? err.message : "خطا در همگام‌سازی ابری");
+    emit("error", formatCloudError(err));
+  } finally {
+    inFlightPush = false;
+    if (pendingPushAfterCurrent) {
+      pendingPushAfterCurrent = false;
+      scheduleUniversalPush();
+    }
   }
 }
 
@@ -350,11 +393,14 @@ export function scheduleUniversalPush() {
     emit("offline", "آفلاین — ذخیره محلی شد");
     return;
   }
-  emit("syncing", "در حال ذخیره...");
-  pushTimer = window.setTimeout(() => { pushUniversalCloudNow(false); }, 1600);
+  pushTimer = window.setTimeout(() => {
+    pushTimer = null;
+    pushUniversalCloudNow(false);
+  }, 3500);
 }
 
 export async function pullUniversalCloud(isSignIn = false, userInitiated = false) {
+  if (inFlightPull && !userInitiated) return inFlightPull;
   const session = getUniversalSession();
   if (!cbs || !session || session.user.mode !== "cloud" || !session.token) return;
   const base = getApiBase();
@@ -363,66 +409,80 @@ export async function pullUniversalCloud(isSignIn = false, userInitiated = false
     return;
   }
 
-  try {
-    emit("syncing", "همگام‌سازی با ابر...");
-    const { res, data } = await fetchJsonWithTimeout(`${base}/api/cloud/state`, {
-      headers: { Authorization: `Bearer ${session.token}` },
-    });
-    if (res.status === 401) {
-      emit("disconnected", "نشست منقضی شد؛ دوباره وارد شوید");
-      return;
-    }
-    if (!res.ok) throw new Error(data?.message || "خطا در دریافت اطلاعات ابری");
-
-    if (!data?.state) {
-      await pushUniversalCloudNow(true);
-      if (userInitiated) cbs.onToast("همگام‌سازی اولیه با ابر انجام شد.");
-      return;
-    }
-
-    let remoteRaw = data.state;
-    if (isEncryptedEnvelope(remoteRaw)) {
-      if (!cloudPassphrase) {
-        throw new Error("اطلاعات ابری با رمزعبور شخصی قفل شده‌اند. رمز خود را در بخش حریم خصوصی وارد کنید.");
+  const run = (async () => {
+    try {
+      emit("syncing", "در حال دریافت از ابر...");
+      const { res, data } = await fetchJsonWithTimeout(
+        `${base}/api/cloud/state`,
+        {
+          headers: { Authorization: `Bearer ${session.token}` },
+        },
+        20000,
+        1
+      );
+      if (res.status === 401) {
+        emit("disconnected", "نشست منقضی شد؛ دوباره وارد شوید");
+        return;
       }
-      const plain = await decryptPayload(remoteRaw, cloudPassphrase);
-      remoteRaw = safeJsonParse<PlannerState>(plain);
-    }
+      if (!res.ok) throw new Error(data?.message || "خطا در دریافت اطلاعات ابری");
 
-    const remote = normalizeState(remoteRaw);
-    const local = cbs.getState();
-    const remoteTs = Number(remote.updatedAt) || 0;
-    const localTs = Number(local.updatedAt) || 0;
+      if (!data?.state) {
+        await pushUniversalCloudNow(true);
+        if (userInitiated) cbs.onToast("همگام‌سازی اولیه با ابر انجام شد.");
+        return;
+      }
 
-    const merged = mergeStates(local, remote);
-    if (isSignIn) {
-      merged.settings.onboarded = true;
-      cbs.replaceState(merged, false);
-      await pushUniversalCloudNow(true);
-      return;
-    }
+      let remoteRaw = data.state;
+      if (isEncryptedEnvelope(remoteRaw)) {
+        if (!cloudPassphrase) {
+          throw new Error("اطلاعات ابری با رمزعبور شخصی قفل شده‌اند. رمز خود را در بخش حریم خصوصی وارد کنید.");
+        }
+        const plain = await decryptPayload(remoteRaw, cloudPassphrase);
+        remoteRaw = safeJsonParse<PlannerState>(plain);
+      }
 
-    const localHash = await sha256Hex(JSON.stringify({ ...local, updatedAt: 0 }));
-    const mergedHash = await sha256Hex(JSON.stringify({ ...merged, updatedAt: 0 }));
-    const remoteHash = await sha256Hex(JSON.stringify({ ...remote, updatedAt: 0 }));
+      const remote = normalizeState(remoteRaw);
+      const local = cbs.getState();
+      const remoteTs = Number(remote.updatedAt) || 0;
+      const localTs = Number(local.updatedAt) || 0;
 
-    if (mergedHash !== localHash) {
-      cbs.replaceState({ ...merged, selectedDate: local.selectedDate || todayKey() }, false);
+      const merged = mergeStates(local, remote);
+      if (isSignIn) {
+        merged.settings.onboarded = true;
+        cbs.replaceState(merged, false);
+        await pushUniversalCloudNow(true);
+        return;
+      }
+
+      // Fast string comparison instead of 3 separate SHA-256 passes!
+      const localStr = JSON.stringify({ ...local, updatedAt: 0 });
+      const mergedStr = JSON.stringify({ ...merged, updatedAt: 0 });
+      const remoteStr = JSON.stringify({ ...remote, updatedAt: 0 });
+
+      if (mergedStr !== localStr) {
+        cbs.replaceState({ ...merged, selectedDate: local.selectedDate || todayKey() }, false);
+      }
+      const mergedHash = await sha256Hex(mergedStr);
+      if (mergedStr !== remoteStr || localTs > remoteTs) {
+        await pushUniversalCloudNow(true, mergedHash);
+        if (userInitiated) cbs.onToast("همه ویدیوها و اطلاعات بین دستگاه‌ها همگام‌سازی شدند.");
+      } else {
+        lastUploadedHash = mergedHash;
+        localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
+        emit("synced", "همگام‌سازی ابری فعال");
+        if (userInitiated) cbs.onToast("اطلاعات شما کاملاً همگام است.");
+      }
+    } catch (err) {
+      const msg = formatCloudError(err);
+      emit("error", msg);
+      if (userInitiated) cbs.onToast(msg, "error");
+    } finally {
+      inFlightPull = null;
     }
-    if (mergedHash !== remoteHash || localTs > remoteTs) {
-      await pushUniversalCloudNow(true);
-      if (userInitiated) cbs.onToast("همه ویدیوها و اطلاعات بین دستگاه‌ها همگام‌سازی شدند.");
-    } else {
-      lastUploadedHash = mergedHash;
-      localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
-      emit("synced", "همگام‌سازی ابری فعال");
-      if (userInitiated) cbs.onToast("اطلاعات شما کاملاً همگام است.");
-    }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "خطا در همگام‌سازی ابری";
-    emit("error", msg);
-    if (userInitiated) cbs.onToast(msg, "error");
-  }
+  })();
+
+  inFlightPull = run;
+  return run;
 }
 
 export async function listUniversalSnapshots(): Promise<CloudSnapshot[]> {

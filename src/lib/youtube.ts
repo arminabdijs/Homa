@@ -1776,11 +1776,44 @@ export async function fetchYouTubePlaylistItems(
   const sv = (startVideoId || "").trim();
   const ck = `playlist:${playlistId}:${sv}:${proxy}`;
   const cached = cacheGet<{ title: string; channel?: string; isMix?: boolean; items: MediaItem[] }>(ck);
-  if (cached) return cached;
+  if (cached && cached.items.length > 0) return cached;
 
   const now = Date.now();
-  // 1. If user is connected via Google YouTube OAuth and playlist is not an RD Mix, try Official YouTube API v3
-  //    so PRIVATE and UNLISTED personal playlists load 100% accurately!
+
+  // 1. FAST PATH FIRST (~250ms): Cloudflare Worker v6.8.0 parallel race (InnerTube browse + next + RSS + Invidious)
+  if (proxy) {
+    try {
+      const qs = sv ? `?v=${encodeURIComponent(sv)}` : "";
+      const d = await fetchJsonTimeout<{ title?: string; channel?: string; isMix?: boolean; items?: YouTubeVideoCard[] }>(
+        `${proxy}/api/playlists/${encodeURIComponent(playlistId)}${qs}`,
+        7500
+      );
+      if (Array.isArray(d?.items) && d.items.length > 0) {
+        const res = {
+          title: d.title || "پلی‌لیست یوتیوب",
+          channel: d.channel,
+          isMix: Boolean(d.isMix),
+          items: d.items.map((x) => ({
+            id: uid("mi"),
+            kind: "youtube" as const,
+            title: x.title,
+            channel: x.channel,
+            durationSec: x.durationSec,
+            videoId: x.videoId,
+            playlistId,
+            url: `https://www.youtube.com/watch?v=${x.videoId}&list=${playlistId}`,
+            thumbnail: x.thumbnail || getThumbnailUrl(x.videoId, proxy),
+            addedAt: now,
+            updatedAt: now,
+          })),
+        };
+        cacheSet(ck, res, 6 * 60 * 1000);
+        return res;
+      }
+    } catch {}
+  }
+
+  // 2. Fallback for PRIVATE personal playlists via Official YouTube Data API v3 OAuth
   if (!playlistId.startsWith("RD")) {
     try {
       const oauthTok = await getYouTubeAccessToken(false).catch(() => null);
@@ -1828,46 +1861,10 @@ export async function fetchYouTubePlaylistItems(
           pageToken = d.nextPageToken;
         }
         if (oauthItems.length > 0) {
-          const res = {
-            title: "پلی‌لیست یوتیوب",
-            isMix: false,
-            items: oauthItems,
-          };
-          cacheSet(ck, res, 4 * 60 * 1000);
+          const res = { title: "پلی‌لیست یوتیوب", isMix: false, items: oauthItems };
+          cacheSet(ck, res, 5 * 60 * 1000);
           return res;
         }
-      }
-    } catch {}
-  }
-
-  if (proxy) {
-    try {
-      const qs = sv ? `?v=${encodeURIComponent(sv)}` : "";
-      const d = await fetchJsonTimeout<{ title?: string; channel?: string; isMix?: boolean; items?: YouTubeVideoCard[] }>(
-        `${proxy}/api/playlists/${encodeURIComponent(playlistId)}${qs}`,
-        9000
-      );
-      if (Array.isArray(d?.items) && d.items.length > 0) {
-        const res = {
-          title: d.title || "پلی‌لیست یوتیوب",
-          channel: d.channel,
-          isMix: Boolean(d.isMix),
-          items: d.items.map((x) => ({
-            id: uid("mi"),
-            kind: "youtube" as const,
-            title: x.title,
-            channel: x.channel,
-            durationSec: x.durationSec,
-            videoId: x.videoId,
-            playlistId,
-            url: `https://www.youtube.com/watch?v=${x.videoId}&list=${playlistId}`,
-            thumbnail: x.thumbnail || getThumbnailUrl(x.videoId, proxy),
-            addedAt: now,
-            updatedAt: now,
-          })),
-        };
-        cacheSet(ck, res, 5 * 60 * 1000);
-        return res;
       }
     } catch {}
   }

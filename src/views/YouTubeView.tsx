@@ -1192,6 +1192,7 @@ export const YouTubeView: React.FC = () => {
   const exportVideoNotesToVault = usePlannerStore((s) => s.exportVideoNotesToVault);
   const clearYouTubeHistory = usePlannerStore((s) => s.clearYouTubeHistory);
   const playMediaItem = usePlannerStore((s) => s.playMediaItem);
+  const setMediaQueue = usePlannerStore((s) => s.setMediaQueue);
   const addToast = usePlannerStore((s) => s.addToast);
 
   // Parse initial deep URL hash (`#youtube/watch/:vid`, `#youtube/channel/:cid`, `#youtube/:tab`)
@@ -2719,31 +2720,55 @@ export const YouTubeView: React.FC = () => {
   };
 
   const openYouTubePlaylist = async (playlistId: string, fallbackTitle?: string, startVideoId?: string) => {
+    const isMixId = /^(RD|RDMM|RDAMVM|RDTMAK|RDCLAK|RDEM)/.test(playlistId);
+    const cleanStartVid = startVideoId && /^[a-zA-Z0-9_-]{11}$/.test(startVideoId) ? startVideoId : "";
+
+    // INSTANT 0ms OPEN: if we already have `startVideoId`, start playing video #1 immediately while queue hydrates in background!
+    let optimisticOpened = false;
+    if (cleanStartVid) {
+      const now = Date.now();
+      const firstItem: MediaItem = {
+        id: `yt_${cleanStartVid}`,
+        kind: "youtube",
+        title: fallbackTitle || (isMixId ? "میکس یوتیوب" : "پلی‌لیست یوتیوب"),
+        channel: "",
+        videoId: cleanStartVid,
+        playlistId,
+        url: `https://www.youtube.com/watch?v=${cleanStartVid}&list=${playlistId}`,
+        thumbnail: getFastThumbnailUrl(cleanStartVid, "direct", data.settings.ytProxyUrl, true),
+        addedAt: now,
+        updatedAt: now,
+      };
+      setYtQueue({
+        playlistId,
+        isMix: isMixId,
+        title: fallbackTitle || (isMixId ? "میکس یوتیوب" : "پلی‌لیست یوتیوب"),
+        items: [firstItem],
+      });
+      openWatchVideo(firstItem, true, true);
+      optimisticOpened = true;
+    }
+
     setLoadingMix(true);
     try {
-      const isMixId = /^(RD|RDMM|RDAMVM|RDTMAK|RDCLAK|RDEM)/.test(playlistId);
-      let pl = isMixId
-        ? await fetchYouTubeMix(playlistId, startVideoId, data.settings.ytProxyUrl)
-        : await fetchYouTubePlaylistItems(playlistId, data.settings.ytProxyUrl, startVideoId);
-      if ((!pl || !pl.items.length) && !isMixId) {
-        const tok = await getYouTubeAccessToken(false).catch(() => null);
-        if (tok) {
-          const oauthItems = await fetchYouTubeOAuthPlaylistItems(playlistId, tok, data.settings.ytProxyUrl);
-          if (oauthItems.length > 0) {
-            pl = { title: fallbackTitle || "پلی‌لیست یوتیوب", items: oauthItems };
-          }
-        }
-      }
+      const pl = isMixId
+        ? await fetchYouTubeMix(playlistId, cleanStartVid || undefined, data.settings.ytProxyUrl)
+        : await fetchYouTubePlaylistItems(playlistId, data.settings.ytProxyUrl, cleanStartVid || undefined);
+
       if (pl && pl.items.length > 0) {
+        const finalTitle = pl.title || fallbackTitle || (isMixId ? "میکس یوتیوب" : "پلی‌لیست یوتیوب");
         setYtQueue({
           playlistId,
           isMix: Boolean(isMixId || pl.isMix),
-          title: pl.title || fallbackTitle || (isMixId ? "میکس یوتیوب" : "پلی‌لیست یوتیوب"),
+          title: finalTitle,
           items: pl.items,
         });
-        openWatchVideo(pl.items[0], true, true);
-      } else {
-        addToast("امکان باز کردن این پلی‌لیست وجود نداشت.", { type: "warn" });
+        setMediaQueue(pl.items);
+        if (!optimisticOpened) {
+          openWatchVideo(pl.items[0], true, true);
+        }
+      } else if (!optimisticOpened) {
+        addToast("این پلی‌لیست در دسترس نیست یا خصوصی است.", { type: "warn" });
       }
     } finally {
       setLoadingMix(false);
@@ -3017,6 +3042,18 @@ export const YouTubeView: React.FC = () => {
   const currentVideoNotes = watchItem?.videoId ? data.youtubeVideoNotes?.[watchItem.videoId] || [] : [];
 
   // Compute Next & Previous Video for Auto-Next, Player Buttons & Always-On-Top PiP!
+  // Keep global mediaPlayer.activeQueue synced so Prev/Next work instantly in GlobalMediaBar & Lock Screen!
+  useEffect(() => {
+    if (ytQueue?.items?.length) {
+      setMediaQueue(ytQueue.items);
+    } else if (mergedRelated.length > 0 && watchItem) {
+      setMediaQueue([
+        watchItem,
+        ...mergedRelated.slice(0, 20).map((rv) => videoCardToMediaItem(rv, data.settings.ytProxyUrl)),
+      ]);
+    }
+  }, [ytQueue, mergedRelated, watchItem, data.settings.ytProxyUrl, setMediaQueue]);
+
   const nextCandidate = useMemo<{ type: "queue"; item: MediaItem } | { type: "card"; card: YouTubeVideoCard } | null>(() => {
     if (ytQueue && watchItem) {
       const idx = ytQueue.items.findIndex((x) => x.videoId === watchItem.videoId);
@@ -3359,7 +3396,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v6.7.0)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v6.8.0)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"

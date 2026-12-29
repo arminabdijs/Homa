@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v6.7.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v6.8.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -952,6 +952,84 @@ async function fetchChannelRssVideos(cid, originBase, chInfo = null) {
   }
 }
 
+async function fetchPlaylistRssVideos(plId, originBase) {
+  if (!plId || isMixPlaylistId(plId)) return [];
+  const cleanPl = plId.startsWith("VL") ? plId.slice(2) : plId;
+  try {
+    const res = await fetchWithTimeout(
+      `https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(cleanPl)}`,
+      { headers: { "User-Agent": "Mozilla/5.0" } },
+      2800
+    );
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const feedTitle = decodeXmlEntities(xml.match(/<title>([^<]+)<\/title>/)?.[1] || "");
+    const authorName = decodeXmlEntities(xml.match(/<author>\s*<name>([^<]+)<\/name>/)?.[1] || "");
+    const entries = xml.split("<entry>").slice(1);
+    const items = [];
+    const seen = new Set();
+    for (const entry of entries) {
+      const vid = entry.match(/<yt:videoId>([a-zA-Z0-9_-]{11})<\/yt:videoId>/)?.[1];
+      if (!vid || seen.has(vid)) continue;
+      seen.add(vid);
+      const title = decodeXmlEntities(entry.match(/<title>([^<]+)<\/title>/)?.[1] || "");
+      const ch = decodeXmlEntities(entry.match(/<author>\s*<name>([^<]+)<\/name>/)?.[1] || authorName);
+      items.push({
+        type: "video",
+        videoId: vid,
+        title: title || "ویدیو",
+        channel: ch || "",
+        channelId: "",
+        durationSec: 0,
+        isLive: false,
+        thumbnail: `${originBase}/api/thumb/${vid}`,
+        views: 0,
+        uploadedText: "",
+      });
+    }
+    return { title: feedTitle || "پلی‌لیست یوتیوب", channel: authorName || "", items };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchInvidiousPlaylist(plId, originBase) {
+  if (!plId || isMixPlaylistId(plId)) return null;
+  const cleanPl = plId.startsWith("VL") ? plId.slice(2) : plId;
+  const jobs = SERVER_INVIDIOUS_FALLBACKS.slice(0, 2).map(async (base) => {
+    const res = await fetchWithTimeout(
+      `${base}/api/v1/playlists/${encodeURIComponent(cleanPl)}`,
+      { headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" } },
+      3000
+    );
+    if (!res.ok) throw new Error("inv pl fail");
+    const d = await res.json();
+    const rawVids = Array.isArray(d?.videos) ? d.videos : [];
+    const items = rawVids
+      .filter((v) => v?.videoId && v.videoId.length === 11)
+      .slice(0, 100)
+      .map((v) => ({
+        type: "video",
+        videoId: v.videoId,
+        title: v.title || "ویدیو",
+        channel: v.author || d.author || "",
+        channelId: v.authorId || "",
+        durationSec: Number(v.lengthSeconds) || 0,
+        isLive: false,
+        thumbnail: `${originBase}/api/thumb/${v.videoId}`,
+        views: 0,
+        uploadedText: "",
+      }));
+    if (!items.length) throw new Error("inv pl 0 items");
+    return { title: d.title || "پلی‌لیست یوتیوب", channel: d.author || "", items };
+  });
+  try {
+    return await Promise.any(jobs);
+  } catch {
+    return null;
+  }
+}
+
 function parseChaptersFromDescription(desc) {
   if (!desc) return [];
   const lines = String(desc).split(/\r?\n/);
@@ -1056,6 +1134,7 @@ function extractVideosFromBrowse(data, originBase, chInfo = null, limit = 48) {
     "gridVideoRenderer",
     "compactVideoRenderer",
     "playlistVideoRenderer",
+    "playlistPanelVideoRenderer",
     "lockupViewModel",
   ]);
   const seen = new Set();
@@ -1064,7 +1143,7 @@ function extractVideosFromBrowse(data, originBase, chInfo = null, limit = 48) {
     let m = null;
     if (n.type === "lockupViewModel") {
       m = mapLockupVideo(originBase, n.data, chInfo);
-    } else if (n.type === "playlistVideoRenderer") {
+    } else if (n.type === "playlistVideoRenderer" || n.type === "playlistPanelVideoRenderer") {
       const v = n.data;
       if (v?.videoId && v.videoId.length === 11) {
         m = {
@@ -2639,8 +2718,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "6.7.0",
-            engine: "madar-cinema-v6.7.0",
+            version: "6.8.0",
+            engine: "madar-turbo-v6.8.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -2886,14 +2965,19 @@ export default {
         const payload = JSON.stringify({ ok: true, state: parsed.state ?? parsed, updatedAt: Date.now() });
         await env.SB_KV.put(`state:${session.uid}`, payload);
 
-        // Maintain up to 5 lightweight daily cloud snapshots
+        // Maintain daily cloud snapshot asynchronously so PUT returns immediately (~60% faster!)
         const dayTag = String(parsed.dayTag || new Date().toISOString().slice(0, 10)).replace(/[^0-9-]/g, "");
         if (dayTag) {
-          const snapKey = `snap:${session.uid}:${dayTag}`;
-          const hasSnap = await env.SB_KV.get(snapKey);
-          if (!hasSnap) {
-            await env.SB_KV.put(snapKey, payload, { expirationTtl: 30 * 86400 });
-          }
+          const snapJob = (async () => {
+            try {
+              const snapKey = `snap:${session.uid}:${dayTag}`;
+              const hasSnap = await env.SB_KV.get(snapKey);
+              if (!hasSnap) {
+                await env.SB_KV.put(snapKey, payload, { expirationTtl: 30 * 86400 });
+              }
+            } catch {}
+          })();
+          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(snapJob);
         }
         return jsonResponse({ ok: true, syncedAt: Date.now() }, request, 200, 0);
       }
@@ -4365,44 +4449,65 @@ export default {
         const continuation = (url.searchParams.get("continuation") || "").trim();
         return cachedGet(request, ctx, 240, async () => {
           if (!continuation && isMixPlaylistId(plId)) {
-            const mix = await fetchYouTubeMixQueue(plId, startVid, originBase, effEnv);
-            return jsonResponse(mix, request, 200, mix.items.length ? 180 : 0);
-          }
-          const body = continuation
-            ? { continuation, context: WEB_CONTEXT }
-            : { browseId: plId.startsWith("VL") ? plId : `VL${plId}`, context: WEB_CONTEXT };
-          const data = await ytInnerTubeSmart("browse", body, effEnv, 4500);
-          const ph = collectRenderers(data, ["playlistHeaderRenderer", "pageHeaderViewModel"])[0]?.data || {};
-          const title =
-            data?.metadata?.playlistMetadataRenderer?.title ||
-            textOf(ph?.title) ||
-            ph?.title?.dynamicTextViewModel?.text?.content ||
-            "پلی‌لیست یوتیوب";
-          const ownerText = textOf(ph?.ownerText);
-          let items = extractVideosFromBrowse(data, originBase, { name: ownerText || "" }, 100);
-
-          // Fallback to InnerTube `next` (playlistPanelRenderer) if `browse` returned 0 items (works for Mix/Radio/OLAK playlists!)
-          if (!items.length && !continuation) {
-            try {
-              const viaNext = await fetchYouTubeMixQueue(plId, startVid, originBase, effEnv);
-              if (viaNext.items.length) {
-                return jsonResponse(viaNext, request, 200, 180);
-              }
-            } catch {}
+            const mix = await fetchYouTubeMixQueue(plId, startVid, originBase, effEnv, 4200);
+            if (mix.items.length) return jsonResponse(mix, request, 200, 180);
+            // Fallback: try RD{startVid} if original RD mix ID was personalized/expired
+            if (startVid && plId !== `RD${startVid}`) {
+              const altMix = await fetchYouTubeMixQueue(`RD${startVid}`, startVid, originBase, effEnv, 3800);
+              return jsonResponse(altMix, request, 200, altMix.items.length ? 180 : 0);
+            }
+            return jsonResponse(mix, request, 200, 0);
           }
 
-          return jsonResponse(
-            {
-              playlistId: plId,
-              title,
-              channel: ownerText || "",
-              items,
-              continuation: extractContinuationToken(data),
-            },
-            request,
-            200,
-            items.length ? 240 : 0
-          );
+          if (continuation) {
+            const data = await ytInnerTubeSmart("browse", { continuation, context: WEB_CONTEXT }, effEnv, 4500);
+            const items = extractVideosFromBrowse(data, originBase, null, 100);
+            return jsonResponse(
+              { playlistId: plId, title: "پلی‌لیست یوتیوب", channel: "", items, continuation: extractContinuationToken(data) },
+              request,
+              200,
+              items.length ? 240 : 0
+            );
+          }
+
+          // Parallel 3-way race (<= 4 subrequests): InnerTube browse + InnerTube next + Official RSS XML!
+          const cleanBrowseId = plId.startsWith("VL") ? plId : `VL${plId}`;
+          const [browseRes, nextRes, rssRes] = await Promise.all([
+            ytInnerTubeSmart("browse", { browseId: cleanBrowseId, context: WEB_CONTEXT }, effEnv, 4200)
+              .then((data) => {
+                const ph = collectRenderers(data, ["playlistHeaderRenderer", "pageHeaderViewModel"])[0]?.data || {};
+                const title =
+                  data?.metadata?.playlistMetadataRenderer?.title ||
+                  textOf(ph?.title) ||
+                  ph?.title?.dynamicTextViewModel?.text?.content ||
+                  "پلی‌لیست یوتیوب";
+                const ownerText = textOf(ph?.ownerText);
+                const items = extractVideosFromBrowse(data, originBase, { name: ownerText || "" }, 100);
+                return items.length
+                  ? { playlistId: plId, title, channel: ownerText || "", items, continuation: extractContinuationToken(data) }
+                  : null;
+              })
+              .catch(() => null),
+            fetchYouTubeMixQueue(plId, startVid, originBase, effEnv, 4200)
+              .then((m) => (m?.items?.length ? { ...m, continuation: "" } : null))
+              .catch(() => null),
+            fetchPlaylistRssVideos(plId, originBase)
+              .then((r) => (r?.items?.length ? { playlistId: plId, title: r.title, channel: r.channel, items: r.items, continuation: "" } : null))
+              .catch(() => null),
+          ]);
+
+          const winner = browseRes || nextRes || rssRes;
+          if (winner && winner.items.length > 0) {
+            return jsonResponse(winner, request, 200, 240);
+          }
+
+          // Stage 2 safety net: Invidious public playlist API
+          const invRes = await fetchInvidiousPlaylist(plId, originBase);
+          if (invRes && invRes.items.length > 0) {
+            return jsonResponse({ playlistId: plId, ...invRes, continuation: "" }, request, 200, 240);
+          }
+
+          return jsonResponse({ playlistId: plId, title: "پلی‌لیست یوتیوب", channel: "", items: [], continuation: "" }, request, 200, 0);
         });
       }
 

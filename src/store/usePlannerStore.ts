@@ -41,6 +41,7 @@ import {
   normalizeState,
   parseQuickCapture,
   persistStateDebounced,
+  persistStateDebounced,
   persistStateLocally,
   uid,
 } from "../lib/storage";
@@ -98,6 +99,7 @@ function loadTimerSnapshot(fallbackPomoSec: number): Partial<TimerState> | null 
 export interface MediaPlayerState {
   activePlaylistId: string | null;
   activeItem: MediaItem | null;
+  activeQueue: MediaItem[];
   playing: boolean;
   audioOnly: boolean;
   shuffle: boolean;
@@ -362,6 +364,7 @@ interface PlannerStore {
   ) => Promise<SavedYouTubePlaylist | null>;
 
   playMediaItem: (item: MediaItem, playlistId?: string | null, opts?: { audioOnly?: boolean }) => void;
+  setMediaQueue: (items: MediaItem[]) => void;
   playNextMedia: () => void;
   playPrevMedia: () => void;
   setMediaPlaying: (playing: boolean) => void;
@@ -408,7 +411,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       : get().undoStack;
 
     set({ data: next, undoStack });
-    persistStateLocally(next);
+    persistStateDebounced(next, 600);
     if (opts.sync !== false) {
       scheduleUniversalPush();
       scheduleGooglePush();
@@ -506,6 +509,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     mediaPlayer: {
       activePlaylistId: null,
       activeItem: null,
+      activeQueue: [],
       playing: false,
       audioOnly: false,
       shuffle: false,
@@ -1914,28 +1918,40 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
     recordVideoWatchProgress(videoId, progressSec, durationSec) {
       if (!videoId || !Number.isFinite(progressSec)) return;
-      const cur = get().data.youtubeWatchProgress?.[videoId];
+      const prevData = get().data;
+      const cur = prevData.youtubeWatchProgress?.[videoId];
       const cleanProg = Math.max(0, Math.floor(progressSec));
       const cleanDur = Math.max(0, Math.floor(durationSec || cur?.durationSec || 0));
       const pct = cleanDur > 0 ? Math.min(100, Math.max(cleanProg > 0 ? 1 : 0, Math.round((cleanProg / cleanDur) * 100))) : cur?.percentWatched || 0;
       const completed = cleanDur > 20 && pct >= 90;
+      const completionChanged = Boolean(cur?.completed) !== completed;
       // Skip redundant writes (< 10s delta unless completion flipped) to keep 60fps playback silky smooth!
-      if (cur && Math.abs(cur.progressSec - cleanProg) < 10 && (cur.durationSec || 0) === cleanDur && Boolean(cur.completed) === completed) return;
+      if (cur && Math.abs(cur.progressSec - cleanProg) < 10 && (cur.durationSec || 0) === cleanDur && !completionChanged) return;
 
-      commit((d) => {
-        if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
-        const prev = d.youtubeWatchProgress[videoId];
-        const entry: VideoWatchProgress = {
-          videoId,
-          progressSec: cleanProg,
-          durationSec: cleanDur,
-          percentWatched: completed ? 100 : pct,
-          watchedAt: Date.now(),
-          completed: completed || Boolean(prev?.completed),
-          fromYouTubeImport: prev?.fromYouTubeImport,
-        };
-        d.youtubeWatchProgress[videoId] = entry;
-      });
+      const now = Date.now();
+      const next: PlannerState = {
+        ...prevData,
+        updatedAt: now,
+        youtubeWatchProgress: {
+          ...(prevData.youtubeWatchProgress || {}),
+          [videoId]: {
+            videoId,
+            progressSec: cleanProg,
+            durationSec: cleanDur,
+            percentWatched: pct,
+            watchedAt: now,
+            completed: completed || Boolean(cur?.completed),
+            fromYouTubeImport: cur?.fromYouTubeImport,
+          },
+        },
+      };
+      set({ data: next });
+      persistStateDebounced(next, 900);
+      // Sync to cloud immediately on completion or every >= 45s (eliminates 10s KV spam!)
+      if (completionChanged || !cur || now - (cur.watchedAt || 0) >= 45000) {
+        scheduleUniversalPush();
+        scheduleGooglePush();
+      }
     },
 
     importTakeoutHistory(entries) {
@@ -2423,6 +2439,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
 
 
+    setMediaQueue(items) {
+      const clean = Array.isArray(items) ? items.filter((x) => Boolean(x?.id)) : [];
+      set((s) => ({ mediaPlayer: { ...s.mediaPlayer, activeQueue: clean } }));
+    },
+
     playMediaItem(item, playlistId = null, opts = {}) {
       const isAudioOnly =
         opts.audioOnly !== undefined
@@ -2442,75 +2463,116 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           duration: item.durationSec || 0,
         },
       }));
+
+      // Single fast shallow update (replaces TWO full `structuredClone` + synchronous localStorage writes!)
       if (item.kind === "youtube") {
-        get().recordYouTubeHistory(item);
+        const prevData = get().data;
+        const now = Date.now();
+        const keyMatch = (x: MediaItem) => (item.videoId ? x.videoId === item.videoId : x.id === item.id);
+        const existingHist = prevData.youtubeHistory.find(keyMatch);
+        const mergedHistItem: MediaItem = {
+          ...item,
+          notes: item.notes ?? existingHist?.notes ?? "",
+          updatedAt: now,
+        };
+        const nextHistory = [mergedHistItem, ...prevData.youtubeHistory.filter((x) => !keyMatch(x))].slice(0, 300);
+
+        let nextProgress = prevData.youtubeWatchProgress || {};
+        let nextSubs = prevData.youtubeSubscriptions || [];
         if (item.videoId) {
           const vid = item.videoId;
-          const now = Date.now();
-          commit((d) => {
-            if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
-            const prev = d.youtubeWatchProgress[vid];
-            d.youtubeWatchProgress[vid] = {
+          const prevProg = nextProgress[vid];
+          nextProgress = {
+            ...nextProgress,
+            [vid]: {
               videoId: vid,
-              progressSec: prev?.progressSec || 1,
-              durationSec: item.durationSec || prev?.durationSec || 0,
+              progressSec: prevProg?.progressSec || 1,
+              durationSec: item.durationSec || prevProg?.durationSec || 0,
               watchedAt: now,
-              completed: Boolean(prev?.completed),
-              fromYouTubeImport: prev?.fromYouTubeImport,
-            };
-            // Auto-clear "new upload" badge on any subscribed channel whose new video is now being watched!
-            const chLower = (item.channel || "").trim().toLowerCase();
-            d.youtubeSubscriptions = (d.youtubeSubscriptions || []).map((sub) => {
+              completed: Boolean(prevProg?.completed),
+              fromYouTubeImport: prevProg?.fromYouTubeImport,
+            },
+          };
+          const chLower = (item.channel || "").trim().toLowerCase();
+          if (nextSubs.some((sub) => sub.latestVideoId === vid || (chLower && sub.hasNewContent && sub.name.trim().toLowerCase() === chLower))) {
+            nextSubs = nextSubs.map((sub) => {
               const matchesVid = sub.latestVideoId === vid;
               const matchesCh = chLower && sub.name.trim().toLowerCase() === chLower && sub.hasNewContent;
               if (matchesVid || matchesCh) {
-                return {
-                  ...sub,
-                  lastSeenVideoId: sub.latestVideoId || vid,
-                  hasNewContent: false,
-                  newCount: 0,
-                };
+                return { ...sub, lastSeenVideoId: sub.latestVideoId || vid, hasNewContent: false, newCount: 0 };
               }
               return sub;
             });
-          });
+          }
         }
+
+        const nextData: PlannerState = {
+          ...prevData,
+          updatedAt: now,
+          youtubeHistory: nextHistory,
+          youtubeWatchProgress: nextProgress,
+          youtubeSubscriptions: nextSubs,
+        };
+        set({ data: nextData });
+        persistStateDebounced(nextData, 700);
+        scheduleUniversalPush();
+        scheduleGooglePush();
       }
     },
 
     playNextMedia() {
       const { mediaPlayer, data } = get();
-      if (!mediaPlayer.activePlaylistId || !mediaPlayer.activeItem) return;
-      const pl = data.playlists.find((p) => p.id === mediaPlayer.activePlaylistId);
-      if (!pl || !pl.items.length) return;
+      if (!mediaPlayer.activeItem) return;
+      const pl = mediaPlayer.activePlaylistId
+        ? data.playlists.find((p) => p.id === mediaPlayer.activePlaylistId)
+        : null;
+      const list: MediaItem[] = pl?.items?.length
+        ? pl.items
+        : mediaPlayer.activeQueue?.length
+        ? mediaPlayer.activeQueue
+        : data.youtubeHistory?.length
+        ? data.youtubeHistory
+        : [];
+      if (!list.length) return;
       if (mediaPlayer.repeat === "one") {
         set((s) => ({ mediaPlayer: { ...s.mediaPlayer, currentTime: 0, playing: true } }));
         return;
       }
-      const curIdx = pl.items.findIndex((x) => x.id === mediaPlayer.activeItem?.id);
-      let nextIdx = curIdx + 1;
-      if (mediaPlayer.shuffle && pl.items.length > 1) {
+      const curItem = mediaPlayer.activeItem;
+      const curIdx = list.findIndex((x) => (curItem.videoId ? x.videoId === curItem.videoId : x.id === curItem.id));
+      let nextIdx = curIdx >= 0 ? curIdx + 1 : 0;
+      if (mediaPlayer.shuffle && list.length > 1) {
         do {
-          nextIdx = Math.floor(Math.random() * pl.items.length);
+          nextIdx = Math.floor(Math.random() * list.length);
         } while (nextIdx === curIdx);
-      } else if (nextIdx >= pl.items.length) {
+      } else if (nextIdx >= list.length) {
         if (mediaPlayer.repeat === "all") nextIdx = 0;
         else {
           set((s) => ({ mediaPlayer: { ...s.mediaPlayer, playing: false } }));
           return;
         }
       }
-      get().playMediaItem(pl.items[nextIdx], pl.id);
+      get().playMediaItem(list[nextIdx], pl ? pl.id : null);
     },
 
     playPrevMedia() {
       const { mediaPlayer, data } = get();
-      if (!mediaPlayer.activePlaylistId || !mediaPlayer.activeItem) return;
-      const pl = data.playlists.find((p) => p.id === mediaPlayer.activePlaylistId);
-      if (!pl || !pl.items.length) return;
-      const curIdx = pl.items.findIndex((x) => x.id === mediaPlayer.activeItem?.id);
-      const prevIdx = curIdx > 0 ? curIdx - 1 : pl.items.length - 1;
-      get().playMediaItem(pl.items[prevIdx], pl.id);
+      if (!mediaPlayer.activeItem) return;
+      const pl = mediaPlayer.activePlaylistId
+        ? data.playlists.find((p) => p.id === mediaPlayer.activePlaylistId)
+        : null;
+      const list: MediaItem[] = pl?.items?.length
+        ? pl.items
+        : mediaPlayer.activeQueue?.length
+        ? mediaPlayer.activeQueue
+        : data.youtubeHistory?.length
+        ? data.youtubeHistory
+        : [];
+      if (!list.length) return;
+      const curItem = mediaPlayer.activeItem;
+      const curIdx = list.findIndex((x) => (curItem.videoId ? x.videoId === curItem.videoId : x.id === curItem.id));
+      const prevIdx = curIdx > 0 ? curIdx - 1 : list.length - 1;
+      get().playMediaItem(list[prevIdx], pl ? pl.id : null);
     },
 
     setMediaPlaying: (playing) => set((s) => ({ mediaPlayer: { ...s.mediaPlayer, playing } })),
