@@ -830,6 +830,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   loopARef.current = loopA;
   loopBRef.current = loopB;
 
+  const isMobileTouchDevice =
+    typeof window !== "undefined" &&
+    (Boolean(window.matchMedia?.("(pointer: coarse)").matches) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || ""));
+  const startEmbedMuted = isMobileTouchDevice;
   const ytMode: YouTubeEngineMode = ytModeSetting || "direct";
   const wantRelayStream = ytMode === "proxy" || (Boolean(item.videoId) && forceRelayForVid === item.videoId);
   const posterThumb = item.videoId
@@ -1071,7 +1075,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           thumbnail: posterThumb,
           qualities: [],
           related: [],
-          embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current),
+          embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, undefined, startEmbedMuted),
         });
         setLoading(false);
         return;
@@ -1140,7 +1144,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               thumbnail: posterThumb,
               qualities: [],
               related: [],
-              embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current),
+              embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, resumeStartRef.current, undefined, startEmbedMuted),
             });
           }
         })
@@ -1155,9 +1159,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     autoRelayAttemptedRef.current = false;
     setForceRelayForVid(null);
     setRelayBypassing(false);
-    setAutoplayMutedFallback(false);
+    setAutoplayMutedFallback(startEmbedMuted && !muted);
     if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
-  }, [item.videoId]);
+  }, [item.videoId, startEmbedMuted]);
 
   const pickBestSubtitleTrack = (tracks: YouTubeSubtitleTrack[], targetLang: string): YouTubeSubtitleTrack | null => {
     if (!tracks.length) return null;
@@ -1300,10 +1304,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       item.videoId,
       item.playlistId,
       true,
-      resumeStartRef.current
+      resumeStartRef.current,
+      undefined,
+      startEmbedMuted
     );
     return `${base}&widgetid=${widgetIdRef.current}`;
-  }, [useOfficialEmbed, item.videoId, item.playlistId, reloadTick, pipActive]);
+  }, [useOfficialEmbed, item.videoId, item.playlistId, reloadTick, pipActive, startEmbedMuted]);
 
   // =========================================================================
   // TWO-WAY YOUTUBE POSTMESSAGE BRIDGE + 4-SIGNAL AD DETECTOR + HISTORY SYNC
@@ -1318,6 +1324,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     let lockedQualityApplied = false;
     let bestCascadeCodeLocal = "hd1080";
     let lastHandledStateLocal = -99;
+    let lastPlayingCurLocal = -1;
+    let playingConfirmedTicks = 0;
 
     const sendHandshake = () => {
       const win = ytIframeRef.current?.contentWindow;
@@ -1358,14 +1366,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (msg.event === "onReady") {
         setYtBridgeReady(true);
         setYtIframeLoaded(true);
-        if (muted) sendYtCommand("mute");
+        if (muted || startEmbedMuted) sendYtCommand("mute");
         if (mpPlaybackRate && mpPlaybackRate !== 1) {
           sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
         }
+        // Let URL `autoplay=1` boot natively without fighting a duplicate `playVideo()` during `start=N` seek!
+        // Only nudge after 1100ms if player is STILL unstarted (-1) or cued (5).
         if (mpPlayingRef.current) {
-          sendYtCommand("playVideo");
-          // If mobile Chrome/Safari blocks unmuted autoplay (stays at -1 or 5 after 950ms),
-          // automatically start muted so the video ALWAYS plays immediately, with a 1-tap unmute pill!
           if (autoplayFallbackTimerRef.current) window.clearTimeout(autoplayFallbackTimerRef.current);
           autoplayFallbackTimerRef.current = window.setTimeout(() => {
             autoplayFallbackTimerRef.current = null;
@@ -1373,15 +1380,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               mpPlayingRef.current &&
               !hasRealStartedLocal &&
               !adActiveRef.current &&
-              stateRef.current !== 1 &&
-              stateRef.current !== 3 &&
-              stateRef.current !== 2
+              (stateRef.current === -1 || stateRef.current === 5)
             ) {
               sendYtCommand("mute");
               sendYtCommand("playVideo");
               setAutoplayMutedFallback(true);
             }
-          }, 950);
+          }, 1100);
         }
         return;
       }
@@ -1449,7 +1454,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setEmbedErrorCode(null);
           setAutoNextCountdown(null);
           setMediaPlaying(true);
-          if (!adActiveRef.current && (confirmedMainVidLocal || curTimeRef.current > 0.25)) {
+          if (!adActiveRef.current && confirmedMainVidLocal) {
             markRealVideoStarted();
           }
         } else if (st === 2) {
@@ -1588,53 +1593,78 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
 
         if (reportedCur >= 0) {
-          const prevCur = curTimeRef.current;
-          curTimeRef.current = reportedCur;
-          curTimeUpdatedAtRef.current = performance.now();
-          if (hasRealStartedLocal && reportedCur > 1) {
-            lastMainTimeRef.current = reportedCur;
-          }
-          if (reportedCur > 0.18 && !isShortAdDuration && (pState === 1 || reportedCur > prevCur + 0.08)) {
-            confirmedMainVidLocal = true;
-            setStalledBlackScreen(false);
-            markRealVideoStarted();
-          }
-          if (reportedCur > prevCur + 0.12 && resumeWatchdogRef.current) {
-            window.clearTimeout(resumeWatchdogRef.current);
-            resumeWatchdogRef.current = null;
-          }
-          if (info.currentTime > prevCur + 0.08 && info.playerState !== 2 && info.playerState !== 0) {
-            stateRef.current = 1;
-            setYtPlayerState(1);
-            stopBuffering();
-            if (!mpPlayingRef.current) setMediaPlaying(true);
-            if (!lockedQualityApplied && hasRealStartedLocal && bestCascadeCodeLocal && info.currentTime > (resumeStartRef.current || 0) + 1.5) {
-              lockedQualityApplied = true;
-              sendYtCommand("setPlaybackQuality", [bestCascadeCodeLocal]);
+          // Ignore transient `0:00` jitter emitted by YouTube while seeking to `start=N` before real playback begins!
+          const isTransientStartZero =
+            !hasRealStartedLocal && resumeStartRef.current > 5 && reportedCur < 1 && pState !== 1;
+          if (!isTransientStartZero) {
+            const prevCur = curTimeRef.current;
+            const delta = reportedCur - prevCur;
+            curTimeRef.current = reportedCur;
+            curTimeUpdatedAtRef.current = performance.now();
+            if (hasRealStartedLocal && reportedCur > 1) {
+              lastMainTimeRef.current = reportedCur;
             }
-          }
 
-          const a = loopARef.current;
-          const b = loopBRef.current;
-          if (a !== null && b !== null && b > a + 0.5 && info.currentTime >= b) {
-            sendYtCommand("seekTo", [a, true]);
-          }
+            // ONLY confirm real playback when YouTube is genuinely in state 1 (PLAYING) AND advancing smoothly (NOT a 0 -> 326 seek jump!)
+            if (pState === 1 && !isShortAdDuration) {
+              const smoothAdvance =
+                lastPlayingCurLocal >= 0 &&
+                reportedCur > lastPlayingCurLocal + 0.1 &&
+                reportedCur - lastPlayingCurLocal < 3.5;
+              lastPlayingCurLocal = reportedCur;
+              playingConfirmedTicks++;
+              if (smoothAdvance || (playingConfirmedTicks >= 2 && reportedCur > 0.15)) {
+                confirmedMainVidLocal = true;
+                setStalledBlackScreen(false);
+                markRealVideoStarted();
+                stopBuffering();
+                if (!mpPlayingRef.current) setMediaPlaying(true);
+                if (
+                  !lockedQualityApplied &&
+                  bestCascadeCodeLocal &&
+                  reportedCur > (resumeStartRef.current || 0) + 1.8
+                ) {
+                  lockedQualityApplied = true;
+                  sendYtCommand("setPlaybackQuality", [bestCascadeCodeLocal]);
+                }
+              }
+            } else if (delta > 0.08 && delta < 2.2 && pState !== 2 && pState !== 0 && pState !== 5 && pState !== -1 && !isShortAdDuration) {
+              // Smooth real-time frame advance (0.08s..2.2s) even if playerState omitted on this tick
+              confirmedMainVidLocal = true;
+              setStalledBlackScreen(false);
+              markRealVideoStarted();
+              stateRef.current = 1;
+              setYtPlayerState(1);
+              stopBuffering();
+              if (!mpPlayingRef.current) setMediaPlaying(true);
+            }
 
-          const intSec = Math.floor(info.currentTime);
-          if (intSec !== lastUiTickSecRef.current) {
-            lastUiTickSecRef.current = intSec;
-            setMediaProgress(info.currentTime, durRef.current || item.durationSec || 0);
-          }
+            if (delta > 0.12 && delta < 3.5 && resumeWatchdogRef.current) {
+              window.clearTimeout(resumeWatchdogRef.current);
+              resumeWatchdogRef.current = null;
+            }
 
-          const now = Date.now();
-          const d = durRef.current || item.durationSec || 0;
-          if (item.videoId && info.currentTime >= 4.5 && lastSaveTs === 0) {
-            // Early 5-second confirmation ping so YouTube registers the view & resume % immediately!
-            lastSaveTs = now;
-            recordVideoWatchProgress(item.videoId, info.currentTime, d);
-          } else if (item.videoId && info.currentTime > 1.5 && now - lastSaveTs > 12000) {
-            lastSaveTs = now;
-            recordVideoWatchProgress(item.videoId, info.currentTime, d);
+            const a = loopARef.current;
+            const b = loopBRef.current;
+            if (a !== null && b !== null && b > a + 0.5 && reportedCur >= b) {
+              sendYtCommand("seekTo", [a, true]);
+            }
+
+            const intSec = Math.floor(reportedCur);
+            if (intSec !== lastUiTickSecRef.current) {
+              lastUiTickSecRef.current = intSec;
+              setMediaProgress(reportedCur, durRef.current || item.durationSec || 0);
+            }
+
+            const now = Date.now();
+            const d = durRef.current || item.durationSec || 0;
+            if (hasRealStartedLocal && item.videoId && reportedCur >= 4.5 && lastSaveTs === 0) {
+              lastSaveTs = now;
+              recordVideoWatchProgress(item.videoId, reportedCur, d);
+            } else if (hasRealStartedLocal && item.videoId && reportedCur > 1.5 && now - lastSaveTs > 12000) {
+              lastSaveTs = now;
+              recordVideoWatchProgress(item.videoId, reportedCur, d);
+            }
           }
         }
         if (typeof info.playerState === "number" && info.playerState !== lastHandledStateLocal) {
@@ -2150,6 +2180,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       // - If video hasn't started yet, tapping starts playback immediately
       // - Once playing: single tap toggles HUD (stays 4.5s) without pausing!
       if (isTouchInput) {
+        if (autoplayMutedFallback) {
+          setAutoplayMutedFallback(false);
+          setMuted(false);
+          sendYtCommand("unMute");
+          sendYtCommand("setVolume", [Math.round((mpVolume || 0.85) * 100)]);
+          bumpHud(4500);
+          return;
+        }
         if (hudVisibleRef.current && mpPlayingRef.current) {
           if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
           setHudVisible(false);
@@ -2644,7 +2682,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         )}
 
         {/* Sleek 1-Tap Unmute Pill ONLY if mobile browser forced muted autoplay */}
-        {autoplayMutedFallback && !isAdPlaying && !embedErrorCode && !pipActive && (
+        {autoplayMutedFallback && hasRealVideoStarted && !isAdPlaying && !embedErrorCode && !pipActive && (
           <button
             type="button"
             onClick={(e) => {
