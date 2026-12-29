@@ -917,10 +917,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [subOffsetSec, setSubOffsetSec] = useState<number>(0);
   const subFileInputRef = useRef<HTMLInputElement | null>(null);
   const [loadingSubCues, setLoadingSubCues] = useState(false);
+  const [nativeYtCcFallback, setNativeYtCcFallback] = useState(false);
+  const nativeYtCcFallbackRef = useRef(false);
+  nativeYtCcFallbackRef.current = nativeYtCcFallback;
 
   const updateSubtitlesEnabled = (next: boolean) => {
     setSubtitlesEnabled(next);
     try { localStorage.setItem(SUB_ENABLED_KEY, next ? "1" : "0"); } catch {}
+    if (!next) {
+      killYtNativeCaptions(true);
+    }
   };
 
   const updateTranslateLang = (lang: string) => {
@@ -1025,11 +1031,48 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     } catch {}
   };
 
-  // ALWAYS suppress YouTube's built-in captions so ONLY Madar's custom subtitle template renders!
-  const killYtNativeCaptions = () => {
+  // Suppress YouTube's built-in captions while Madar's custom subtitle template is active (or CC is OFF).
+  // Uses `track: {}` without permanently unloading the module so seamless fallback remains instant if YouTube blocks Worker IPs!
+  const killYtNativeCaptions = (forceUnload = false) => {
+    if (!forceUnload && nativeYtCcFallbackRef.current) return;
     sendYtCommand("setOption", ["captions", "track", {}]);
-    sendYtCommand("unloadModule", ["captions"]);
-    sendYtCommand("unloadModule", ["cc"]);
+    sendYtCommand("setOption", ["cc", "track", {}]);
+    if (forceUnload) {
+      setNativeYtCcFallback(false);
+      nativeYtCcFallbackRef.current = false;
+    }
+  };
+
+  // Automatic Seamless Fallback ONLY when YouTube blocks Cloudflare Worker (`exp=xpe` 0-byte gate):
+  // Uses the user's own browser IP inside the embedded iframe to display official YouTube captions + Persian auto-translate!
+  const enableYtNativeCaptionsFallback = (srcCode?: string, tlang?: string) => {
+    if (!useOfficialEmbed) return;
+    setNativeYtCcFallback(true);
+    nativeYtCcFallbackRef.current = true;
+    const cleanTlang = (tlang || "").trim();
+    const cleanSrc = (srcCode || "").trim();
+    const trackObj: Record<string, unknown> = {};
+    if (cleanSrc && cleanSrc !== "auto") {
+      trackObj.languageCode = cleanSrc;
+    } else if (cleanTlang && cleanTlang !== "off") {
+      trackObj.languageCode = cleanTlang;
+    } else {
+      trackObj.languageCode = "en";
+    }
+    if (cleanTlang && cleanTlang !== "off" && (!cleanSrc || cleanSrc === "auto" || !cleanSrc.toLowerCase().startsWith(cleanTlang.toLowerCase()))) {
+      trackObj.translationLanguage = { languageCode: cleanTlang };
+    }
+    const pushTrack = () => {
+      if (!nativeYtCcFallbackRef.current) return;
+      sendYtCommand("loadModule", ["captions"]);
+      sendYtCommand("loadModule", ["cc"]);
+      sendYtCommand("setOption", ["captions", "track", trackObj]);
+      sendYtCommand("setOption", ["captions", "reload", true]);
+      sendYtCommand("setOption", ["cc", "track", trackObj]);
+    };
+    pushTrack();
+    window.setTimeout(pushTrack, 350);
+    window.setTimeout(pushTrack, 1000);
   };
 
   const flashGesture = (g: "play" | "pause" | "-10" | "+10" | "-5" | "+5") => {
@@ -1477,7 +1520,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
           if (cancelled) return;
           if (cues.length > 0) {
-            killYtNativeCaptions();
+            killYtNativeCaptions(true);
             setSubtitleTracks([{
               code: "auto",
               label: "زیرنویس خودکار",
@@ -1488,6 +1531,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setSelectedSubCode("auto");
             setSubtitleCues(cues);
             setOriginalSubtitleCues(origCues);
+            setCaptionsFetched(true);
+          } else if (useOfficialEmbed) {
+            enableYtNativeCaptionsFallback(undefined, translateLang);
             setCaptionsFetched(true);
           }
         } finally {
@@ -1543,23 +1589,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       .then(async ([cues, origCues]) => {
         if (cancelled) return;
         if (cues.length > 0) {
-          killYtNativeCaptions();
+          killYtNativeCaptions(true);
           setSubtitleCues(cues);
           setOriginalSubtitleCues(origCues);
           return;
         }
-        // Multi-path Fallback: untranslated track -> Direct Worker transcript (vid-only) -> Browser-IP Invidious/Piped!
+        // Fast Non-Redundant Fallback: Worker already ran all server stages when `vid=` was present!
+        // Skip duplicate 20s Worker retries and jump straight to Browser-IP Invidious/Piped (~3.5s) -> YouTube Official Fallback!
         if (item.videoId) {
           let fbCues: SubtitleCue[] = [];
           let fbOrig: SubtitleCue[] = [];
-          if (isSubtitleTranslated && activeSubtitleTrack?.url && activeSubtitleTrack.url !== effectiveSubtitleUrl) {
-            const rawOrig = await fetchSubtitleCues(activeSubtitleTrack.url);
-            if (rawOrig.length && !cancelled) {
-              fbOrig = rawOrig;
-              fbCues = rawOrig;
-            }
-          }
-          if (!fbCues.length && !cancelled) {
+          if (!effectiveSubtitleUrl.includes("vid=") && !cancelled) {
             fbCues = await fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl);
           }
           if (!fbCues.length && !cancelled) {
@@ -1569,7 +1609,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
           if (cancelled) return;
           if (fbCues.length > 0) {
-            killYtNativeCaptions();
+            killYtNativeCaptions(true);
             setSubtitleCues(fbCues);
             setOriginalSubtitleCues(fbOrig);
             return;
@@ -1577,7 +1617,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
         setSubtitleCues([]);
         setOriginalSubtitleCues([]);
-        addToast("متن زیرنویس این ویدیو توسط یوتیوب محدود شده است؛ می‌توانید فایل .srt/.vtt بارگذاری کنید.", { type: "warn" });
+        if (useOfficialEmbed) {
+          enableYtNativeCaptionsFallback(activeSubtitleTrack?.code, translateLang);
+        } else {
+          addToast("متن زیرنویس این ویدیو توسط یوتیوب محدود شده است؛ می‌توانید فایل .srt/.vtt بارگذاری کنید.", { type: "warn" });
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingSubCues(false);
@@ -2882,6 +2926,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     }
 
+    if (useOfficialEmbed) {
+      enableYtNativeCaptionsFallback(undefined, translateLang);
+      setCaptionsFetched(true);
+      return;
+    }
     updateSubtitlesEnabled(false);
     addToast("زیرنویسی برای این ویدیو یافت نشد — می‌توانید از منوی زیرنویس فایل .srt/.vtt بارگذاری کنید.", { type: "warn" });
   };
@@ -3763,9 +3812,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       win.postMessage(JSON.stringify({ event: "listening", id: widgetIdRef.current, channel: "widget" }), "*");
                       win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: widgetIdRef.current }), "*");
                       win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: widgetIdRef.current }), "*");
-                      win.postMessage(JSON.stringify({ event: "command", func: "setOption", args: ["captions", "track", {}], id: widgetIdRef.current }), "*");
-                      win.postMessage(JSON.stringify({ event: "command", func: "unloadModule", args: ["captions"], id: widgetIdRef.current }), "*");
-                      win.postMessage(JSON.stringify({ event: "command", func: "unloadModule", args: ["cc"], id: widgetIdRef.current }), "*");
+                      if (!nativeYtCcFallbackRef.current) {
+                        win.postMessage(JSON.stringify({ event: "command", func: "setOption", args: ["captions", "track", {}], id: widgetIdRef.current }), "*");
+                      }
                     } catch {}
                   };
                   ping();
@@ -3774,6 +3823,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 style={
                   adPassThrough || startupBypassed
                     ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
+                    : nativeYtCcFallback && hasRealVideoStarted
+                    ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }
                     : {
                         position: "absolute",
                         left: 0,
@@ -4522,7 +4573,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 })
               ) : subtitleCues.length > 0 ? (
                 <div className="px-3.5 py-2.5 flex items-center justify-between text-[11px] text-ok font-bold">
-                  <span>زیرنویس فعال ({subtitleCues.length} خط)</span>
+                  <span>زیرنویس اختصاصی فعال ({subtitleCues.length} خط)</span>
+                  <Check className="w-4 h-4 shrink-0" />
+                </div>
+              ) : nativeYtCcFallback ? (
+                <div className="px-3.5 py-2.5 flex items-center justify-between text-[11px] text-accent font-bold">
+                  <span>زیرنویس رسمی یوتیوب (پشتیبان خودکار)</span>
                   <Check className="w-4 h-4 shrink-0" />
                 </div>
               ) : (

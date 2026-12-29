@@ -1,8 +1,8 @@
-// Madar Ultra-Fast PWA Service Worker (v14.9.0)
+// Madar Ultra-Fast PWA Service Worker (v14.10.0)
 // - Network-first for HTML so every refresh loads the latest version cleanly
 // - Cache-first for Vite content-hashed /assets/* (0ms instant load, zero wasted bandwidth)
 // - Strict pass-through for all external APIs, YouTube, Google & Cloudflare Worker
-const CACHE_NAME = "madar-shell-v14-9";
+const CACHE_NAME = "madar-shell-v14-10";
 const SHELL_ASSETS = ["./manifest.json", "./favicon.svg"];
 
 self.addEventListener("install", (event) => {
