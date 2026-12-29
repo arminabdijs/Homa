@@ -311,29 +311,32 @@ export const TodayView: React.FC = () => {
           </div>
         )}
 
-        {/* Interactive 7-Day Jalali Week Strip */}
-        <div className="flex items-center gap-2">
+        {/* Interactive 7-Day Jalali Week Strip (100% Crisp Responsive Mobile & Desktop!) */}
+        <div className="flex items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             title="هفته قبل"
+            aria-label="هفته قبل"
             onClick={() => shiftSelectedDate(-7)}
-            className="w-8 h-12 rounded-xl bg-app border border-line text-ink-3 hover:text-ink-1 hover:border-line-strong inline-flex items-center justify-center shrink-0 transition"
+            className="w-7 h-12 sm:w-8 sm:h-[58px] rounded-xl bg-app border border-line text-ink-3 hover:text-ink-1 hover:border-line-strong inline-flex items-center justify-center shrink-0 transition"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
 
-          <div className="flex-1 grid grid-cols-7 gap-1.5 overflow-x-auto">
-            {weekDays.map((d) => {
+          <div className="flex-1 min-w-0 grid grid-cols-7 gap-1 sm:gap-1.5">
+            {weekDays.map((d, idx) => {
               const selected = d.key === dateKey;
               const isTod = d.key === today;
               const dayScore = data.history[d.key] || 0;
+              const compactDayLabel = ["ش", "۱ش", "۲ش", "۳ش", "۴ش", "۵ش", "ج"][idx] || d.shortWeekday;
               return (
                 <button
                   key={d.key}
                   type="button"
+                  title={`${d.weekday} ${toFaDigits(d.day)} ${d.monthName}`}
                   onClick={() => setSelectedDate(d.key)}
                   className={clsx(
-                    "relative py-2 px-1 rounded-xl border flex flex-col items-center justify-center gap-0.5 transition",
+                    "relative min-w-0 py-2 sm:py-2.5 px-0.5 sm:px-1 rounded-xl border flex flex-col items-center justify-center gap-0.5 overflow-hidden transition",
                     selected
                       ? "bg-accent border-accent text-accent-fg shadow-md shadow-none"
                       : isTod
@@ -341,10 +344,11 @@ export const TodayView: React.FC = () => {
                       : "bg-app/70 border-line text-ink-2 hover:bg-surface-2 hover:text-ink-1"
                   )}
                 >
-                  <span className={clsx("text-[10.5px]", selected ? "text-accent-fg/85" : "text-ink-3")}>
-                    {d.weekday}
+                  <span className={clsx("text-[10px] sm:text-[11px] font-medium whitespace-nowrap truncate max-w-full", selected ? "text-accent-fg/90" : "text-ink-3")}>
+                    <span className="sm:hidden">{compactDayLabel}</span>
+                    <span className="hidden sm:inline">{d.weekday}</span>
                   </span>
-                  <span className="text-sm font-bold font-tnum leading-tight">{toFaDigits(d.day)}</span>
+                  <span className="text-[13px] sm:text-sm font-bold font-tnum leading-tight">{toFaDigits(d.day)}</span>
                   <span
                     className={clsx(
                       "w-1.5 h-1.5 rounded-full mt-0.5",
@@ -363,8 +367,9 @@ export const TodayView: React.FC = () => {
           <button
             type="button"
             title="هفته بعد"
+            aria-label="هفته بعد"
             onClick={() => shiftSelectedDate(7)}
-            className="w-8 h-12 rounded-xl bg-app border border-line text-ink-3 hover:text-ink-1 hover:border-line-strong inline-flex items-center justify-center shrink-0 transition"
+            className="w-7 h-12 sm:w-8 sm:h-[58px] rounded-xl bg-app border border-line text-ink-3 hover:text-ink-1 hover:border-line-strong inline-flex items-center justify-center shrink-0 transition"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>

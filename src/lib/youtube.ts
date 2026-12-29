@@ -1252,6 +1252,17 @@ export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> 
   }
 }
 
+export async function fetchDirectFallbackSubtitles(
+  videoId: string,
+  translateLang: string,
+  userProxyUrl?: string
+): Promise<SubtitleCue[]> {
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  if (!proxy || !videoId) return [];
+  const tlangParam = translateLang && translateLang !== "off" ? `&tlang=${encodeURIComponent(translateLang)}` : "";
+  return await fetchSubtitleCues(`${proxy}/api/subtitles?vid=${encodeURIComponent(videoId)}${tlangParam}`);
+}
+
 export async function fetchWatchDetails(
   videoId: string,
   userProxyUrl?: string,
@@ -1872,7 +1883,8 @@ export async function resolveYouTubePlayable(
   playlistId: string | undefined,
   mode: YouTubeEngineMode,
   userProxyUrl?: string,
-  bypassCache = false
+  bypassCache = false,
+  preferAudioOnly = false
 ): Promise<ResolvedYouTubeStream> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const embedUrl = buildDirectEmbedUrl(videoId, playlistId, true);
@@ -1890,7 +1902,7 @@ export async function resolveYouTubePlayable(
 
   if (mode === "direct") return baseFallback;
 
-  const ck = `stream:${videoId}:${proxy}`;
+  const ck = `stream:${videoId}:${proxy}:${preferAudioOnly ? "a" : "v"}`;
   if (!bypassCache) {
     const cached = cacheGet<ResolvedYouTubeStream>(ck);
     if (cached) return cached;
@@ -1900,8 +1912,8 @@ export async function resolveYouTubePlayable(
   if (proxy) {
     try {
       const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
-        `${proxy}/api/streams/${encodeURIComponent(videoId)}${bypassCache ? "?fresh=1" : ""}`,
-        4600
+        `${proxy}/api/streams/${encodeURIComponent(videoId)}?${new URLSearchParams({ ...(bypassCache ? { fresh: "1" } : {}), ...(preferAudioOnly ? { audio: "1" } : {}) }).toString()}`,
+        6500
       );
       if (d?.videoUrl || d?.audioUrl || d?.hlsUrl) {
         const out: ResolvedYouTubeStream = {
