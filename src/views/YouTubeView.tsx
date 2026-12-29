@@ -2351,7 +2351,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
     const reqKey = `${vid}|${watchRefreshNonce}`;
     if (watchMetaFetchedKeyRef.current === reqKey) return;
     let cancelled = false;
-    const delayMs = watchStartedVid === vid ? 0 : 1100;
+    const delayMs = watchStartedVid === vid ? 0 : 220;
     const metaDelayId = window.setTimeout(() => {
       if (cancelled) return;
       watchMetaFetchedKeyRef.current = reqKey;
@@ -2504,7 +2504,8 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
       setWatchStreamMeta(null);
       setWatchStartedVid("");
       setWatchItem(item);
-      playMediaItem(item, null, { audioOnly: false });
+      const keepLockAudio = Boolean(usePlannerStore.getState().mediaPlayer.audioOnly && (keepQueue || isHiddenRoute));
+      playMediaItem(item, null, { audioOnly: keepLockAudio });
       setPage("watch");
       setShowSendToFocus(false);
       if (pushHistory) pushNavEntry({ page: "watch", watchItem: item });
@@ -3457,7 +3458,7 @@ export const YouTubeView = memo<{ isHiddenRoute?: boolean }>(({ isHiddenRoute = 
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v7.3.0)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v7.4.0)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"

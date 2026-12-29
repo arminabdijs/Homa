@@ -34,7 +34,6 @@ import {
   VolumeX,
   WifiOff,
   X,
-  Youtube,
 } from "lucide-react";
 import clsx from "clsx";
 import type { MediaItem, YouTubeEngineMode } from "../../types/planner";
@@ -797,6 +796,25 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [osdBadge, setOsdBadge] = useState<string>("");
   const [boost2xActive, setBoost2xActive] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [relayFirstMode, setRelayFirstMode] = useState<boolean>(() => {
+    try { return localStorage.getItem("sb_yt_relay_first_v1") === "1"; } catch { return false; }
+  });
+  const toggleRelayFirstMode = () => {
+    setRelayFirstMode((prev) => {
+      const next = !prev;
+      try { localStorage.setItem("sb_yt_relay_first_v1", next ? "1" : "0"); } catch {}
+      if (next && item.kind === "youtube" && item.videoId) {
+        triggerRelayBypass("حالت پخش مستقل مدار (بدون یوتیوب و تبلیغ) فعال شد...");
+      } else if (!next && item.kind === "youtube" && item.videoId) {
+        const safeSec = Math.max(0, Math.floor(curTimeRef.current || 0));
+        resumeStartRef.current = safeSec;
+        setForceRelayForVid(null);
+        setMediaAudioOnly(false);
+        addToast("حالت پخش سریع استاندارد فعال شد.");
+      }
+      return next;
+    });
+  };
   const [forceRelayForVid, setForceRelayForVid] = useState<string | null>(null);
   const [relayRetryTick, setRelayRetryTick] = useState<number>(0);
   const [useNoCookieEmbed, setUseNoCookieEmbed] = useState<boolean>(false);
@@ -954,16 +972,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
     setMediaAudioOnly(true);
+    setMediaPlaying(true);
     if (item.kind === "youtube" && item.videoId) {
       autoRelayAttemptedRef.current = true;
+      relayOriginErrorRef.current = null;
       adActiveRef.current = false;
       setIsAdPlaying(false);
       setIsAdPaused(false);
       setEmbedErrorCode(null);
       setErrorMsg("");
+      setAltEmbedMirrorIdx(-1);
+      setPreferHls(false);
       setRelayBypassing(true);
       setForceRelayForVid(item.videoId);
-      addToast("حالت صوت پس‌زمینه و قفل صفحه فعال شد — حتی با قفل گوشی پخش ادامه می‌یابد.");
+      setRelayRetryTick((t) => t + 1);
+      addToast("در حال اتصال به پخش صوتی قفل صفحه (ادامه پخش با صفحه خاموش)...");
     }
   };
 
@@ -1081,8 +1104,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     noCookieTriedRef.current = false;
     setUseNoCookieEmbed(false);
     setAltEmbedMirrorIdx(-1);
-    setForceRelayForVid(null);
-    setRelayBypassing(false);
+    const keepNativeAudioOrRelay = Boolean(
+      item.kind === "youtube" && item.videoId && (usePlannerStore.getState().mediaPlayer.audioOnly || relayFirstMode)
+    );
+    if (keepNativeAudioOrRelay && item.videoId) {
+      setForceRelayForVid(item.videoId);
+      setRelayBypassing(true);
+    } else {
+      setForceRelayForVid(null);
+      setRelayBypassing(false);
+    }
     setAutoplayMutedFallback(startEmbedMuted && !muted && !userUnlockedAudioRef.current);
     if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
 
@@ -1246,7 +1277,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setSubtitleTracks(resolved.subtitles);
           setCaptionsFetched(true);
         }
-        if (resolved.hlsUrl) {
+        if (mpAudioOnly && (resolved.audioUrl || resolved.videoUrl)) {
+          setPreferHls(false);
+          setSelectedQualityUrl(resolved.audioUrl || resolved.videoUrl || "");
+        } else if (resolved.hlsUrl) {
           setPreferHls(true);
         } else if (resolved.qualities?.length) {
           const picked = pickBestQuality1080(resolved.qualities);
@@ -1275,7 +1309,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [forceRelayForVid, relayRetryTick, item.videoId, ytProxyUrl]);
+  }, [forceRelayForVid, relayRetryTick, mpAudioOnly, item.videoId, ytProxyUrl]);
 
   const pickBestSubtitleTrack = (tracks: YouTubeSubtitleTrack[], targetLang: string): YouTubeSubtitleTrack | null => {
     if (!tracks.length) return null;
@@ -1411,12 +1445,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const ytHasDirectVideo = Boolean(isYouTube && ytStream && (selectedQualityUrl || ytStream.videoUrl));
   const ytHasDirectAudio = Boolean(isYouTube && ytStream && (ytStream.audioUrl || ytStream.videoUrl));
 
+  // Lock-Screen Audio MUST use `<audio>` (never `<video>` which mobile OS pauses on screen lock!)
+  const useNativeYtAudio = Boolean(isYouTube && wantRelayStream && mpAudioOnly && (ytHasDirectAudio || ytHasHls));
+  const useHlsAudio = Boolean(useNativeYtAudio && ytHasHls && (!ytHasDirectAudio || preferHls));
   const useHlsPlayback = Boolean(
-    isYouTube && wantRelayStream && ytHasHls && (preferHls || !ytHasDirectVideo || (mpAudioOnly && !ytHasDirectAudio))
+    (isYouTube && wantRelayStream && !mpAudioOnly && ytHasHls && (preferHls || !ytHasDirectVideo)) || useHlsAudio
   );
-  const useNativeYtAudio = Boolean(isYouTube && wantRelayStream && mpAudioOnly && ytHasDirectAudio && !useHlsPlayback);
   const useNativeYtVideo = Boolean(
-    isYouTube && wantRelayStream && ((!mpAudioOnly && (ytHasDirectVideo || ytHasHls)) || useHlsPlayback)
+    isYouTube && wantRelayStream && !mpAudioOnly && (ytHasDirectVideo || ytHasHls)
   );
   const useOfficialEmbed = Boolean(
     isYouTube && !useNativeYtAudio && !useNativeYtVideo && Boolean(item.videoId)
@@ -1427,10 +1463,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const nativeSrc = isLocalOrDirectAudio || isLocalOrDirectVideo
     ? localUrl || ""
-    : useNativeYtAudio
-    ? ytStream?.audioUrl || ytStream?.videoUrl || ""
     : useHlsPlayback
     ? ""
+    : useNativeYtAudio
+    ? ytStream?.audioUrl || ytStream?.videoUrl || ""
     : selectedQualityUrl || ytStream?.videoUrl || "";
 
   // Persistent Warm YouTube Embed URL:
@@ -1483,13 +1519,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       } catch {}
     };
 
+    sendHandshake();
     const handshakeTimer = window.setInterval(() => {
       if (gotFirstMessage) {
         window.clearInterval(handshakeTimer);
         return;
       }
       sendHandshake();
-    }, 250);
+    }, 120);
 
     const onMessage = (ev: MessageEvent) => {
       if (!ev.origin || (!ev.origin.includes("youtube.com") && !ev.origin.includes("youtube-nocookie.com"))) return;
@@ -1534,7 +1571,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               }
               sendYtCommand("playVideo");
             }
-          }, 1600);
+          }, 850);
         }
         return;
       }
@@ -1997,7 +2034,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       hlsRef.current = null;
     }
     const hlsUrl = ytStream?.hlsUrl;
-    const videoEl = videoRef.current;
+    const videoEl: HTMLMediaElement | null = useHlsAudio ? audioRef.current : videoRef.current;
     if (!useHlsPlayback || !hlsUrl || !videoEl) return;
 
     let cancelled = false;
@@ -2086,7 +2123,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         hlsRef.current = null;
       }
     };
-  }, [useHlsPlayback, ytStream?.hlsUrl, ytStream?.videoUrl]);
+  }, [useHlsPlayback, useHlsAudio, ytStream?.hlsUrl, ytStream?.videoUrl]);
 
   const activeMediaEl = (): HTMLMediaElement | null => videoRef.current || audioRef.current;
 
@@ -2096,6 +2133,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       el.muted = muted;
       el.volume = muted ? 0 : mpVolume;
       el.playbackRate = mpPlaybackRate;
+      if (nativeSrc && mpPlaying && el.paused && el.readyState >= 2) {
+        el.play().catch(() => {});
+      }
     }
     if (useOfficialEmbed && ytBridgeReady && hasRealVideoStarted) {
       if (muted || autoplayMutedFallback) sendYtCommand("mute");
@@ -2173,14 +2213,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
         }, 2200);
       }
-    }, 2200);
+    }, 1400);
 
-    // 2. At 12s: only if truly stalled on network, show clean Retry / Relay inside Madar's curtain (still zero YouTube UI!)
+    // 2. At 7s: only if truly stalled on network, show clean Retry / Relay inside Madar's curtain (still zero YouTube UI!)
     stallTimerRef.current = window.setTimeout(() => {
       if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1) {
         setStalledBlackScreen(true);
       }
-    }, 12000);
+    }, 7000);
 
     return () => {
       window.clearTimeout(nudgeId);
@@ -2860,6 +2900,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (intSec !== lastUiTickSecRef.current) {
       lastUiTickSecRef.current = intSec;
       setMediaProgress(cur, dur);
+      try {
+        if ("mediaSession" in navigator && typeof navigator.mediaSession.setPositionState === "function" && Number.isFinite(dur) && dur > 0) {
+          navigator.mediaSession.setPositionState({
+            duration: dur,
+            playbackRate: el.playbackRate || 1,
+            position: Math.min(dur, Math.max(0, cur)),
+          });
+        }
+      } catch {}
       if (item.videoId && (intSec === 5 || (intSec > 2 && intSec % 10 === 0))) {
         recordVideoWatchProgress(item.videoId, cur, dur);
       }
@@ -3233,7 +3282,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </span>
               </div>
               <p className="text-xs text-ink-2 leading-6">
-                می‌توانید از سرور رله، پلیر جایگزین داخل برنامه یا پنجره پاپ‌آپ یوتیوب این ویدیو را تماشا کنید.
+                برای تماشای این ویدیو بدون خروج از مدار و بدون نیاز به ورود در یوتیوب، یکی از حالت‌های پخش مستقل زیر را بزنید:
               </p>
             </div>
             <div className="relative z-10 flex items-center flex-wrap justify-center gap-2 pt-1">
@@ -3276,21 +3325,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               {item.videoId && (
                 <button
                   type="button"
-                  onClick={() => {
-                    const w = 920;
-                    const h = 560;
-                    const left = Math.max(0, Math.round((window.screen.width - w) / 2));
-                    const top = Math.max(0, Math.round((window.screen.height - h) / 2));
-                    window.open(
-                      `https://www.youtube.com/watch?v=${item.videoId}`,
-                      "madar_yt_popup",
-                      `width=${w},height=${h},left=${left},top=${top},noopener,noreferrer`
-                    );
-                  }}
+                  onClick={() => setAltEmbedMirrorIdx(2)}
                   className="h-9 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 text-xs font-bold inline-flex items-center gap-1.5 transition"
                 >
-                  <Youtube className="w-3.5 h-3.5 text-red-500" />
-                  <span>پخش در پنجره پاپ‌آپ</span>
+                  <ShieldCheck className="w-3.5 h-3.5 text-accent" />
+                  <span>پلیر جایگزین ۲</span>
                 </button>
               )}
               {(onNextOverride || onEndedOverride) && (
@@ -3471,17 +3510,60 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             )}
             <audio
               ref={audioRef}
-              preload="metadata"
-              key={nativeSrc}
-              src={nativeSrc}
+              preload="auto"
+              playsInline
+              key={useHlsAudio ? `hls-aud:${ytStream?.hlsUrl}` : nativeSrc}
+              src={useHlsAudio ? undefined : nativeSrc || undefined}
               autoPlay={mpPlaying}
+              onLoadedMetadata={(e) => {
+                const el = e.currentTarget;
+                if (resumeStartRef.current > 2 && Math.abs(el.currentTime - resumeStartRef.current) > 2) {
+                  try { el.currentTime = resumeStartRef.current; } catch {}
+                }
+                el.volume = muted ? 0 : mpVolume;
+                el.playbackRate = mpPlaybackRate;
+                if (mpPlayingRef.current) {
+                  el.play().catch(() => {});
+                }
+              }}
+              onCanPlay={(e) => {
+                stopBuffering();
+                if (mpPlayingRef.current && e.currentTarget.paused) {
+                  e.currentTarget.play().catch(() => {});
+                }
+              }}
+              onPlaying={() => {
+                stopBuffering();
+                setMediaPlaying(true);
+              }}
+              onWaiting={() => startBuffering(12000)}
               onPlay={() => setMediaPlaying(true)}
-              onPause={() => setMediaPlaying(false)}
+              onPause={(e) => {
+                stopBuffering();
+                setMediaPlaying(false);
+                if (item.videoId && e.currentTarget.currentTime > 1.5) {
+                  recordVideoWatchProgress(item.videoId, e.currentTarget.currentTime, e.currentTarget.duration || item.durationSec || 0);
+                }
+              }}
               onTimeUpdate={(e) => handleNativeTimeUpdate(e.currentTarget)}
               onEnded={() => triggerNextOrEnd()}
               onError={() => {
-                if (isYouTube && ytStream?.hlsUrl) setPreferHls(true);
-                else setErrorMsg("فایل صوتی قابل پخش نیست.");
+                if (useHlsAudio) return;
+                if (isYouTube && ytStream?.hlsUrl && !preferHls) {
+                  setPreferHls(true);
+                  return;
+                }
+                if (isYouTube && ytStream?.videoUrl && nativeSrc !== ytStream.videoUrl) {
+                  setSelectedQualityUrl(ytStream.videoUrl);
+                  return;
+                }
+                if (isYouTube) {
+                  setForceRelayForVid(null);
+                  setMediaAudioOnly(false);
+                  addToast("استریم صوتی این ویدیو روی این شبکه پاسخ نداد؛ پخش عادی ادامه می‌یابد.", { type: "warn" });
+                } else {
+                  setErrorMsg("فایل صوتی قابل پخش نیست.");
+                }
               }}
             />
           </div>
@@ -3708,6 +3790,41 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     </svg>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* MADAR ANTI-YOUTUBE-SIGNIN SHIELD (when mobile gesture bypasses curtain, masks top YouTube Sign-In bar & gives 1-tap Independent Relay!) */}
+            {!miniBarMode && startupBypassed && !hasRealVideoStarted && !isAdPlaying && item.videoId && (
+              <div
+                dir="rtl"
+                className="absolute top-0 inset-x-0 z-30 px-3 py-2 bg-gradient-to-b from-black/95 via-black/75 to-transparent flex items-center justify-between gap-2"
+              >
+                <span className="text-[11px] font-bold text-white/90 truncate">
+                  اگر پیام «ورود به سیستم» دیدید، پخش مستقل را بزنید:
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStartupBypassed(false);
+                      triggerRelayBypass("در حال اتصال به پخش مستقل مدار (بدون ورود یوتیوب)...");
+                    }}
+                    className="h-7 px-2.5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-[10.5px] font-bold inline-flex items-center gap-1 shadow transition"
+                  >
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>پخش مستقل</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStartupBypassed(false);
+                      setAltEmbedMirrorIdx(0);
+                    }}
+                    className="h-7 px-2.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 text-white text-[10.5px] font-bold transition"
+                  >
+                    پلیر جایگزین
+                  </button>
+                </div>
               </div>
             )}
 
@@ -4094,6 +4211,25 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     <span>حالت فقط صدا</span>
                   </span>
                   <span className="text-[11px] text-white/70">{mpAudioOnly ? "فعال" : "خاموش"}</span>
+                </button>
+              )}
+
+              {isYouTube && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsOpen(false);
+                    toggleRelayFirstMode();
+                  }}
+                  className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 border-t border-white/10 mt-1 pt-2.5 transition"
+                >
+                  <span className="inline-flex items-center gap-2 font-bold">
+                    <ShieldCheck className={clsx("w-4 h-4", relayFirstMode ? "text-ok" : "text-white/75")} />
+                    <span>پخش مستقل (بدون یوتیوب)</span>
+                  </span>
+                  <span className={clsx("text-[11px] font-bold", relayFirstMode ? "text-ok" : "text-white/60")}>
+                    {relayFirstMode ? "فعال" : "خاموش"}
+                  </span>
                 </button>
               )}
 

@@ -53,6 +53,28 @@ export const App: React.FC = () => {
     boot();
   }, [boot]);
 
+  // Idle preload of top lazy tabs after boot -> 0ms instant tab switching!
+  useEffect(() => {
+    if (!ready) return;
+    const warmChunks = () => {
+      import("./views/TasksView").catch(() => {});
+      import("./views/SettingsView").catch(() => {});
+      import("./views/CalendarView").catch(() => {});
+      import("./views/YouTubeView").catch(() => {});
+      import("./views/AnalyticsView").catch(() => {});
+    };
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+    if (typeof ric === "function") {
+      const id = ric(warmChunks, { timeout: 2200 });
+      return () => {
+        const cancel = (window as unknown as { cancelIdleCallback?: (h: number) => void }).cancelIdleCallback;
+        if (typeof cancel === "function") cancel(id);
+      };
+    }
+    const tid = window.setTimeout(warmChunks, 1600);
+    return () => window.clearTimeout(tid);
+  }, [ready]);
+
   // Automatic midnight rollover, network time re-sync, and tab-return catch-up
   useEffect(() => {
     const dayCheckId = window.setInterval(() => checkDayAndClock(false), 30000);
@@ -187,8 +209,13 @@ export const App: React.FC = () => {
             }
           >
             {renderView()}
-            {ytKeepAlive && <YouTubeView isHiddenRoute={route !== "youtube"} />}
           </Suspense>
+          {/* Isolated Keep-Alive Suspense: lazy-loading any other tab NEVER pauses or unmounts background playback! */}
+          {ytKeepAlive && (
+            <Suspense fallback={null}>
+              <YouTubeView isHiddenRoute={route !== "youtube"} />
+            </Suspense>
+          )}
         </main>
       </div>
 

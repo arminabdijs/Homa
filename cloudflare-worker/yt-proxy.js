@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.3.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.4.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -2180,10 +2180,18 @@ async function verifyAndRefineStream(stream, preferAudioOnly = false) {
   const rawAudio = unwrapProxiedUrl(stream.audioUrl);
   const cTag = clientTagFromEngine(stream.engine);
 
-  if (preferAudioOnly && rawAudio) {
-    const aProbe = await probeStreamUrl(rawAudio, false, cTag);
-    if (aProbe.ok) {
-      return { ...stream, _verify: { videoStatus: 0, audioStatus: aProbe.status, hlsStatus: 0 } };
+  if (preferAudioOnly) {
+    if (rawAudio) {
+      const aProbe = await probeStreamUrl(rawAudio, false, cTag);
+      if (aProbe.ok) {
+        return { ...stream, _verify: { videoStatus: 0, audioStatus: aProbe.status, hlsStatus: 0 } };
+      }
+    }
+    if (rawHls) {
+      const hProbe = await probeStreamUrl(rawHls, true, cTag);
+      if (hProbe.ok) {
+        return { ...stream, _verify: { videoStatus: 0, audioStatus: 200, hlsStatus: hProbe.status } };
+      }
     }
   }
 
@@ -2321,8 +2329,9 @@ async function resolveViaServerInvidious(vid, originBase, sliceStart = 0, count 
       .filter((x) => Boolean(x.url))
       .sort((a, b) => b.height - a.height);
 
-    // Always append Invidious's stable `latest_version?itag=18&local=true` as fallback muxed stream!
+    // Always provide Invidious's stable `itag=18` (muxed mp4) & `itag=140` (native m4a audio for Lock-Screen!)
     const latest18 = wrapMedia(`${base}/latest_version?id=${encodeURIComponent(vid)}&itag=18&local=true`);
+    const latest140 = wrapMedia(`${base}/latest_version?id=${encodeURIComponent(vid)}&itag=140&local=true`);
     if (!fmts.length) {
       fmts.push({ label: "360p", height: 360, url: latest18, hasAudio: true });
     }
@@ -2347,7 +2356,7 @@ async function resolveViaServerInvidious(vid, originBase, sliceStart = 0, count 
       isLive: false,
       thumbnail: `${originBase}/api/thumb/${vid}?q=hq`,
       videoUrl: fmts[0]?.url || latest18,
-      audioUrl: bestAudioRaw ? wrapMedia(bestAudioRaw) : fmts[0]?.url || latest18,
+      audioUrl: bestAudioRaw ? wrapMedia(bestAudioRaw) : latest140,
       hlsUrl: hlsRaw ? wrapHls(hlsRaw) : undefined,
       qualities: fmts,
       fallbackVideoUrls: [...fmts.slice(1).map((x) => x.url), latest18],
@@ -2800,8 +2809,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.3.0",
-            engine: "madar-relay-v7.3.0",
+            version: "7.4.0",
+            engine: "madar-native-v7.4.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
