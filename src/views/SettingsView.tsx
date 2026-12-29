@@ -88,7 +88,8 @@ const SettingsLiveClock = memo(() => {
 });
 
 export const SettingsView: React.FC = () => {
-  const data = usePlannerStore((s) => s.data);
+  const cfg = usePlannerStore((s) => s.data.settings);
+  const templates = usePlannerStore((s) => s.data.templates);
   const setTheme = usePlannerStore((s) => s.setTheme);
   const updateSettings = usePlannerStore((s) => s.updateSettings);
   const deleteTemplate = usePlannerStore((s) => s.deleteTemplate);
@@ -127,7 +128,6 @@ export const SettingsView: React.FC = () => {
     return () => unsub();
   }, []);
 
-  const cfg = data.settings;
   const meta = getSyncMeta();
 
   const handleLoadSnapshots = async () => {
@@ -139,7 +139,7 @@ export const SettingsView: React.FC = () => {
   };
 
   const handleExportJson = async (encrypted = false) => {
-    const plain = JSON.stringify(data, null, 2);
+    const plain = JSON.stringify(usePlannerStore.getState().data, null, 2);
     let out = plain;
     let suffix = "";
     if (encrypted) {
@@ -165,7 +165,7 @@ export const SettingsView: React.FC = () => {
     const headers = ["Title", "Status", "Priority", "DueDate", "EstimateMin", "SpentMin", "Tags"];
     const rows = [
       headers.map(escapeCsvCell).join(","),
-      ...data.tasks.map((t) =>
+      ...usePlannerStore.getState().data.tasks.map((t) =>
         [t.title, t.status, t.priority, t.dueDate, t.estimateMin, t.spentMin, t.tags.join(";")]
           .map(escapeCsvCell)
           .join(",")
@@ -725,7 +725,7 @@ export const SettingsView: React.FC = () => {
             <span>قالب‌های برنامه روزانه</span>
           </h3>
           <div className="flex flex-col gap-2 max-h-60 overflow-y-auto">
-            {data.templates.map((tpl) => (
+            {templates.map((tpl) => (
               <div
                 key={tpl.id}
                 className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-app border border-line"

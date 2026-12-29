@@ -1165,7 +1165,7 @@ function buildYouTubeHash(p: YtPage, videoId?: string, channelId?: string): stri
   return `#youtube/${p}`;
 }
 
-export const YouTubeView: React.FC = () => {
+export const YouTubeView: React.FC<{ isHiddenRoute?: boolean }> = ({ isHiddenRoute = false }) => {
   const data = usePlannerStore((s) => s.data);
   const activeMediaItem = usePlannerStore((s) => s.mediaPlayer.activeItem);
   const universalUser = usePlannerStore((s) => s.universalUser);
@@ -1193,6 +1193,8 @@ export const YouTubeView: React.FC = () => {
   const clearYouTubeHistory = usePlannerStore((s) => s.clearYouTubeHistory);
   const playMediaItem = usePlannerStore((s) => s.playMediaItem);
   const setMediaQueue = usePlannerStore((s) => s.setMediaQueue);
+  const setRoute = usePlannerStore((s) => s.setRoute);
+  const stopMediaPlayer = usePlannerStore((s) => s.stopMediaPlayer);
   const addToast = usePlannerStore((s) => s.addToast);
 
   // Parse initial deep URL hash (`#youtube/watch/:vid`, `#youtube/channel/:cid`, `#youtube/:tab`)
@@ -1351,6 +1353,12 @@ export const YouTubeView: React.FC = () => {
   const [watchItem, setWatchItem] = useState<MediaItem | null>(
     () => initialBootWatchItem || (activeMediaItem?.kind === "youtube" ? activeMediaItem : null)
   );
+  useEffect(() => {
+    if (isHiddenRoute && activeMediaItem && activeMediaItem.kind !== "youtube") {
+      setWatchItem(null);
+      setPage("home");
+    }
+  }, [isHiddenRoute, activeMediaItem]);
   const [watchMeta, setWatchMeta] = useState<YouTubeWatchMetadata | null>(null);
   const [watchStartedVid, setWatchStartedVid] = useState<string>("");
   const watchMetaFetchedKeyRef = useRef<string>("");
@@ -3205,12 +3213,22 @@ export const YouTubeView: React.FC = () => {
     }
   };
 
+  const miniFloatingActive = Boolean(isHiddenRoute && page === "watch" && watchItem);
+
   return (
-    <div className="max-w-[1480px] mx-auto flex flex-col gap-4 sm:gap-5">
+    <div
+      className={clsx(
+        isHiddenRoute
+          ? miniFloatingActive
+            ? "pointer-events-none fixed inset-0 z-40"
+            : "hidden"
+          : "max-w-[1480px] mx-auto flex flex-col gap-4 sm:gap-5"
+      )}
+    >
       {/* =========================================================
           TOP YOUTUBE PRO STUDIO BAR (WITH BACK / FORWARD NAVIGATION!)
          ========================================================= */}
-      <div className="flex flex-col gap-3">
+      <div className={clsx("flex flex-col gap-3", isHiddenRoute && "hidden")}>
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           {/* Right: Back/Forward + Brand + Scrollable Tabs */}
           <div className="flex items-center gap-2 min-w-0">
@@ -3396,7 +3414,7 @@ export const YouTubeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v6.9.0)</span>
+                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v7.0.0)</span>
               </span>
               <span className="text-[11px] font-bold text-ink-2">
                 {ytMode === "direct"
@@ -3925,20 +3943,37 @@ export const YouTubeView: React.FC = () => {
           PAGE 1: PRO CINEMA WATCH PAGE
          ========================================================= */}
       {page === "watch" && watchItem && (
-        <div className={clsx("grid grid-cols-1 gap-5 items-start", !focusCinema && "xl:grid-cols-12 xl:grid-rows-[auto_auto_1fr]")}>
-          {/* PERSISTENT SINGLE-MOUNT PLAYER: Toggling Theater or Focus NEVER unmounts or reloads the video! */}
+        <div
+          className={clsx(
+            miniFloatingActive
+              ? "contents"
+              : clsx("grid grid-cols-1 gap-5 items-start", !focusCinema && "xl:grid-cols-12 xl:grid-rows-[auto_auto_1fr]")
+          )}
+        >
+          {/* PERSISTENT SINGLE-MOUNT PLAYER: Toggling Theater, Focus, OR Switching App Tabs NEVER unmounts or reloads the video! */}
           <div
             className={clsx(
-              "min-w-0",
-              focusCinema
-                ? "max-w-5xl mx-auto w-full"
-                : theaterMode
-                ? "xl:col-span-12"
-                : "xl:col-span-8 xl:col-start-1"
+              miniFloatingActive
+                ? "pointer-events-auto fixed bottom-20 lg:bottom-4 right-3 left-3 sm:right-4 sm:left-4 lg:left-auto lg:right-[276px] lg:w-[450px] z-40"
+                : clsx(
+                    "min-w-0",
+                    focusCinema
+                      ? "max-w-5xl mx-auto w-full"
+                      : theaterMode
+                      ? "xl:col-span-12"
+                      : "xl:col-span-8 xl:col-start-1"
+                  )
             )}
           >
             <SmartMediaPlayer
               item={watchItem}
+              miniBarMode={miniFloatingActive}
+              onExpandMiniBar={() => setRoute("youtube")}
+              onCloseMiniBar={() => {
+                stopMediaPlayer();
+                setWatchItem(null);
+                setPage("home");
+              }}
               chapters={mergedChapters}
               seekRequest={seekRequest}
               reloadNonce={watchRefreshNonce}
@@ -3967,8 +4002,8 @@ export const YouTubeView: React.FC = () => {
           {/* Video Details, Chapters, Notes & Comments Column */}
           <div
             className={clsx(
-              "flex flex-col gap-4 min-w-0",
-              focusCinema ? "max-w-5xl mx-auto w-full" : "xl:col-span-8 xl:col-start-1"
+              miniFloatingActive ? "hidden" : "flex flex-col gap-4 min-w-0",
+              !miniFloatingActive && (focusCinema ? "max-w-5xl mx-auto w-full" : "xl:col-span-8 xl:col-start-1")
             )}
           >
               {/* Refined Native-Grade Title + Channel + Single-Row Action Bar Surface Card */}
@@ -4405,7 +4440,7 @@ export const YouTubeView: React.FC = () => {
             </div>
 
             {/* Related Videos & Queue Sidebar (CSS Grid stays side-by-side in normal mode & drops below in Theater!) */}
-            {!focusCinema && (
+            {!focusCinema && !miniFloatingActive && (
               <aside
                 className={clsx(
                   "xl:col-span-4 xl:col-start-9 flex flex-col gap-4",

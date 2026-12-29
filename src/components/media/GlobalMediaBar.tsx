@@ -791,7 +791,8 @@ const GlobalMediaBarInner: React.FC = () => {
 
 export const GlobalMediaBar: React.FC = () => {
   const route = usePlannerStore((s) => s.route);
-  const hasActive = usePlannerStore((s) => Boolean(s.mediaPlayer.activeItem));
-  if (!hasActive || route === "youtube" || route === "focus") return null;
+  const activeKind = usePlannerStore((s) => s.mediaPlayer.activeItem?.kind || "");
+  // YouTube items stay alive seamlessly inside Keep-Alive SmartMediaPlayer (miniBarMode) with 0ms gap!
+  if (!activeKind || activeKind === "youtube" || route === "youtube" || route === "focus") return null;
   return <GlobalMediaBarInner />;
 };

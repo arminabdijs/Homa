@@ -288,7 +288,8 @@ export function buildDirectEmbedUrl(
   autoplay = true,
   startSec = 0,
   preferredQuality?: string,
-  mute = false
+  mute = false,
+  useNoCookie = false
 ): string {
   // Official www.youtube.com/embed (`controls=0&fs=0` -> 100% Madar Custom Cinema HUD + instant Google CDN ABR startup!)
   const params = new URLSearchParams({
@@ -312,7 +313,8 @@ export function buildDirectEmbedUrl(
   // Play the EXACT videoId without `list=` — our app manages the Mix/Playlist queue cleanly,
   // avoiding YouTube's playlist hijack (wrong track #1 playing + giant center |< ▶ >| buttons)!
   if (videoId) {
-    return `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
+    const host = useNoCookie ? "https://www.youtube-nocookie.com" : "https://www.youtube.com";
+    return `${host}/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
   }
   if (playlistId) {
     params.set("listType", "playlist");
@@ -1943,7 +1945,7 @@ export async function resolveYouTubePlayable(
     try {
       const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
         `${proxy}/api/streams/${encodeURIComponent(videoId)}?${new URLSearchParams({ ...(bypassCache ? { fresh: "1" } : {}), ...(preferAudioOnly ? { audio: "1" } : {}) }).toString()}`,
-        4200
+        9500
       );
       if (d?.videoUrl || d?.audioUrl || d?.hlsUrl) {
         const out: ResolvedYouTubeStream = {

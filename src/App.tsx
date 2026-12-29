@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import { Sidebar } from "./components/layout/Sidebar";
 import { Topbar } from "./components/layout/Topbar";
 import { MobileNav } from "./components/layout/MobileNav";
@@ -43,6 +43,11 @@ export const App: React.FC = () => {
   const checkDayAndClock = usePlannerStore((s) => s.checkDayAndClock);
   const tickTimer = usePlannerStore((s) => s.tickTimer);
   const undo = usePlannerStore((s) => s.undo);
+
+  const [ytKeepAlive, setYtKeepAlive] = useState<boolean>(() => route === "youtube");
+  useEffect(() => {
+    if (route === "youtube" && !ytKeepAlive) setYtKeepAlive(true);
+  }, [route, ytKeepAlive]);
 
   useEffect(() => {
     boot();
@@ -153,7 +158,7 @@ export const App: React.FC = () => {
       case "habits": return <HabitsView />;
       case "notes": return <NotesView />;
       case "analytics": return <AnalyticsView />;
-      case "youtube": return <YouTubeView />;
+      case "youtube": return null;
       case "settings": return <SettingsView />;
       default: return <TodayView />;
     }
@@ -182,6 +187,7 @@ export const App: React.FC = () => {
             }
           >
             {renderView()}
+            {ytKeepAlive && <YouTubeView isHiddenRoute={route !== "youtube"} />}
           </Suspense>
         </main>
       </div>

@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v6.9.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.0.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -1833,8 +1833,10 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
 }
 
 function parsePlayerResponse(data, vid, engineName, originBase) {
-  const wrapMedia = (u) => `${originBase}/api/media?url=${encodeURIComponent(u)}`;
-  const wrapHls = (u) => `${originBase}/api/hls?url=${encodeURIComponent(u)}`;
+  const cTag = clientTagFromEngine(engineName);
+  const cParam = cTag ? `&c=${cTag}` : "";
+  const wrapMedia = (u) => `${originBase}/api/media?url=${encodeURIComponent(u)}${cParam}`;
+  const wrapHls = (u) => `${originBase}/api/hls?url=${encodeURIComponent(u)}${cParam}`;
 
   const status = data?.playabilityStatus?.status;
   if (status && status !== "OK") {
@@ -2111,6 +2113,36 @@ async function buildStreamProbes(vid, originBase, env, ctx = null) {
 
 const SAFARI_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15";
+const IOS_YT_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3 like Mac OS X)";
+const VR_YT_UA = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+const ANDROID_YT_UA = "com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US) gzip";
+
+function clientTagFromEngine(engineName) {
+  if (engineName === "ios-hls") return "ios";
+  if (engineName === "android-vr") return "vr";
+  if (engineName === "android-adaptive") return "and";
+  return "";
+}
+
+function headersForMediaTarget(rawUrl, clientTag = "") {
+  const u = new URL(rawUrl);
+  const isGoogle = u.hostname.endsWith("googlevideo.com") || u.hostname.endsWith("youtube.com");
+  const hdrs = {};
+  if (clientTag === "ios") {
+    hdrs["User-Agent"] = IOS_YT_UA;
+  } else if (clientTag === "vr") {
+    hdrs["User-Agent"] = VR_YT_UA;
+  } else if (clientTag === "and") {
+    hdrs["User-Agent"] = ANDROID_YT_UA;
+  } else if (isGoogle) {
+    hdrs["User-Agent"] = SAFARI_UA;
+    hdrs["Origin"] = "https://www.youtube.com";
+    hdrs["Referer"] = "https://www.youtube.com/";
+  } else {
+    hdrs["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
+  }
+  return hdrs;
+}
 
 function unwrapProxiedUrl(u) {
   if (!u || typeof u !== "string") return "";
@@ -2125,21 +2157,12 @@ function unwrapProxiedUrl(u) {
   }
 }
 
-async function probeStreamUrl(rawUrl, isHls = false) {
+async function probeStreamUrl(rawUrl, isHls = false, clientTag = "") {
   if (!rawUrl) return { ok: false, status: 0 };
   try {
-    const u = new URL(rawUrl);
-    const isGoogle = u.hostname.endsWith("googlevideo.com") || u.hostname.endsWith("youtube.com");
-    const hdrs = {
-      "User-Agent": isGoogle ? SAFARI_UA : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-    };
-    if (isGoogle) {
-      hdrs["Origin"] = "https://www.youtube.com";
-      hdrs["Referer"] = "https://www.youtube.com/";
-    }
+    const hdrs = headersForMediaTarget(rawUrl, clientTag);
     if (!isHls) hdrs["Range"] = "bytes=0-1023";
-    const res = await fetchWithTimeout(rawUrl, { method: "GET", headers: hdrs, redirect: "follow" }, 2800);
-    // Cancel body immediately so we don't buffer bytes
+    const res = await fetchWithTimeout(rawUrl, { method: "GET", headers: hdrs, redirect: "follow" }, 2600);
     try { res.body?.cancel(); } catch {}
     return { ok: res.status === 200 || res.status === 206, status: res.status };
   } catch {
@@ -2151,30 +2174,29 @@ async function verifyAndRefineStream(stream, preferAudioOnly = false) {
   const rawVideo = unwrapProxiedUrl(stream.videoUrl);
   const rawHls = unwrapProxiedUrl(stream.hlsUrl);
   const rawAudio = unwrapProxiedUrl(stream.audioUrl);
+  const cTag = clientTagFromEngine(stream.engine);
 
-  // Fast Audio-Priority path for Background & Lock-Screen playback (`?audio=1`):
   if (preferAudioOnly && rawAudio) {
-    const aProbe = await probeStreamUrl(rawAudio, false);
+    const aProbe = await probeStreamUrl(rawAudio, false, cTag);
     if (aProbe.ok) {
       return { ...stream, _verify: { videoStatus: 0, audioStatus: aProbe.status, hlsStatus: 0 } };
     }
   }
 
-  // Fast 1-RTT verification: probe HLS first if present, else probe primary videoUrl!
   if (rawHls) {
-    const hProbe = await probeStreamUrl(rawHls, true);
+    const hProbe = await probeStreamUrl(rawHls, true, cTag);
     if (hProbe.ok) {
       return { ...stream, _verify: { videoStatus: 200, audioStatus: 200, hlsStatus: hProbe.status } };
     }
   }
   if (rawVideo) {
-    const vProbe = await probeStreamUrl(rawVideo, false);
+    const vProbe = await probeStreamUrl(rawVideo, false, cTag);
     if (vProbe.ok) {
       return { ...stream, hlsUrl: undefined, _verify: { videoStatus: vProbe.status, audioStatus: 200, hlsStatus: 0 } };
     }
   }
   if (rawAudio && rawAudio !== rawVideo) {
-    const aProbe = await probeStreamUrl(rawAudio, false);
+    const aProbe = await probeStreamUrl(rawAudio, false, cTag);
     if (aProbe.ok) {
       return {
         ...stream,
@@ -2313,22 +2335,25 @@ async function resolveBestStream(vid, originBase, env, ctx = null, preferAudioOn
   const cobalt = probes.find((p) => p.name === "cobalt-bridge");
   const ios = probes.find((p) => p.name === "ios-hls");
   const vr = probes.find((p) => p.name === "android-vr");
+  const andp = probes.find((p) => p.name === "android-adaptive");
   const tv = probes.find((p) => p.name === "tv-embed");
 
   if (cobalt) wave1.push(cobalt.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
   if (ios) wave1.push(ios.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
-  if (preferAudioOnly && vr) wave1.push(vr.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
+  if (vr) wave1.push(vr.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
   wave1.push(resolveViaServerInvidious(vid, originBase).then((r) => verifyAndRefineStream(r, preferAudioOnly)));
-  wave1.push(resolveViaServerPiped(vid, originBase).then((r) => verifyAndRefineStream(r, preferAudioOnly)));
+  if (!cobalt) wave1.push(resolveViaServerPiped(vid, originBase).then((r) => verifyAndRefineStream(r, preferAudioOnly)));
 
   try {
     return await Promise.any(wave1);
   } catch (aggErr) {
-    // Wave 2 fallback: TV_EMBEDDED if Wave 1 failed
-    if (tv) {
+    // Wave 2 parallel fallback: TV_EMBEDDED + ANDROID_ADAPTIVE
+    const wave2 = [];
+    if (tv) wave2.push(tv.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
+    if (andp) wave2.push(andp.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
+    if (wave2.length) {
       try {
-        const rawTv = await tv.run();
-        return await verifyAndRefineStream(rawTv, preferAudioOnly);
+        return await Promise.any(wave2);
       } catch {}
     }
     const errs = Array.isArray(aggErr?.errors) ? aggErr.errors : [aggErr];
@@ -2738,8 +2763,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "6.9.0",
-            engine: "madar-hyper-v6.9.0",
+            version: "7.0.0",
+            engine: "madar-native-v7.0.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -4587,13 +4612,10 @@ export default {
       // Rewrites BOTH segment/variant lines AND URI="..." tags (#EXT-X-MEDIA audio tracks, #EXT-X-MAP, etc.)
       if (path === "/api/hls") {
         const target = url.searchParams.get("url") || "";
+        const cTag = (url.searchParams.get("c") || "").trim();
+        const cParam = cTag ? `&c=${encodeURIComponent(cTag)}` : "";
         if (!isAllowedHost(target, cobaltHost)) return jsonResponse({ error: "HLS host not allowed" }, request, 403, 0);
-        const targetHost = new URL(target).hostname;
-        const isGoogle = targetHost.endsWith("googlevideo.com") || targetHost.endsWith("youtube.com");
-        const hlsHeaders = {
-          "User-Agent": isGoogle ? SAFARI_UA : "Mozilla/5.0",
-          ...(isGoogle ? { Origin: "https://www.youtube.com", Referer: "https://www.youtube.com/" } : {}),
-        };
+        const hlsHeaders = headersForMediaTarget(target, cTag);
         const upstream = await fetchWithTimeout(target, { headers: hlsHeaders, redirect: "follow" }, 6000);
         if (!upstream.ok) return new Response("Upstream error", { status: upstream.status, headers: corsHeaders(request) });
         const text = await upstream.text();
@@ -4607,7 +4629,7 @@ export default {
             absUrl.includes(".m3u8") ||
             absUrl.includes("/playlist/") ||
             absUrl.includes("manifest.googlevideo.com");
-          return `${originBase}/api/${isPlaylist ? "hls" : "media"}?url=${encodeURIComponent(absUrl)}`;
+          return `${originBase}/api/${isPlaylist ? "hls" : "media"}?url=${encodeURIComponent(absUrl)}${cParam}`;
         };
 
         const targetH = parseInt(url.searchParams.get("targetH") || "0", 10) || 0;
@@ -4696,17 +4718,11 @@ export default {
       // 12. High-Speed Range Media Stream Proxy (/api/media?url=...)
       if (path === "/api/media") {
         const target = url.searchParams.get("url") || "";
+        const cTag = (url.searchParams.get("c") || "").trim();
         if (!isAllowedHost(target, cobaltHost)) return jsonResponse({ error: "Host not allowed" }, request, 403, 0);
-        const upstreamHeaders = new Headers();
+        const upstreamHeaders = new Headers(headersForMediaTarget(target, cTag));
         const range = request.headers.get("Range");
         if (range) upstreamHeaders.set("Range", range);
-        const targetHost = new URL(target).hostname;
-        const isGoogle = targetHost.endsWith("googlevideo.com") || targetHost.endsWith("youtube.com");
-        upstreamHeaders.set("User-Agent", isGoogle ? SAFARI_UA : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
-        if (isGoogle) {
-          upstreamHeaders.set("Origin", "https://www.youtube.com");
-          upstreamHeaders.set("Referer", "https://www.youtube.com/");
-        }
 
         const upstream = await fetch(target, { headers: upstreamHeaders, redirect: "follow" });
         const respHeaders = new Headers(corsHeaders(request));

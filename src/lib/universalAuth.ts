@@ -106,20 +106,6 @@ function formatCloudError(err: unknown, fallback = "خطا در همگام‌س�
   return raw;
 }
 
-async function buildMaybeGzipJsonBody(jsonText: string): Promise<{ body: BodyInit; isGzip: boolean }> {
-  try {
-    if (jsonText.length >= 2048 && typeof CompressionStream !== "undefined") {
-      const cs = new CompressionStream("gzip");
-      const stream = new Blob([jsonText]).stream().pipeThrough(cs);
-      const gzBlob = await new Response(stream).blob();
-      if (gzBlob.size > 0 && gzBlob.size < jsonText.length * 0.9) {
-        return { body: gzBlob, isGzip: true };
-      }
-    }
-  } catch {}
-  return { body: jsonText, isGzip: false };
-}
-
 function getLastRemoteTs(): number {
   try {
     return Number(localStorage.getItem(LAST_REMOTE_TS_KEY) || "0") || 0;
@@ -384,17 +370,26 @@ export async function pushUniversalCloudNow(force = false, precomputedHash = "")
       ? await encryptPayload(JSON.stringify(state), cloudPassphrase)
       : state;
 
-    const rawBody = JSON.stringify({ state: statePayload, dayTag: todayKey().replaceAll("/", "-") });
-    const { body, isGzip } = await buildMaybeGzipJsonBody(rawBody);
+    const compactPayload =
+      typeof statePayload === "object" && statePayload && "youtubeHistory" in statePayload
+        ? {
+            ...statePayload,
+            youtubeHistory: (statePayload as PlannerState).youtubeHistory.slice(0, 150).map((it) => ({
+              ...it,
+              thumbnail: it.videoId ? undefined : it.thumbnail,
+            })),
+          }
+        : statePayload;
+
+    const rawBody = JSON.stringify({ state: compactPayload, dayTag: todayKey().replaceAll("/", "-") });
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${session.token}`,
     };
-    if (isGzip) headers["Content-Encoding"] = "gzip";
 
     const { res, data } = await fetchJsonWithTimeout(
       `${base}/api/cloud/state`,
-      { method: "PUT", headers, body },
+      { method: "PUT", headers, body: rawBody },
       20000,
       force ? 1 : 0
     );
