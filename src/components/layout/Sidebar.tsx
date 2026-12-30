@@ -126,16 +126,16 @@ export const Sidebar: React.FC = () => {
           mobileMenuOpen ? "translate-x-0 shadow-2xl" : "translate-x-full lg:translate-x-0"
         )}
       >
-        {/* Brand Header (52px aligned with Topbar) */}
+        {/* Brand Header (60px aligned with Topbar for crisp, unmistakable Homa emblem) */}
         <div
           className={clsx(
-            "h-[52px] px-3.5 border-b border-line flex items-center shrink-0",
+            "h-[60px] px-3.5 border-b border-line flex items-center shrink-0",
             collapsed ? "justify-between lg:justify-center lg:px-2" : "justify-between gap-2"
           )}
         >
-          <div className={clsx("flex items-center gap-2.5 min-w-0", collapsed && "lg:hidden")}>
-            <BrandLogo className="w-7 h-7 shrink-0 shadow-xs" />
-            <span className="text-[15px] font-bold text-ink-1 tracking-tight truncate">هَما</span>
+          <div className={clsx("flex items-center gap-3 min-w-0", collapsed && "lg:hidden")}>
+            <BrandLogo className="w-11 h-11 shrink-0" />
+            <span className="text-[17px] font-extrabold text-ink-1 tracking-tight truncate">هَما</span>
           </div>
 
           <button

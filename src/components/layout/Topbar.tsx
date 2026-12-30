@@ -94,7 +94,7 @@ export const Topbar: React.FC = () => {
   }`;
 
   return (
-    <header className="h-[52px] px-3 sm:px-4 lg:px-6 border-b border-line bg-app flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-30">
+    <header className="h-[60px] px-3 sm:px-4 lg:px-6 border-b border-line bg-app flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-30">
       <div className="flex items-center gap-2 min-w-0">
         <button
           type="button"

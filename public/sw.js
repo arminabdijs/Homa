@@ -1,12 +1,15 @@
-// Homa Ultra-Fast PWA Service Worker (v14.32.0)
-const CACHE_NAME = "homa-shell-v14-32";
+// Homa Ultra-Fast PWA Service Worker (v14.33.0)
+const CACHE_NAME = "homa-shell-v14-33";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
-  "./favicon.svg",
-  "./assets/images/homa-icon-64.png",
+  "./favicon.ico",
+  "./assets/images/homa-favicon-32.png",
+  "./assets/images/homa-favicon-64.png",
   "./assets/images/homa-icon-192.png",
   "./assets/images/homa-icon-512.png",
+  "./assets/images/homa-icon-maskable-192.png",
+  "./assets/images/homa-icon-maskable-512.png",
 ];
 
 self.addEventListener("install", (event) => {
