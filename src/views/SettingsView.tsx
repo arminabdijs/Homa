@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Cloud,
   Clock,
@@ -70,23 +70,6 @@ function formatSyncTime(ts?: number | null): string {
     day: "numeric",
   }).format(new Date(ts));
 }
-
-// Isolated 1Hz Live Clock — prevents the entire 800-line SettingsView from re-rendering every single second!
-const SettingsLiveClock = memo(() => {
-  useEffect(() => {
-    const tick = () => {
-      const p = getNowParts();
-      setLiveTimeStr(`${pad2(p.h)}:${pad2(p.m)}:${pad2(p.s)}`);
-    };
-    const id = window.setInterval(tick, 1000);
-    const unsub = subscribeClock(() => tick());
-    return () => {
-      window.clearInterval(id);
-      unsub();
-    };
-  }, []);
-  return <><SettingsLiveClock /></>;
-});
 
 export const SettingsView: React.FC = () => {
   const cfg = usePlannerStore((s) => s.data.settings);
@@ -214,7 +197,7 @@ export const SettingsView: React.FC = () => {
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
               <ShieldCheck className="w-5 h-5 text-ok shrink-0" />
               <span>حساب کاربری و همگام‌سازی ابری</span>
-              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.21</span>
+              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.22</span>
             </h2>
             <span
               className={clsx(
@@ -332,8 +315,8 @@ export const SettingsView: React.FC = () => {
                   { min: 0, label: "فقط دستی" },
                 ].map((opt) => {
                   const curMin =
-                    typeof data.settings.cloudSyncIntervalMin === "number"
-                      ? data.settings.cloudSyncIntervalMin
+                    typeof cfg.cloudSyncIntervalMin === "number"
+                      ? cfg.cloudSyncIntervalMin
                       : 30;
                   const active = curMin === opt.min;
                   return (
