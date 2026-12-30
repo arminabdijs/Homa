@@ -867,6 +867,7 @@ interface VideoCardProps {
   onWatch: (v: YouTubeVideoCard) => void;
   onOpenChannel: (cid?: string) => void;
   onHoverPrefetch: (vid: string) => void;
+  onPointerPreCue?: (vid: string) => void;
   onToggleWatched: (v: YouTubeVideoCard) => void;
   onToggleLike: (v: YouTubeVideoCard) => void;
   onToggleWatchLater: (v: YouTubeVideoCard) => void;
@@ -888,6 +889,7 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
     onWatch,
     onOpenChannel,
     onHoverPrefetch,
+    onPointerPreCue,
     onToggleWatched,
     onToggleLike,
     onToggleWatchLater,
@@ -908,6 +910,7 @@ const YouTubeVideoCardItem = memo<VideoCardProps>(
         >
           <button
             type="button"
+            onPointerDown={() => onPointerPreCue?.(v.videoId)}
             onClick={() => onWatch(v)}
             className="w-full h-full block text-right"
           >
@@ -1167,7 +1170,7 @@ function buildYouTubeHash(p: YtPage, videoId?: string, channelId?: string): stri
   return `#youtube/${p}`;
 }
 
-export const YouTubeView: React.FC = () => {
+export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) => {
   // Granular YouTube-only Zustand slices — editing Tasks/Today/Habits/Calendar/Notes causes ZERO YouTubeView re-renders!
   const settingsSlice = usePlannerStore((s) => s.data.settings);
   const playlistsSlice = usePlannerStore((s) => s.data.playlists);
@@ -1394,7 +1397,7 @@ export const YouTubeView: React.FC = () => {
   const [watchStartedVid, setWatchStartedVid] = useState<string>("");
   const watchMetaFetchedKeyRef = useRef<string>("");
   const [watchRefreshNonce, setWatchRefreshNonce] = useState<number>(0);
-  const [standbyPreCueVid, setStandbyPreCueVid] = useState<string>("");
+  const [standbyPreCue, setStandbyPreCue] = useState<{ vid: string; immediate: boolean }>({ vid: "", immediate: false });
   const [refreshingCurrentPage, setRefreshingCurrentPage] = useState<boolean>(false);
   const [watchStreamMeta, setWatchStreamMeta] = useState<ResolvedYouTubeStream | null>(null);
   const [loadingWatchMeta, setLoadingWatchMeta] = useState(false);
@@ -1933,6 +1936,7 @@ export const YouTubeView: React.FC = () => {
 
   // Listen to browser Back/Forward buttons (Mouse side buttons / Alt+Left / Browser Back!)
   useEffect(() => {
+    if (!active) return;
     const onPopState = (ev: PopStateEvent) => {
       const st = ev.state as { sbYtNavIdx?: number } | null;
       if (st && typeof st.sbYtNavIdx === "number" && navStackRef.current[st.sbYtNavIdx]) {
@@ -1957,10 +1961,11 @@ export const YouTubeView: React.FC = () => {
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("keydown", onAltNav);
     };
-  }, [goBack, goForward]);
+  }, [active, goBack, goForward]);
 
   // Keep URL hash synced ONLY while YouTube tab is active (NEVER clobber #settings / #today when minimized!)
   useEffect(() => {
+    if (!active) return;
     if (page === "watch" && watchItem?.videoId) {
       saveWatchSession(watchItem, ytQueue);
     }
@@ -1970,7 +1975,7 @@ export const YouTubeView: React.FC = () => {
         window.history.replaceState(window.history.state, "", targetHash);
       }
     } catch {}
-  }, [page, watchItem, ytQueue, channelData?.channelId]);
+  }, [active, page, watchItem, ytQueue, channelData?.channelId]);
 
   // If user refreshed directly on `#youtube/channel/:channelId`, fetch that channel immediately!
   const bootChannelLoadedRef = useRef(false);
@@ -2345,7 +2350,7 @@ export const YouTubeView: React.FC = () => {
     if (watchMetaFetchedKeyRef.current === reqKey) return;
     let cancelled = false;
     const metaAlreadyWarm = hasCachedWatchDetails(vid, data.settings.ytProxyUrl);
-    const delayMs = metaAlreadyWarm || watchStartedVid === vid ? 0 : 650;
+    const delayMs = metaAlreadyWarm || watchStartedVid === vid ? 0 : 850;
     const metaDelayId = window.setTimeout(() => {
       if (cancelled) return;
       watchMetaFetchedKeyRef.current = reqKey;
@@ -2398,7 +2403,7 @@ export const YouTubeView: React.FC = () => {
         .finally(() => {
           if (!cancelled) setLoadingComments(false);
         });
-    }, watchStartedVid === vid ? 120 : 1100);
+    }, watchStartedVid === vid ? 80 : 1300);
 
     return () => {
       cancelled = true;
@@ -2563,7 +2568,18 @@ export const YouTubeView: React.FC = () => {
     (vid: string) => {
       prefetchWatchDetails(vid, data.settings.ytProxyUrl);
       if (page !== "watch" && vid) {
-        setStandbyPreCueVid(vid);
+        setStandbyPreCue((prev) => (prev.vid === vid ? prev : { vid, immediate: false }));
+      }
+    },
+    [data.settings.ytProxyUrl, page]
+  );
+
+  const handlePointerPreCue = useCallback(
+    (vid: string) => {
+      if (!vid) return;
+      prefetchWatchDetails(vid, data.settings.ytProxyUrl);
+      if (page !== "watch") {
+        setStandbyPreCue({ vid, immediate: true });
       }
     },
     [data.settings.ytProxyUrl, page]
@@ -3268,6 +3284,7 @@ export const YouTubeView: React.FC = () => {
         onWatch={openWatchFromCard}
         onOpenChannel={(cid) => openChannel(cid, true)}
         onHoverPrefetch={handleHoverPrefetch}
+        onPointerPreCue={handlePointerPreCue}
         onToggleWatched={handleCardToggleWatched}
         onToggleLike={handleCardToggleLike}
         onToggleWatchLater={handleCardToggleWatchLater}
@@ -4024,7 +4041,7 @@ export const YouTubeView: React.FC = () => {
           - Clicking ANY video switches instantaneously via `loadVideoById` (~250ms, ZERO cold iframe boot!)
          ========================================================= */}
       {(() => {
-        const isWatchActive = Boolean(page === "watch" && watchItem);
+        const isWatchActive = Boolean(active && page === "watch" && watchItem);
         const warmSeedVid = watchItem?.videoId || "M7lc1UVf-VE";
         const effectivePlayerItem: MediaItem = watchItem || {
           id: `yt_warm_${warmSeedVid}`,
@@ -4061,7 +4078,8 @@ export const YouTubeView: React.FC = () => {
             <SmartMediaPlayer
               item={effectivePlayerItem}
               standby={!isWatchActive}
-              preCueVideoId={!isWatchActive ? standbyPreCueVid : ""}
+              preCueVideoId={!isWatchActive && active ? standbyPreCue.vid : ""}
+              preCueImmediate={!isWatchActive && active && standbyPreCue.immediate}
               chapters={isWatchActive ? mergedChapters : []}
               seekRequest={isWatchActive ? seekRequest : null}
               reloadNonce={watchRefreshNonce}

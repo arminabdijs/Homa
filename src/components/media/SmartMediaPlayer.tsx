@@ -649,6 +649,7 @@ interface Props {
   compact?: boolean;
   standby?: boolean;
   preCueVideoId?: string;
+  preCueImmediate?: boolean;
   chapters?: YouTubeChapter[];
   preResolvedStream?: ResolvedYouTubeStream | null;
   seekRequest?: { sec: number; nonce: number } | null;
@@ -680,6 +681,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   compact = false,
   standby = false,
   preCueVideoId = "",
+  preCueImmediate = false,
   chapters = [],
   preResolvedStream,
   seekRequest,
@@ -781,6 +783,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const pendingActiveLoadRef = useRef<{ videoId: string; startSeconds: number } | null>(null);
   const adPauseDebounceRef = useRef<number | null>(null);
   const adExitGraceUntilRef = useRef<number>(0);
+  const lastMediaProgressAtRef = useRef<number>(0);
   const mutedReloadTriedRef = useRef<boolean>(false);
   const startupPlayAttemptRef = useRef<number>(0);
   const autoplayFallbackTimerRef = useRef<number | null>(null);
@@ -1413,6 +1416,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     // ALWAYS play with full sound (unless user explicitly clicked Mute!)
     setAutoplayMutedFallback(false);
     adExitGraceUntilRef.current = 0;
+    lastMediaProgressAtRef.current = 0;
     if (adPauseDebounceRef.current) { window.clearTimeout(adPauseDebounceRef.current); adPauseDebounceRef.current = null; }
     if (!canWarmSwitch && !bootingStandbyHandoff) {
       iframeAudioUnlockedRef.current = false;
@@ -1540,14 +1544,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             }
           }, 220);
         } else {
+          // `loadVideoById` natively starts playback immediately; avoid redundant same-tick `playVideo` that can interrupt DASH init!
           sendYtCommand("loadVideoById", [{ videoId: vid, startSeconds: targetStart }]);
-          sendYtCommand("playVideo");
           warmPlayTimerRef.current = window.setTimeout(() => {
             warmPlayTimerRef.current = null;
             if (!standbyRef.current && !userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
               sendYtCommand("playVideo");
             }
-          }, 120);
+          }, 150);
         }
         killYtNativeCaptions();
       } else if (bootingStandbyHandoff) {
@@ -1978,20 +1982,27 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [useOfficialEmbed, reloadTick, iframeEpoch, pipActive, useNoCookieEmbed, forceMutedEmbed]);
 
-  // Hover Pre-Cue Engine (ONLY when parked in standby): pre-fetches DASH player config BEFORE user clicks!
+  // Hyper-Fast Hover & PointerDown Pre-Cue Engine (ONLY when parked in standby):
+  // - On `pointerdown`: fires `cueVideoById` at 0ms (80-150ms BEFORE `click` fires!)
+  // - On hover: fires after just 90ms so DASH playback config is ALREADY in RAM before click!
   useEffect(() => {
     if (!standby || !preCueVideoId || !ytBridgeReady || !useOfficialEmbed) return;
     if (preCuedVidRef.current === preCueVideoId || warmIframeVidRef.current === preCueVideoId) return;
-    const tid = window.setTimeout(() => {
+    const runCue = () => {
       if (!standbyRef.current || !ytBridgeReadyRef.current) return;
       preCuedVidRef.current = preCueVideoId;
       warmIframeVidRef.current = preCueVideoId;
       sendYtCommand("mute");
       sendYtCommand("cueVideoById", [{ videoId: preCueVideoId, startSeconds: 0 }]);
-    }, 160);
+    };
+    if (preCueImmediate) {
+      runCue();
+      return;
+    }
+    const tid = window.setTimeout(runCue, 90);
     return () => window.clearTimeout(tid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [standby, preCueVideoId, ytBridgeReady, useOfficialEmbed]);
+  }, [standby, preCueVideoId, preCueImmediate, ytBridgeReady, useOfficialEmbed]);
 
 
   // =========================================================================
@@ -2012,6 +2023,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     let adEnteredAtLocal = 0;
     let adKnownDurLocal = 0;
     let lastLoadedFracLocal = -1;
+    let lastSeenCurLocal = -1;
     let zeroLoadedAdTicks = 0;
     let adExitCooldownUntil = 0;
 
@@ -2255,18 +2267,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setAutoNextCountdown(null);
           setMediaPlaying(true);
           if (!adActiveRef.current) {
-            // Only confirm main video immediately if already verified OR main buffer > 0.2%
-            // (Pre-roll IMA ads emit `st === 1` with `loadedFrac === 0`; waiting 320ms lets `infoDelivery` catch the ad cleanly!)
+            // Confirm real video at 0ms when main buffer > 0.2% or already verified;
+            // if `loadedFrac === 0` (possible pre-roll IMA ad), wait 220ms so `infoDelivery` catches the ad cleanly first!
             if (confirmedMainVidLocal || lastLoadedFracLocal > 0.002) {
               confirmedMainVidLocal = true;
               markRealVideoStarted();
             } else {
               window.setTimeout(() => {
-                if (stateRef.current === 1 && !adActiveRef.current && !hasRealVideoStartedRef.current) {
+                if (stateRef.current === 1 && !adActiveRef.current && !hasRealVideoStartedRef.current && lastLoadedFracLocal !== 0) {
                   confirmedMainVidLocal = true;
                   markRealVideoStarted();
                 }
-              }, 320);
+              }, 220);
             }
           }
         } else if (st === 2) {
@@ -2414,10 +2426,30 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               (!hasRealVideoStartedRef.current && knownMainDur <= 0 && reportedDur <= 65 && info.videoData?.isAd !== false))
         );
 
-        // 3. Zero-Dead-Zone Pre-Roll IMA Ad Signature:
-        //    YouTube IMA ads keep `videoLoadedFraction === 0` while playing (`pState === 1`) and often report `duration === 0` or `<= 65s`!
-        //    Partition cleanly: long main video (`reportedDur > 65`) OR known-short main video -> Real Video;
-        //    everything else playing with `loadedFrac === 0` & `reportedCur > 0.3s` -> Real Pre-Roll Ad (immediately unclips iframe so user SEES the ad & Skip Ad button!)
+        // Track live playback progress timestamp on EVERY tick where `currentTime` advances (protects ads & playback from false Stall error!)
+        const curMovedForward = Boolean(
+          reportedCur >= 0 && lastSeenCurLocal >= 0 && reportedCur > lastSeenCurLocal + 0.04 && reportedCur - lastSeenCurLocal < 4.5
+        );
+        const isPreRollPodReset = Boolean(
+          !hasRealVideoStartedRef.current &&
+            lastSeenCurLocal >= 2.0 &&
+            reportedCur >= 0 &&
+            reportedCur < 2.0 &&
+            reportedCur < lastSeenCurLocal - 1.5 &&
+            loadedFrac <= 0.002
+        );
+        if (curMovedForward || (reportedCur > 0.25 && lastSeenCurLocal < 0)) {
+          lastMediaProgressAtRef.current = Date.now();
+        }
+        if (reportedCur >= 0) {
+          lastSeenCurLocal = reportedCur;
+        }
+
+        // 3. Zero-Dead-Zone Pre-Roll IMA Ad Signatures (catches ALL YouTube IMA ad modes!):
+        //    Mode A (EXACT `playerState === -1` IMA Ad Slot): YouTube ticks `currentTime` (0:01..0:15 -> 0:06) while keeping
+        //           main `playerState === -1` (or `3`) and `videoLoadedFraction === 0`!
+        //    Mode B (Playing IMA Ad with leaked main duration): YouTube emits `playerState === 1` + `loadedFrac === 0`
+        //           continuously while `currentTime` advances (EVEN IF `duration` leaks main video's 175s!)
         const isMainLongVideo = Boolean(
           reportedDur > 65 && (knownMainDur <= 0 || Math.abs(reportedDur - knownMainDur) <= Math.max(25, knownMainDur * 0.2))
         );
@@ -2425,15 +2457,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 3
         );
         const isLiveStream = Boolean(item.isLive || itemDurationRef.current === -1);
+        const isUnstartedSlotAd = Boolean(
+          !isLiveStream &&
+            !hasRealVideoStartedRef.current &&
+            pState !== 1 &&
+            pState !== 2 &&
+            reportedCur > 0.2 &&
+            reportedCur < 120 &&
+            (loadedFrac <= 0.002 || curMovedForward)
+        );
         const isZeroLoadedPreRollAd = Boolean(
           !isLiveStream &&
+            !hasRealVideoStartedRef.current &&
             pState === 1 &&
             loadedFrac === 0 &&
-            reportedCur > 0.25 &&
+            reportedCur > 0.35 &&
             reportedCur < 120 &&
-            reportedDur <= 120 &&
-            !isMainLongVideo &&
-            !isKnownShortMainVideo
+            info.videoData?.isAd !== false
         );
 
         // 4. Mid-roll ad sudden reset to 0s without user seek
@@ -2446,12 +2486,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             Date.now() - lastSeekAtRef.current > 2500
         );
 
-        if (isZeroLoadedPreRollAd) zeroLoadedAdTicks++;
+        if (isZeroLoadedPreRollAd || isUnstartedSlotAd) zeroLoadedAdTicks++;
         else zeroLoadedAdTicks = 0;
 
         const nowMs = Date.now();
         const inExitCooldown = nowMs < adExitCooldownUntil;
-        const confirmedHeuristicAd = Boolean(isShortAdDuration || zeroLoadedAdTicks >= 2 || isMidRollReset);
+        const confirmedHeuristicAd = Boolean(
+          isShortAdDuration ||
+            isUnstartedSlotAd ||
+            isPreRollPodReset ||
+            zeroLoadedAdTicks >= 2 ||
+            isMidRollReset
+        );
 
         if (explicitAdSignal || (!inExitCooldown && confirmedHeuristicAd)) {
           detectedAd = true;
@@ -2459,11 +2505,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           // ANTI-FLAPPING AD-EXIT HYSTERESIS:
           // Never exit ad mode while `loadedFrac === 0` just because YouTube leaked the main video's `duration`!
           const adAgeMs = adEnteredAtLocal > 0 ? nowMs - adEnteredAtLocal : 0;
-          const mainHasBuffer = loadedFrac > 0.01;
+          const mainHasBuffer = loadedFrac > 0.005;
           const explicitAdEnded = info.videoData?.isAd === false || info.adState === 0;
+          const playingBufferedMain = Boolean(mainHasBuffer && pState === 1 && adAgeMs >= 650);
           const durBackToMain = Boolean(
             mainHasBuffer &&
-              adAgeMs >= 1100 &&
+              adAgeMs >= 900 &&
               (reportedDur > 120 ||
                 (reportedDur > 65 && (knownMainDur <= 0 || Math.abs(reportedDur - knownMainDur) <= Math.max(25, knownMainDur * 0.18))) ||
                 (knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 2))
@@ -2473,20 +2520,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               (reportedCur > Math.max(adKnownDurLocal + 2, 65) ||
                 (lastMainTimeRef.current > 12 && reportedCur >= lastMainTimeRef.current - 3))
           );
-          // Pre-roll ad skipped or ended -> currentTime resets to 0:00 and real main video buffers (`loadedFrac > 0.01`)!
+          // Pre-roll ad skipped or ended -> currentTime resets to 0:00 and real main video buffers (`loadedFrac > 0.005`)!
           const preRollSkippedToStart = Boolean(
             mainHasBuffer &&
-              adPeakCurLocal >= 2.0 &&
+              adPeakCurLocal >= 1.5 &&
               reportedCur >= 0 &&
-              reportedCur < 2.0 &&
-              reportedCur < adPeakCurLocal - 1.5
+              reportedCur < 2.5 &&
+              reportedCur < adPeakCurLocal - 1.2
           );
 
-          if (explicitAdEnded || durBackToMain || curBackToMain || preRollSkippedToStart) {
+          if (explicitAdEnded || playingBufferedMain || durBackToMain || curBackToMain || preRollSkippedToStart) {
             confirmedMainVidLocal = true;
             detectedAd = false;
           }
-        } else if (pState === 1 && reportedCur > 0.25) {
+        } else if (pState === 1 && reportedCur > 0.25 && loadedFrac > 0.002) {
           confirmedMainVidLocal = true;
           detectedAd = false;
         }
@@ -2585,7 +2632,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             }
 
             // Confirm real playback IMMEDIATELY on frame #1 when state === 1 and NOT an ad (zero waiting for loadedFrac!)
-            if (pState === 1 && !isShortAdDuration && !isZeroLoadedPreRollAd && (lastLoadedFracLocal !== 0 || isMainLongVideo || isKnownShortMainVideo || reportedCur > 65)) {
+            if (pState === 1 && !isShortAdDuration && !isZeroLoadedPreRollAd && !isUnstartedSlotAd && (lastLoadedFracLocal > 0.001 || reportedCur > 65)) {
               const validResumePos =
                 resumeStartRef.current <= 5 || reportedCur >= Math.max(1, resumeStartRef.current - 3);
               const smoothAdvance =
@@ -2605,7 +2652,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   sendYtCommand("setPlaybackQuality", [bestCascadeCodeLocal]);
                 }
               }
-            } else if (delta > 0.08 && delta < 2.2 && pState !== 2 && pState !== 0 && pState !== 5 && pState !== -1 && !isShortAdDuration) {
+            } else if (delta > 0.08 && delta < 2.2 && pState !== 2 && pState !== 0 && pState !== 5 && pState !== -1 && !isShortAdDuration && !isZeroLoadedPreRollAd && !isUnstartedSlotAd && lastLoadedFracLocal > 0.001) {
               // Smooth real-time frame advance (0.08s..2.2s) even if playerState omitted on this tick
               confirmedMainVidLocal = true;
               setStalledBlackScreen(false);
@@ -2856,26 +2903,29 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       };
     }
 
-    // 1. At 0.55s post-bridge-ready: if still idle (-1/5/2), send a clean UNMUTED play nudge (NEVER mutes!)
+    // 1. At 0.5s post-bridge-ready: if still idle (-1/5/2) and NOT actively ticking an ad, send a clean UNMUTED play nudge
     const nudgeId = window.setTimeout(() => {
-      if (!standbyRef.current && !userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && (stateRef.current === -1 || stateRef.current === 5 || stateRef.current === 2)) {
+      const recentlyProgressed = Date.now() - lastMediaProgressAtRef.current < 3500;
+      if (!standbyRef.current && !userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && !recentlyProgressed && (stateRef.current === -1 || stateRef.current === 5 || stateRef.current === 2)) {
         triggerStaggeredMutedAutoplay();
 
-        // Only reveal 1-tap Play (with sound!) if YouTube explicitly stayed CUED (5) or strictly idle (-1/2) without buffering
-        const waitMs = stateRef.current === 5 ? 2000 : 9000;
+        // Only reveal 1-tap Play (with sound!) if YouTube explicitly stayed CUED (5) or strictly idle (-1/2) with zero progress
+        const waitMs = stateRef.current === 5 ? 2000 : 9500;
         if (startupTapTimerRef.current) window.clearTimeout(startupTapTimerRef.current);
         startupTapTimerRef.current = window.setTimeout(() => {
           startupTapTimerRef.current = null;
-          if (!standbyRef.current && !userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
+          const stillActive = Date.now() - lastMediaProgressAtRef.current < 4000;
+          if (!standbyRef.current && !userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && !stillActive && stateRef.current !== 1 && stateRef.current !== 3) {
             setStartupNeedsTap(true);
           }
         }, waitMs);
       }
-    }, 550);
+    }, 500);
 
-    // 2. At 22s: ONLY if completely dead at -1 (never if playing=1, buffering=3, or during an ad!)
+    // 2. At 22s: ONLY if completely dead with ZERO playback/ad progress (NEVER pops up over a playing ad or buffering video!)
     stallTimerRef.current = window.setTimeout(() => {
-      if (!standbyRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && !startupNeedsTapRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
+      const recentlyProgressed = Date.now() - lastMediaProgressAtRef.current < 5000;
+      if (!standbyRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && !startupNeedsTapRef.current && !recentlyProgressed && stateRef.current !== 1 && stateRef.current !== 3) {
         setStalledBlackScreen(true);
       }
     }, 22000);
