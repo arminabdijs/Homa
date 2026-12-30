@@ -4025,7 +4025,7 @@ export const YouTubeView: React.FC = () => {
          ========================================================= */}
       {(() => {
         const isWatchActive = Boolean(page === "watch" && watchItem);
-        const warmSeedVid = watchItem?.videoId || standbyPreCueVid || feedVideos[0]?.videoId || subsFeed[0]?.videoId || "M7lc1UVf-VE";
+        const warmSeedVid = watchItem?.videoId || "M7lc1UVf-VE";
         const effectivePlayerItem: MediaItem = watchItem || {
           id: `yt_warm_${warmSeedVid}`,
           kind: "youtube",

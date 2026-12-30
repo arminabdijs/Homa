@@ -1090,8 +1090,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // Read saved resume timestamp ONCE per video change
   const resumeStartRef = useRef<number>(0);
   const lastVideoKeyRef = useRef<string>("");
-  const currentVideoKey = `${item.id}_${item.videoId || ""}`;
-  if (lastVideoKeyRef.current !== currentVideoKey) {
+  const currentVideoKey = `${standby ? "sb" : "act"}_${item.id}_${item.videoId || ""}`;
+  if (!standby && lastVideoKeyRef.current !== currentVideoKey) {
     lastVideoKeyRef.current = currentVideoKey;
     const storeSnap = usePlannerStore.getState();
     const saved = item.videoId ? storeSnap.data.youtubeWatchProgress?.[item.videoId] : undefined;
@@ -1336,6 +1336,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         sendYtCommand("mute");
       }
       stopBuffering();
+      hasRealVideoStartedRef.current = false;
       setHasRealVideoStarted(false);
       setStartupNeedsTap(false);
       setStalledBlackScreen(false);
@@ -1418,6 +1419,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setYtBridgeReady(false);
       setYtIframeLoaded(false);
     }
+    hasRealVideoStartedRef.current = false;
     setHasRealVideoStarted(false);
     adActiveRef.current = false;
     lastMainTimeRef.current = resumeStartRef.current;
@@ -1563,21 +1565,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.kind, item.videoId, item.localBlobKey, item.url, reloadTick, standby]);
-
-  // Hover Pre-Cue Engine (ONLY when parked in standby): pre-fetches DASH player config BEFORE user clicks!
-  useEffect(() => {
-    if (!standby || !preCueVideoId || !ytBridgeReady || !useOfficialEmbed) return;
-    if (preCuedVidRef.current === preCueVideoId || warmIframeVidRef.current === preCueVideoId) return;
-    const tid = window.setTimeout(() => {
-      if (!standbyRef.current || !ytBridgeReadyRef.current) return;
-      preCuedVidRef.current = preCueVideoId;
-      warmIframeVidRef.current = preCueVideoId;
-      sendYtCommand("mute");
-      sendYtCommand("cueVideoById", [{ videoId: preCueVideoId, startSeconds: 0 }]);
-    }, 160);
-    return () => window.clearTimeout(tid);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [standby, preCueVideoId, ytBridgeReady, useOfficialEmbed]);
 
   // =========================================================================
   // ISOLATED RELAY STREAM BYPASS (NEVER resets Embed or loops on failure!)
@@ -1991,6 +1978,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [useOfficialEmbed, reloadTick, iframeEpoch, pipActive, useNoCookieEmbed, forceMutedEmbed]);
 
+  // Hover Pre-Cue Engine (ONLY when parked in standby): pre-fetches DASH player config BEFORE user clicks!
+  useEffect(() => {
+    if (!standby || !preCueVideoId || !ytBridgeReady || !useOfficialEmbed) return;
+    if (preCuedVidRef.current === preCueVideoId || warmIframeVidRef.current === preCueVideoId) return;
+    const tid = window.setTimeout(() => {
+      if (!standbyRef.current || !ytBridgeReadyRef.current) return;
+      preCuedVidRef.current = preCueVideoId;
+      warmIframeVidRef.current = preCueVideoId;
+      sendYtCommand("mute");
+      sendYtCommand("cueVideoById", [{ videoId: preCueVideoId, startSeconds: 0 }]);
+    }, 160);
+    return () => window.clearTimeout(tid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [standby, preCueVideoId, ytBridgeReady, useOfficialEmbed]);
+
+
   // =========================================================================
   // TWO-WAY YOUTUBE POSTMESSAGE BRIDGE + 4-SIGNAL AD DETECTOR + HISTORY SYNC
   // =========================================================================
@@ -1999,7 +2002,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     let lastSaveTs = 0;
     let gotFirstMessage = ytBridgeReadyRef.current;
     adActiveRef.current = false;
-    let hasRealStartedLocal = false;
     let confirmedMainVidLocal = false;
     let lockedQualityApplied = false;
     let bestCascadeCodeLocal = "hd1080";
@@ -2098,7 +2100,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (!userExplicitlyPausedRef.current && mpPlayingRef.current) {
           if (autoplayFallbackTimerRef.current) window.clearTimeout(autoplayFallbackTimerRef.current);
           autoplayFallbackTimerRef.current = window.setTimeout(() => {
-            if (userExplicitlyPausedRef.current || hasRealStartedLocal || adActiveRef.current) return;
+            if (userExplicitlyPausedRef.current || hasRealVideoStartedRef.current || adActiveRef.current) return;
             if (stateRef.current === -1 || stateRef.current === 5 || stateRef.current === 2) {
               startupPlayAttemptRef.current++;
               sendYtCommand("playVideo");
@@ -2107,7 +2109,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               autoplayFallbackTimerRef.current = null;
               if (
                 !userExplicitlyPausedRef.current &&
-                !hasRealStartedLocal &&
+                !hasRealVideoStartedRef.current &&
                 !adActiveRef.current &&
                 stateRef.current !== 1 &&
                 stateRef.current !== 3
@@ -2155,8 +2157,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
       const markRealVideoStarted = () => {
         if (adActiveRef.current) return;
-        if (!hasRealStartedLocal) {
-          hasRealStartedLocal = true;
+        if (!hasRealVideoStartedRef.current) {
+          hasRealVideoStartedRef.current = true;
           setMediaPlaying(true);
           setAutoplayMutedFallback(false);
           if (!muted) {
@@ -2204,7 +2206,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           // Real YouTube BUFFERING -> show sleek ring loader + 6.5s mobile DASH unstick nudge (max 2x per video)
           if (!adActiveRef.current) {
             startBuffering(15000, 250);
-            if (hasRealStartedLocal && bufUnstickCountRef.current < 2) {
+            if (hasRealVideoStartedRef.current && bufUnstickCountRef.current < 2) {
               if (bufUnstickTimerRef.current) window.clearTimeout(bufUnstickTimerRef.current);
               bufUnstickTimerRef.current = window.setTimeout(() => {
                 bufUnstickTimerRef.current = null;
@@ -2222,7 +2224,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (st === 5) {
           // Video cued (e.g. after `loadVideoById` or autoplay-policy cue): immediately start WITH SOUND!
           stopBuffering();
-          if (!userExplicitlyPausedRef.current && !hasRealStartedLocal && !adActiveRef.current && mpPlayingRef.current) {
+          if (!userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && mpPlayingRef.current) {
             startupPlayAttemptRef.current++;
             if (startupPlayAttemptRef.current <= 2) {
               if (!muted) {
@@ -2260,7 +2262,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               markRealVideoStarted();
             } else {
               window.setTimeout(() => {
-                if (stateRef.current === 1 && !adActiveRef.current && !hasRealStartedLocal) {
+                if (stateRef.current === 1 && !adActiveRef.current && !hasRealVideoStartedRef.current) {
                   confirmedMainVidLocal = true;
                   markRealVideoStarted();
                 }
@@ -2294,7 +2296,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
           // Startup autoplay-guard: if YouTube emitted PAUSED (`2`) BEFORE a single frame ever played AND the user
           // never clicked Pause, do NOT flip `mpPlaying` to false — nudge unmuted `playVideo` cleanly!
-          if (!hasRealStartedLocal && !userExplicitlyPausedRef.current) {
+          if (!hasRealVideoStartedRef.current && !userExplicitlyPausedRef.current) {
             startupPlayAttemptRef.current++;
             if (startupPlayAttemptRef.current <= 2) {
               if (!muted) {
@@ -2313,7 +2315,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             const d = durRef.current || itemDurationRef.current || 0;
             recordVideoWatchProgress(item.videoId, curTimeRef.current, d);
           }
-        } else if (st === 0 && !adActiveRef.current && hasRealStartedLocal && !endedFiredRef.current && Date.now() - warmSwitchStartedAtRef.current > 1800) {
+        } else if (st === 0 && !adActiveRef.current && hasRealVideoStartedRef.current && !endedFiredRef.current && Date.now() - warmSwitchStartedAtRef.current > 1800) {
           stopBuffering();
           endedFiredRef.current = true;
           setMediaPlaying(false);
@@ -2360,7 +2362,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           const bestCode = pickCascadeEmbedQuality(info.availableQualityLevels);
           if (bestCode && bestCode !== bestCascadeCodeLocal) {
             bestCascadeCodeLocal = bestCode;
-            if (hasRealStartedLocal) {
+            if (hasRealVideoStartedRef.current) {
               sendYtCommand("setPlaybackQuality", [bestCode]);
             }
           }
@@ -2409,7 +2411,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             reportedDur <= 120 &&
             (reportedCur < 0 || reportedCur <= Math.max(65, reportedDur + 2)) &&
             ((knownMainDur > 85 && Math.abs(reportedDur - knownMainDur) > 20) ||
-              (!hasRealStartedLocal && knownMainDur <= 0 && reportedDur <= 65 && info.videoData?.isAd !== false))
+              (!hasRealVideoStartedRef.current && knownMainDur <= 0 && reportedDur <= 65 && info.videoData?.isAd !== false))
         );
 
         // 3. Zero-Dead-Zone Pre-Roll IMA Ad Signature:
@@ -2436,7 +2438,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         // 4. Mid-roll ad sudden reset to 0s without user seek
         const isMidRollReset = Boolean(
-          hasRealStartedLocal &&
+          hasRealVideoStartedRef.current &&
             !adActiveRef.current &&
             lastMainTimeRef.current > 10 &&
             reportedCur >= 0 &&
@@ -2572,13 +2574,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (reportedCur >= 0) {
           // Ignore transient `0:00` jitter emitted by YouTube while seeking to `start=N` before real playback begins!
           const isTransientStartZero =
-            !hasRealStartedLocal && resumeStartRef.current > 5 && reportedCur < 1 && pState !== 1;
+            !hasRealVideoStartedRef.current && resumeStartRef.current > 5 && reportedCur < 1 && pState !== 1;
           if (!isTransientStartZero) {
             const prevCur = curTimeRef.current;
             const delta = reportedCur - prevCur;
             curTimeRef.current = reportedCur;
             curTimeUpdatedAtRef.current = performance.now();
-            if (hasRealStartedLocal && reportedCur > 1) {
+            if (hasRealVideoStartedRef.current && reportedCur > 1) {
               lastMainTimeRef.current = reportedCur;
             }
 
@@ -2633,10 +2635,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
             const now = Date.now();
             const d = durRef.current || itemDurationRef.current || 0;
-            if (hasRealStartedLocal && item.videoId && reportedCur >= 4.5 && lastSaveTs === 0) {
+            if (hasRealVideoStartedRef.current && item.videoId && reportedCur >= 4.5 && lastSaveTs === 0) {
               lastSaveTs = now;
               recordVideoWatchProgress(item.videoId, reportedCur, d);
-            } else if (hasRealStartedLocal && item.videoId && reportedCur > 1.5 && now - lastSaveTs > 12000) {
+            } else if (hasRealVideoStartedRef.current && item.videoId && reportedCur > 1.5 && now - lastSaveTs > 12000) {
               lastSaveTs = now;
               recordVideoWatchProgress(item.videoId, reportedCur, d);
             }
