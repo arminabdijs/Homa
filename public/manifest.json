@@ -1,6 +1,6 @@
 {
-  "name": "بُردار — فضای هوشمند زمان، تمرکز و یوتیوب",
-  "short_name": "بُردار",
+  "name": "گاه — فضای شخصی زمان، تمرکز و یادگیری",
+  "short_name": "گاه",
   "description": "برنامه‌ریزی روزانه، تایم‌باکسینگ ۲۴ ساعته، اتاق تمرکز، مدیریت پروژه، عادات و یوتیوب یکپارچه",
   "start_url": "./",
   "scope": "./",
@@ -18,25 +18,25 @@
   ],
   "icons": [
     {
-      "src": "./assets/images/bordar-icon-192.png",
+      "src": "./assets/images/gah-icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./assets/images/bordar-icon-512.png",
+      "src": "./assets/images/gah-icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./assets/images/bordar-icon-maskable-192.png",
+      "src": "./assets/images/gah-icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "./assets/images/bordar-icon-maskable-512.png",
+      "src": "./assets/images/gah-icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

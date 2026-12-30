@@ -137,7 +137,7 @@ export const Sidebar: React.FC = () => {
             <div className="w-7 h-7 rounded-lg bg-accent text-accent-fg flex items-center justify-center shrink-0">
               <BrandLogo className="w-6 h-6" />
             </div>
-            <span className="text-[14.5px] font-bold text-ink-1 tracking-tight truncate">بُردار</span>
+            <span className="text-[14.5px] font-bold text-ink-1 tracking-tight truncate">گاه</span>
           </div>
 
           <button
@@ -221,8 +221,8 @@ export const Sidebar: React.FC = () => {
             <button
               type="button"
               onClick={() => void triggerPwaInstall()}
-              title="نصب اپلیکیشن بُردار"
-              aria-label="نصب اپلیکیشن بُردار"
+              title="نصب اپلیکیشن گاه"
+              aria-label="نصب اپلیکیشن گاه"
               className={clsx(
                 "w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0 transition bg-accent-soft text-accent hover:bg-accent hover:text-accent-fg",
                 collapsed && "lg:hidden"

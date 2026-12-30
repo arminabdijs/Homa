@@ -1,17 +1,11 @@
-// Bordar Ultra-Fast PWA Service Worker (v14.30.0)
-// - Network-first for manifest.json so Chrome WebAPK installer always sees the live manifest
-// - Fast 1.8s network-first with instant cached index.html fallback for navigations
-// - Cache-first for immutable Vite content-hashed bundles & fonts (/assets/* excluding /assets/images/*)
-// - Strict pass-through for all external APIs, YouTube, Google & Cloudflare Worker
-const CACHE_NAME = "bordar-shell-v14-30";
+// Gah Ultra-Fast PWA Service Worker (v14.31.0)
+const CACHE_NAME = "gah-shell-v14-31";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./favicon.svg",
-  "./assets/images/bordar-icon-192.png",
-  "./assets/images/bordar-icon-512.png",
-  "./assets/images/bordar-icon-maskable-192.png",
-  "./assets/images/bordar-icon-maskable-512.png",
+  "./assets/images/gah-icon-192.png",
+  "./assets/images/gah-icon-512.png",
 ];
 
 self.addEventListener("install", (event) => {
@@ -40,7 +34,7 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.includes("/api/")) return;
 
-  // Always network-first for manifest.json so Chrome WebAPK minting never sees a stale cached manifest!
+  // Always network-first for manifest.json so Chrome/Android installer always sees the live manifest
   if (url.pathname.endsWith("/manifest.json")) {
     event.respondWith(
       fetch(req, { cache: "no-cache" })
@@ -56,8 +50,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation requests (installed PWA launch & Chrome shortcut launch):
-  // Race fast network (1.8s cap) against cached index.html so app NEVER hangs on slow mobile/filtered networks!
+  // Navigation requests: fast 1.8s network race with cached index.html fallback
   if (req.mode === "navigate") {
     event.respondWith(
       (async () => {
@@ -96,7 +89,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Cache-first ONLY for immutable content-hashed Vite JS/CSS/font bundles (never static `/assets/images/`)
+  // Cache-first ONLY for immutable content-hashed Vite JS/CSS/font bundles
   if (url.pathname.includes("/assets/") && !url.pathname.includes("/assets/images/")) {
     event.respondWith(
       caches.match(req).then((cached) => {

@@ -203,7 +203,7 @@ export const SettingsView: React.FC = () => {
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
               <ShieldCheck className="w-5 h-5 text-ok shrink-0" />
               <span>حساب کاربری و همگام‌سازی ابری</span>
-              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.30</span>
+              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.31</span>
             </h2>
             <span
               className={clsx(
@@ -419,7 +419,7 @@ export const SettingsView: React.FC = () => {
               <span>نصب روی گوشی و دسکتاپ (اپلیکیشن مستقل و میانبر)</span>
             </h2>
             <p className="text-xs text-ink-2 leading-6 mt-1">
-              بُردار به‌طور کامل با استاندارد PWA پیکربندی شده است تا هم به‌صورت <strong>اپلیکیشن مستقل (Install)</strong> و هم به‌صورت <strong>میانبر کروم (Create shortcut)</strong> با آیکون استاندارد و اجرای سریع آفلاین نصب شود.
+              گاه به‌طور کامل با استاندارد PWA پیکربندی شده است تا هم به‌صورت <strong>اپلیکیشن مستقل (Install)</strong> و هم به‌صورت <strong>میانبر کروم (Create shortcut)</strong> با آیکون استاندارد و اجرای سریع آفلاین نصب شود.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
@@ -433,7 +433,7 @@ export const SettingsView: React.FC = () => {
                 disabled={pwaSt.installing}
                 onClick={async () => {
                   const res = await triggerPwaInstall();
-                  if (res === "accepted") addToast("در حال نصب اپلیکیشن بُردار روی دستگاه شما...");
+                  if (res === "accepted") addToast("در حال نصب اپلیکیشن گاه روی دستگاه شما...");
                 }}
                 className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition disabled:opacity-60"
               >
