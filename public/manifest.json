@@ -6,23 +6,12 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "display_override": [
-    "window-controls-overlay",
-    "standalone",
-    "minimal-ui"
-  ],
   "orientation": "any",
   "background_color": "#0d0e11",
   "theme_color": "#0d0e11",
   "dir": "rtl",
   "lang": "fa",
   "prefer_related_applications": false,
-  "launch_handler": {
-    "client_mode": [
-      "navigate-existing",
-      "auto"
-    ]
-  },
   "categories": [
     "productivity",
     "education",
@@ -52,62 +41,6 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
-    },
-    {
-      "src": "./favicon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
-    }
-  ],
-  "shortcuts": [
-    {
-      "name": "برنامه امروز",
-      "short_name": "امروز",
-      "url": "./#today",
-      "icons": [
-        {
-          "src": "./assets/images/bordar-icon-192.png",
-          "sizes": "192x192",
-          "type": "image/png"
-        }
-      ]
-    },
-    {
-      "name": "یوتیوب بُردار",
-      "short_name": "یوتیوب",
-      "url": "./#youtube",
-      "icons": [
-        {
-          "src": "./assets/images/bordar-icon-192.png",
-          "sizes": "192x192",
-          "type": "image/png"
-        }
-      ]
-    },
-    {
-      "name": "اتاق تمرکز",
-      "short_name": "تمرکز",
-      "url": "./#focus",
-      "icons": [
-        {
-          "src": "./assets/images/bordar-icon-192.png",
-          "sizes": "192x192",
-          "type": "image/png"
-        }
-      ]
-    },
-    {
-      "name": "وظایف",
-      "short_name": "وظایف",
-      "url": "./#tasks",
-      "icons": [
-        {
-          "src": "./assets/images/bordar-icon-192.png",
-          "sizes": "192x192",
-          "type": "image/png"
-        }
-      ]
     }
   ]
 }

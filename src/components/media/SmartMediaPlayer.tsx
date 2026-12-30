@@ -765,6 +765,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [isBuffering, setIsBuffering] = useState(false);
   const [ytPlayerState, setYtPlayerState] = useState<number>(-1);
   const [autoplayMutedFallback, setAutoplayMutedFallback] = useState<boolean>(false);
+  const [forceMutedEmbed, setForceMutedEmbed] = useState<boolean>(false);
+  const embedStartedMutedRef = useRef<boolean>(false);
+  const mutedReloadTriedRef = useRef<boolean>(false);
   const autoplayFallbackTimerRef = useRef<number | null>(null);
   const bufferingDelayRef = useRef<number | null>(null);
   const bufferingSafetyRef = useRef<number | null>(null);
@@ -1313,12 +1316,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setForceRelayForVid(null);
       setRelayBypassing(false);
     }
-    setAutoplayMutedFallback(startEmbedMuted && !muted && !userUnlockedAudioRef.current);
     userExplicitlyPausedRef.current = false;
     warmReloadTriedRef.current = false;
+    mutedReloadTriedRef.current = false;
+    setForceMutedEmbed(false);
     if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
-          if (autoplayMuteDelayRef.current) { window.clearTimeout(autoplayMuteDelayRef.current); autoplayMuteDelayRef.current = null; }
-          if (warmPlayTimerRef.current) { window.clearTimeout(warmPlayTimerRef.current); warmPlayTimerRef.current = null; }
     if (autoplayMuteDelayRef.current) { window.clearTimeout(autoplayMuteDelayRef.current); autoplayMuteDelayRef.current = null; }
     if (warmPlayTimerRef.current) { window.clearTimeout(warmPlayTimerRef.current); warmPlayTimerRef.current = null; }
 
@@ -1339,6 +1341,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         ytIframeRef.current?.contentWindow &&
         warmIframeVidRef.current &&
         warmIframeVidRef.current !== item.videoId
+    );
+    // CRITICAL MOBILE FIX:
+    // A freshly mounted cross-origin YouTube iframe on Android/iOS MUST start muted (`mute=1&autoplay=1`)
+    // and MUST NOT call programmatic `unMute()` until user taps, or Chrome pauses playback immediately!
+    // Warm `loadVideoById` switches inside an already-unlocked iframe keep sound enabled seamlessly.
+    const willMountFreshMuted = !canWarmSwitch && startEmbedMuted && !muted;
+    setAutoplayMutedFallback(
+      willMountFreshMuted || (canWarmSwitch && startEmbedMuted && !muted && !userUnlockedAudioRef.current)
     );
     if (!canWarmSwitch) {
       setYtBridgeReady(false);
@@ -1840,7 +1850,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const officialEmbedSrc = useMemo(() => {
     if (!useOfficialEmbed || !item.videoId || pipActive) return "";
     warmIframeVidRef.current = item.videoId;
-    const shouldStartMuted = startEmbedMuted && !userUnlockedAudioRef.current;
+    const shouldStartMuted = Boolean(startEmbedMuted || forceMutedEmbed || muted);
+    embedStartedMutedRef.current = shouldStartMuted;
     const base = buildDirectEmbedUrl(
       item.videoId,
       item.playlistId,
@@ -1852,7 +1863,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     );
     return `${base}&widgetid=${widgetIdRef.current}`;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [useOfficialEmbed, reloadTick, iframeEpoch, pipActive, useNoCookieEmbed]);
+  }, [useOfficialEmbed, reloadTick, iframeEpoch, pipActive, useNoCookieEmbed, forceMutedEmbed]);
 
   // =========================================================================
   // TWO-WAY YOUTUBE POSTMESSAGE BRIDGE + 4-SIGNAL AD DETECTOR + HISTORY SYNC
@@ -1917,7 +1928,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         setYtBridgeReady(true);
         setYtIframeLoaded(true);
         killYtNativeCaptions();
-        if (muted || (startEmbedMuted && !userUnlockedAudioRef.current)) sendYtCommand("mute");
+        if (muted || embedStartedMutedRef.current) sendYtCommand("mute");
         if (mpPlaybackRate && mpPlaybackRate !== 1) {
           sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
         }
@@ -2582,8 +2593,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setReloadTick((t) => t + 1);
   }, [reloadNonce]);
 
-  // Automatic Black-Screen Stall Guard:
-  // Keeps YouTube's chrome 100% clipped at ALL times (never unclips during normal loading!)
+  // Automatic Autoplay & Black-Screen Stall Guard:
+  // - Waits for `ytBridgeReady` before running autoplay nudges or showing `startupNeedsTap`
+  //   (eliminates premature Play button on mobile/VPN while YouTube's player script is still loading!)
+  // - Escalates cleanly: 0.45s playVideo -> 1.3s staggered mute+play -> native URL `mute=1` reload (1x) -> 3.0s tap fallback
   useEffect(() => {
     if (!useOfficialEmbed || !ytIframeLoaded || hasRealVideoStarted || isAdPlaying || embedErrorCode !== null || pipActive || relayBypassing || loading || altEmbedMirrorIdx >= 0) {
       setStalledBlackScreen(false);
@@ -2593,14 +2606,34 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
       return;
     }
-    // 0. Fast unmuted nudge at 0.65s (covers warm Mix/Sidebar switches where `onReady` does not re-fire!)
+
+    // If iframe HTML loaded but YouTube JS bridge hasn't even connected yet (slow VPN / heavy manifest),
+    // wait cleanly without prematurely flashing `startupNeedsTap`; only flag network stall after 14s!
+    if (!ytBridgeReady) {
+      stallTimerRef.current = window.setTimeout(() => {
+        if (!hasRealVideoStartedRef.current && !adActiveRef.current && !ytBridgeReadyRef.current && stateRef.current !== 1) {
+          setStalledBlackScreen(true);
+        }
+      }, 14000);
+      return () => {
+        if (stallTimerRef.current) {
+          window.clearTimeout(stallTimerRef.current);
+          stallTimerRef.current = null;
+        }
+      };
+    }
+
+    // Bridge IS ready -> drive reliable automatic playback!
+    // 0. Fast play nudge at 0.45s (covers warm Mix/Sidebar switches & freshly muted mobile embeds)
     const fastNudgeId = window.setTimeout(() => {
       if (!userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && (stateRef.current === -1 || stateRef.current === 5 || stateRef.current === 2)) {
+        if (embedStartedMutedRef.current) sendYtCommand("mute");
         sendYtCommand("playVideo");
       }
-    }, 650);
+    }, 450);
 
-    // 1. At 1.45s: if still unstarted (-1), cued (5), or startup-paused (2), run staggered muted autoplay!
+    // 1. At 1.35s post-bridge-ready: if still unstarted (-1), cued (5), or startup-paused (2), run staggered muted autoplay!
+    let urlMutedFallbackId: number | null = null;
     const nudgeId = window.setTimeout(() => {
       if (!userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && (stateRef.current === -1 || stateRef.current === 5 || stateRef.current === 2)) {
         // If a warm `loadVideoById` switch stayed strictly `-1` without buffering, cleanly remount iframe ONCE!
@@ -2612,34 +2645,52 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           return;
         }
         triggerStaggeredMutedAutoplay();
-        // If browser/Brave Shields STILL strictly block even muted autoplay after 1.8s, show clean 1-tap Play button!
+
+        // If the iframe URL didn't originally carry `mute=1` (Desktop strict autoplay) and postMessage still failed after 1.1s,
+        // remount ONCE with native URL `autoplay=1&mute=1` which Chrome/Brave/Safari honor natively!
+        if (!embedStartedMutedRef.current && !mutedReloadTriedRef.current) {
+          urlMutedFallbackId = window.setTimeout(() => {
+            urlMutedFallbackId = null;
+            if (!userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
+              mutedReloadTriedRef.current = true;
+              setForceMutedEmbed(true);
+              setAutoplayMutedFallback(true);
+              setIframeEpoch((e) => e + 1);
+            }
+          }, 1100);
+          return;
+        }
+
+        // Only after a generous 3.0s window (allows long 6-hour videos on mobile VPN to seek & buffer `start=N`)
+        // AND only if not buffering (3) or playing (1), reveal clean 1-tap Play button!
         if (startupTapTimerRef.current) window.clearTimeout(startupTapTimerRef.current);
         startupTapTimerRef.current = window.setTimeout(() => {
           startupTapTimerRef.current = null;
           if (!userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
             setStartupNeedsTap(true);
           }
-        }, 1800);
+        }, 3000);
       }
-    }, 1450);
+    }, 1350);
 
-    // 2. At 11s: only if truly stalled on network (NOT cleanly waiting for user Play tap!), show Retry / Relay inside Madar's curtain!
+    // 2. At 13s: only if truly stalled on network (NOT cleanly waiting for user Play tap!), show Retry / Relay inside Bordar's curtain!
     stallTimerRef.current = window.setTimeout(() => {
       if (!hasRealVideoStartedRef.current && !adActiveRef.current && !startupNeedsTapRef.current && stateRef.current !== 1) {
         setStalledBlackScreen(true);
       }
-    }, 11000);
+    }, 13000);
 
     return () => {
       window.clearTimeout(fastNudgeId);
       window.clearTimeout(nudgeId);
+      if (urlMutedFallbackId) window.clearTimeout(urlMutedFallbackId);
       if (startupTapTimerRef.current) { window.clearTimeout(startupTapTimerRef.current); startupTapTimerRef.current = null; }
       if (stallTimerRef.current) {
         window.clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
       }
     };
-  }, [useOfficialEmbed, ytIframeLoaded, hasRealVideoStarted, isAdPlaying, embedErrorCode, pipActive, relayBypassing, loading, altEmbedMirrorIdx, item.videoId, reloadTick]);
+  }, [useOfficialEmbed, ytIframeLoaded, ytBridgeReady, hasRealVideoStarted, isAdPlaying, embedErrorCode, pipActive, relayBypassing, loading, altEmbedMirrorIdx, item.videoId, reloadTick, iframeEpoch]);
 
   // Keep instant PiP window synced when switching videos while PiP is open
   useEffect(() => {
@@ -2976,6 +3027,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setMuted(false);
           sendYtCommand("unMute");
           sendYtCommand("setVolume", [Math.round((mpVolume || 0.85) * 100)]);
+          sendYtCommand("playVideo");
+          setMediaPlaying(true);
           bumpHud(4500);
           return;
         }
@@ -3556,6 +3609,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               } else {
                 sendYtCommand("unMute");
                 sendYtCommand("setVolume", [Math.round((mpVolume || 0.85) * 100)]);
+                sendYtCommand("playVideo");
+                setMediaPlaying(true);
               }
               bumpHud(4500);
             }}
