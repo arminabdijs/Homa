@@ -6,17 +6,17 @@ interface BrandLogoProps {
   className?: string;
 }
 
-export const BrandLogo: React.FC<BrandLogoProps> = ({ className = "w-11 h-11" }) => {
+export const BrandLogo: React.FC<BrandLogoProps> = ({ className = "w-12 h-12" }) => {
   return (
     <img
       src={homaMark}
       alt="هَما"
-      width={96}
-      height={96}
+      width={128}
+      height={128}
       decoding="async"
       draggable={false}
       className={clsx(
-        "rounded-xl object-cover select-none bg-[#0F1014] ring-1 ring-[#E0B963]/35 shadow-sm",
+        "object-contain select-none drop-shadow-[0_2px_6px_rgba(0,0,0,0.35)]",
         className
       )}
     />

@@ -81,7 +81,7 @@ export const WelcomeOnboarding: React.FC = () => {
 
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center gap-1.5 pt-1">
-          <BrandLogo className="w-16 h-16 shadow-lg" />
+          <BrandLogo className="w-20 h-20" />
           <h2 className="text-lg sm:text-xl font-bold text-ink-1 tracking-tight">
             {isFirstVisit ? "به هَما خوش آمدید" : "ورود به حساب"}
           </h2>
