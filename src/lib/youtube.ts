@@ -1153,16 +1153,19 @@ export function buildSubtitleFetchUrl(
   translateLang: string
 ): string {
   if (!baseTrackUrl) return "";
+  if (baseTrackUrl.startsWith("local://")) return baseTrackUrl;
   const cleanTlang = (translateLang || "").trim();
   const cleanSrc = (sourceCode || "").trim().toLowerCase();
-  if (!cleanTlang || cleanTlang === "off" || cleanSrc.startsWith(cleanTlang.toLowerCase())) {
-    return baseTrackUrl;
-  }
+  const needTlang = Boolean(cleanTlang && cleanTlang !== "off" && !cleanSrc.startsWith(cleanTlang.toLowerCase()));
   try {
     const u = new URL(baseTrackUrl);
-    u.searchParams.set("tlang", cleanTlang);
+    if (u.pathname === "/api/subtitles") {
+      u.searchParams.set("sv", "3");
+    }
+    if (needTlang) u.searchParams.set("tlang", cleanTlang);
     return u.toString();
   } catch {
+    if (!needTlang) return baseTrackUrl;
     const sep = baseTrackUrl.includes("?") ? "&" : "?";
     return `${baseTrackUrl}${sep}tlang=${encodeURIComponent(cleanTlang)}`;
   }
@@ -1174,7 +1177,7 @@ export async function fetchYouTubeCaptions(
 ): Promise<YouTubeSubtitleTrack[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
-  const ck = `captions14:${videoId}:${proxy}`;
+  const ck = `captions16:${videoId}:${proxy}`;
   const cached = cacheGet<YouTubeSubtitleTrack[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {
@@ -1213,23 +1216,18 @@ export function parseWebVttCues(vttRaw: string): SubtitleCue[] {
     const start = parseVttTimestamp(startRaw.trim().split(/\s+/)[0]);
     const end = parseVttTimestamp(endRaw.trim().split(/\s+/)[0]);
     if (end <= start || end - start < 0.04) continue;
-    let body = lines
-      .slice(timeIdx + 1)
-      .join("\n")
-      .replace(/<[^>]+>/g, "")
-      .replace(/\u200b|\u200e|\u200f|\ufeff/g, "")
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&nbsp;/g, " ")
-      .replace(/&#39;|&#x27;|&apos;/gi, "'")
-      .replace(/&quot;/g, '"')
-      .replace(/\[\s*[_\-–—.\s]*\s*\]/g, " ")
-      .replace(/ي/g, "ی")
-      .replace(/ك/g, "ک")
-      .replace(/[ \t]{2,}/g, " ")
-      .trim();
-    if (!body || /^[\[\]()_\-–—.\s]+$/.test(body)) continue;
+    let body = stripNonDialogueSubtitleTags(
+      lines
+        .slice(timeIdx + 1)
+        .join("\n")
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&nbsp;/g, " ")
+        .replace(/&#39;|&#x27;|&apos;/gi, "'")
+        .replace(/&quot;/g, '"')
+    );
+    if (!body) continue;
 
     // Deduplicate YouTube rolling auto-caption lines, prefix builds & micro-overlaps
     const prev = cues[cues.length - 1];
@@ -1261,27 +1259,50 @@ export function parseWebVttCues(vttRaw: string): SubtitleCue[] {
   return cues;
 }
 
-export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> {
-  if (!vttUrl) return [];
-  const ck = `vtt15:${vttUrl}`;
-  const cached = cacheGet<SubtitleCue[]>(ck);
-  if (cached && cached.length > 0) return cached;
+export interface SubtitleFetchResult {
+  cues: SubtitleCue[];
+  status: "ok" | "music-only" | "empty";
+  engine?: string;
+}
+
+export async function fetchSubtitleCuesWithMeta(vttUrl: string): Promise<SubtitleFetchResult> {
+  if (!vttUrl) return { cues: [], status: "empty" };
+  const ck = `vtt17:${vttUrl}`;
+  const cached = cacheGet<SubtitleFetchResult>(ck);
+  if (cached && (cached.cues.length > 0 || cached.status === "music-only")) return cached;
   try {
     const ctrl = new AbortController();
-    const tid = window.setTimeout(() => ctrl.abort(), 20000);
+    const tid = window.setTimeout(() => ctrl.abort(), 22000);
     try {
       const res = await fetch(vttUrl, { signal: ctrl.signal });
-      if (!res.ok) return [];
+      if (!res.ok) return { cues: [], status: "empty" };
+      const hdrStatus = (res.headers.get("X-SB-Sub-Status") || "").toLowerCase();
+      const hdrEngine = res.headers.get("X-SB-Sub-Engine") || "";
       const raw = await res.text();
+      const hadRawArrows = raw.includes("-->");
       const cues = parseWebVttCues(raw);
-      if (cues.length) cacheSet(ck, cues, 15 * 60 * 1000);
-      return cues;
+      if (cues.length > 0) {
+        const out: SubtitleFetchResult = { cues, status: "ok", engine: hdrEngine };
+        cacheSet(ck, out, 15 * 60 * 1000);
+        return out;
+      }
+      if (hdrStatus === "music-only" || hdrEngine === "music-only" || hadRawArrows) {
+        const out: SubtitleFetchResult = { cues: [], status: "music-only", engine: hdrEngine || "music-only" };
+        cacheSet(ck, out, 10 * 60 * 1000);
+        return out;
+      }
+      return { cues: [], status: "empty", engine: hdrEngine };
     } finally {
       window.clearTimeout(tid);
     }
   } catch {
-    return [];
+    return { cues: [], status: "empty" };
   }
+}
+
+export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> {
+  const res = await fetchSubtitleCuesWithMeta(vttUrl);
+  return res.cues;
 }
 
 export async function fetchDirectFallbackSubtitles(
@@ -1292,7 +1313,7 @@ export async function fetchDirectFallbackSubtitles(
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
   const tlangParam = translateLang && translateLang !== "off" ? `&tlang=${encodeURIComponent(translateLang)}` : "";
-  return await fetchSubtitleCues(`${proxy}/api/subtitles?vid=${encodeURIComponent(videoId)}${tlangParam}`);
+  return await fetchSubtitleCues(`${proxy}/api/subtitles?vid=${encodeURIComponent(videoId)}&sv=3${tlangParam}`);
 }
 
 function normalizeSubMarkerDigits(s: string): string {
@@ -1314,27 +1335,42 @@ function normalizeClientTranslateSl(rawCode?: string): string {
   return /^[a-z]{2,3}$/.test(base) ? base : "auto";
 }
 
-export function polishPersianSubtitleText(raw: string): string {
-  let s = String(raw || "")
+const CLIENT_BRACKET_SOUND_RX =
+  /[\[\(【（][^\]\)】）={};<>]{0,55}?(?:music|musical|singing|sings|vocalizing|humming|instrumental|melody|applause|clapping|claps|cheering|cheers|laughter|laughing|laughs|chuckles?|chuckling|giggles?|giggling|sighs?|sighing|gasps?|gasping|groans?|groaning|moans?|moaning|screams?|screaming|yells?|yelling|shouts?|shouting|crying|sobs?|sobbing|weeping|whispers?|whispering|coughs?|coughing|sneezes?|sneezing|yawns?|yawning|snores?|snoring|sniffs?|sniffing|clears?\s+throat|throat\s+clearing|whistl(?:e|es|ing)|footsteps|knocking|bell\s*rings?|phone\s*ringing|alarm\s*ringing|siren|honk|beep(?:s|ing)?|door\s+(?:opens?|closes?|slams?)|explosion|gunshot|thunder|birds?\s+chirping|dog\s+barking|silence|inaudible|unintelligible|indistinct|speaking\s+foreign|crosstalk|sound\s*effects?|sfx|bleep|censored|موسیقی|موزیک|آواز\s*خواند(?:ن|ه)?|آواز\s*می[\s\u200c]*خوان(?:د|ند|م)?|در\s*حال\s*آواز|آواز|همخوانی|زمزمه|بی[\s\u200c]*کلام|پخش\s*موسیقی|تشویق|کف\s*زدن|دست\s*زدن|هورا|سوت|خنده|خندیدن|می[\s\u200c]*خند(?:د|ند)|پوزخند|قهقهه|گریه|هق[\s\u200c]*هق|فریاد|جیغ|آه\s*کشیدن|ناله|نفس\s*عمیق|سرفه|عطسه|خمیازه|خروپف|صدای\s+(?:موسیقی|آواز|تشویق|خنده|گریه|فریاد|جیغ|سوت|زنگ|تلفن|در|انفجار|رعد|باران|باد|پرنده|سگ|پا|کف\s*زدن|جمعیت|حضار|مخاطبان|پس[\s\u200c]*زمینه|بوق|آژیر|سرفه|عطسه)|جلوه[\s\u200c]*های\s*صوتی|افکت\s*صوتی|زنگ\s*(?:تلفن|در|خطر)|سکوت|نامفهوم|ناواضح|سانسور|زبان\s*خارجی|موسيقى|موسيقي|غناء|يغني|تغني|تصفيق|ضحك|يضحك|هتاف|صراخ|بكاء|تنهد|سعال|عطاس|صمت|غير\s*مفهوم|संगीत|गायन|तालियां|तालियाँ|हंसी|हँसी|चिल्लाना|रोना|खांसी|सीटी|शोर|گانا|تالیاں|ہنسی|müzik|şarkı\s+söylüyor|alkış|alkışlar|gülüş|gülme|kahkaha|ağlama|çığlık|ıslık|sessizlik|ses\s+efekti|música|cantando|aplausos|risas|llanto|gritos|silencio|musique|applaudissements|rires|pleurs|cris|musik|gesang|applaus|gelächter|jubel|stille|музыка|пение|поёт|поет|аплодисменты|смех|аплодируют|крики|тишина|音楽|歌唱|拍手|笑い|歓声|効果音|無音|음악|노래|박수|웃음|환호|효과음|音乐|音樂|唱歌|歌声|歌聲|掌声|掌聲|笑声|笑聲|欢呼|音效)[^\]\)】）={};<>]{0,55}?[\]\)】）]/giu;
+
+const CLIENT_STANDALONE_SOUND_RX =
+  /^(?:[\s،؛:.!؟\-–—•*«»"'♪♫♬♩🎵🎶🎼]*)(?:در\s*حال\s*|پخش\s*|صدای\s*|صداهای\s*|موسیقی\s*)?(?:music|musical|singing|sings|vocalizing|humming|instrumental|applause|clapping|cheering|laughter|laughing|chuckling|giggling|sighs?|gasps?|groans?|screams?|crying|whistling|coughing|sneezing|silence|inaudible|unintelligible|foreign|noise|sfx|sound\s*effects?|upbeat\s+music|soft\s+music|gentle\s+music|background\s+music|dramatic\s+music|slow\s+music|loud\s+music|calm\s+music|sad\s+music|happy\s+music|music\s+playing|music\s+continues|music\s+fades|موسیقی|موزیک|موسیقی\s+(?:شاد|آرام|ملایم|پس[\s\u200c]*زمینه|بی[\s\u200c]*کلام|غمگین|هیجانی|حماسی|تند|کند)|پخش\s+موسیقی|ادامه\s+موسیقی|آواز|آواز\s*خواند(?:ن|ه)?|آواز\s*می[\s\u200c]*خوان(?:د|ند|م)?|در\s*حال\s*آواز(?:\s*خواندن)?|همخوانی|زمزمه|تشویق|تشویق\s+و\s+هورا|کف\s*زدن|دست\s*زدن|هورا|خنده|خندیدن|قهقهه|گریه|فریاد|جیغ|سوت|سرفه|عطسه|سکوت|نامفهوم|موسيقى|غناء|تصفيق|ضحك|संगीत|गायन|तालियां|हंसी|音楽|歌|拍手|笑い|음악|노래|박수|웃음|音乐|音樂|唱歌|掌声|笑声|müzik|alkış|gülüş|музыка|пение|аплодисменты|смех)(?:\s+(?:و\s+(?:موسیقی|آواز|آواز\s*خواندن|تشویق|خنده|کف\s*زدن|هورا|سوت)|and\s+(?:music|singing|applause|cheering|laughter)|playing|continues|fades|stops|starts|می[\s\u200c]*شود|ادامه\s*دارد|پخش\s*می[\s\u200c]*شود))?(?:[\s،؛:.!؟\-–—•*«»"'♪♫♬♩🎵🎶🎼]*)$/iu;
+
+export function stripNonDialogueSubtitleTags(raw: string): string {
+  const s = String(raw || "")
     .replace(/\u200b|\u200e|\u200f|\ufeff/g, "")
-    .replace(/(?:@\s*@\s*[0-9۰-۹٠-٩]+\s*@\s*@|\[\s*#?\s*[0-9۰-۹٠-٩]+\s*\])/g, " ")
-    .replace(/\[\s*[_\-–—.\s]*\s*\]/g, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/(?:@\s*@\s*[0-9۰-۹٠-٩]+\s*@\s*@|\[\s*#\s*[0-9۰-۹٠-٩]+\s*\])/g, " ")
+    .replace(/[♪♫♬♩🎵🎶🎼]+/gu, " ")
+    .replace(/(?:^|\n)\s*>{2,}\s*/g, "\n")
+    .replace(CLIENT_BRACKET_SOUND_RX, " ")
+    .replace(/[\[\(【（]\s*[_\-–—.*•\s]*\s*[\]\)】）]/g, " ")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
     .replace(/ي/g, "ی")
-    .replace(/ك/g, "ک")
-    .replace(/[ \t]{2,}/g, " ")
-    .trim();
-  if (!s || /^[\[\]()_\-–—.\s]+$/.test(s)) return "";
-  if (/^[\[\(]?\s*(?:music|संगीत|音楽|음악|音乐|音樂|müzik|música|musik|музыка|موسيقى|موسیقی|musique|♪+)\s*[\]\)]?$/i.test(s)) {
-    return "♪ موسیقی ♪";
+    .replace(/ك/g, "ک");
+
+  const lines: string[] = [];
+  for (const rawLine of s.split("\n")) {
+    const ln = rawLine.replace(/[ \t]{2,}/g, " ").trim();
+    if (!ln) continue;
+    if (/^[\[\]()【】（）_\-–—.,،؛:!؟*•«»"'/\s]+$/.test(ln)) continue;
+    if (CLIENT_STANDALONE_SOUND_RX.test(ln)) continue;
+    lines.push(ln);
   }
-  // Clean inline `[موسیقی]` / `[Music]` tags mixed with lyrics/dialogue into a crisp `♪`
-  s = s.replace(/[\[\(]\s*(?:music|संगीत|音楽|음악|音乐|音樂|müzik|música|musik|музыка|موسيقى|موسیقی|musique)\s*[\]\)]/gi, "♪");
-  if (/^[\[\(]?\s*(?:applause|तालियां|拍手|박수|掌声|alkış|aplausos|аплодисменты|تصفيق|تشویق)\s*[\]\)]?$/i.test(s)) {
-    return "[تشویق]";
-  }
-  if (/^[\[\(]?\s*(?:laughter|हंसी|笑い|웃음|笑声|gülüş|risas|смех|ضحك|خنده)\s*[\]\)]?$/i.test(s)) {
-    return "[خنده]";
-  }
+  const out = lines.join("\n").trim();
+  if (!out || CLIENT_STANDALONE_SOUND_RX.test(out)) return "";
+  return out;
+}
+
+export function polishPersianSubtitleText(raw: string): string {
+  let s = stripNonDialogueSubtitleTags(raw);
+  if (!s) return "";
   const rtlCount = (s.match(/[\u0600-\u06FF]/g) || []).length;
   if (rtlCount < 3) return s;
   s = s
@@ -1351,6 +1387,7 @@ export function polishPersianSubtitleText(raw: string): string {
     .replace(/\s+([،؛:.!؟])/g, "$1")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
+  if (!s || CLIENT_STANDALONE_SOUND_RX.test(s)) return "";
   return s;
 }
 
@@ -1364,7 +1401,7 @@ export function coalesceSubtitleCuesClient(rawCues: SubtitleCue[]): SubtitleCue[
     return Array.isArray(rawCues) ? rawCues.map((c) => ({ ...c })) : [];
   }
   const clean: SubtitleCue[] = rawCues
-    .map((c) => ({ start: c.start, end: c.end, text: String(c.text || "").replace(/\s+/g, " ").trim() }))
+    .map((c) => ({ start: c.start, end: c.end, text: stripNonDialogueSubtitleTags(c.text || "").replace(/\s+/g, " ").trim() }))
     .filter((c) => Boolean(c.text));
 
   // Pass 1: Shift dangling post-sentence fragments & orphan trailing words onto the next cue
@@ -1594,7 +1631,7 @@ function parseMarkedTranslationOutput(fullOut: string, count: number, isFa: bool
       const nxt = matches[i + 1];
       if (cur.k >= 0 && cur.k < count) {
         const seg = norm.slice(cur.end, nxt ? nxt.pos : norm.length).trim();
-        const polished = isFa ? polishPersianSubtitleText(seg) : seg.replace(/[ \t]{2,}/g, " ").trim();
+        const polished = isFa ? polishPersianSubtitleText(seg) : stripNonDialogueSubtitleTags(seg);
         if (polished) {
           out[cur.k] = polished;
           hits++;
@@ -1606,7 +1643,7 @@ function parseMarkedTranslationOutput(fullOut: string, count: number, isFa: bool
   const lines = norm
     .split(/\n+/)
     .map((x) => x.replace(/@\s*@\s*\d+\s*@\s*@/g, "").trim())
-    .map((x) => (isFa ? polishPersianSubtitleText(x) : x))
+    .map((x) => (isFa ? polishPersianSubtitleText(x) : stripNonDialogueSubtitleTags(x)))
     .filter(Boolean);
   for (let i = 0; i < Math.min(count, lines.length); i++) {
     out[i] = lines[i];
@@ -1729,7 +1766,7 @@ async function translateSingleBatchHybrid(texts: string[], tl: string, userProxy
         if (res.ok) {
           const d = (await res.json()) as { texts?: string[]; translatedCount?: number };
           if (Array.isArray(d?.texts) && d.texts.length === texts.length) {
-            const polished = isFa ? d.texts.map((t) => polishPersianSubtitleText(t)) : d.texts;
+            const polished = isFa ? d.texts.map((t) => polishPersianSubtitleText(t)) : d.texts.map((t) => stripNonDialogueSubtitleTags(t));
             if (batchLooksTranslated(texts, polished, tl)) return polished;
           }
         }
@@ -1764,12 +1801,12 @@ export async function translateSubtitleCuesProgressively(
   if (!merged.length) return { cues: [], origCues: [] };
 
   if (!tl || tl === "off" || !cuesNeedTranslation(merged, tl, src)) {
-    const out = isFa ? merged.map((c) => ({ ...c, text: polishPersianSubtitleText(c.text) })) : merged;
+    const out = (isFa ? merged.map((c) => ({ ...c, text: polishPersianSubtitleText(c.text) })) : merged.map((c) => ({ ...c, text: stripNonDialogueSubtitleTags(c.text) }))).filter((c) => Boolean(c.text));
     opts?.onProgress?.(out, [], true);
     return { cues: out, origCues: [] };
   }
 
-  const fullCacheKey = opts?.cacheKey ? `tr_full_v4:${opts.cacheKey}:${tl}:${merged.length}` : "";
+  const fullCacheKey = opts?.cacheKey ? `tr_full_v6:${opts.cacheKey}:${tl}:${merged.length}` : "";
   if (fullCacheKey) {
     const hit = cacheGet<SubtitleCue[]>(fullCacheKey);
     if (hit && hit.length >= merged.length && !cuesNeedTranslation(hit, tl, "")) {

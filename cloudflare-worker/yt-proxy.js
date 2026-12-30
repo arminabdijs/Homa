@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.22.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.24.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -48,7 +48,7 @@ function corsHeaders(request) {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, HEAD, OPTIONS",
     "Access-Control-Allow-Headers": "Range, Content-Type, Content-Encoding, Authorization",
-    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type, X-SB-Sub-Status, X-SB-Sub-Engine, X-SB-Sub-Translated",
     "Access-Control-Max-Age": "86400",
     "Vary": "Origin",
   };
@@ -1366,41 +1366,50 @@ function normalizeGoogleTranslateSl(rawCode) {
   return /^[a-z]{2,3}$/.test(base) ? base : "auto";
 }
 
+// Universal Non-Dialogue / Sound-Effect / Singing / Musical-Note Stripper:
+// Completely removes `[Music]`, `[Singing]`, `[Applause]`, `[Laughter]`, `[موسیقی]`, `[آواز خواندن]`,
+// `[آواز خواند]`, `[تشویق]`, `[خنده]`, `♪`, `♫`, `♬`, `>>`, `[ __ ]`, etc. BEFORE & AFTER translation
+// while preserving real dialogue & coding syntax (`arr[0]`, `C++ (2025)`, `O(n) (fast)`).
+const SUB_BRACKET_SOUND_RX =
+  /[\[\(【（][^\]\)】）={};<>]{0,55}?(?:music|musical|singing|sings|vocalizing|humming|instrumental|melody|applause|clapping|claps|cheering|cheers|laughter|laughing|laughs|chuckles?|chuckling|giggles?|giggling|sighs?|sighing|gasps?|gasping|groans?|groaning|moans?|moaning|screams?|screaming|yells?|yelling|shouts?|shouting|crying|sobs?|sobbing|weeping|whispers?|whispering|coughs?|coughing|sneezes?|sneezing|yawns?|yawning|snores?|snoring|sniffs?|sniffing|clears?\s+throat|throat\s+clearing|whistl(?:e|es|ing)|footsteps|knocking|bell\s*rings?|phone\s*ringing|alarm\s*ringing|siren|honk|beep(?:s|ing)?|door\s+(?:opens?|closes?|slams?)|explosion|gunshot|thunder|birds?\s+chirping|dog\s+barking|silence|inaudible|unintelligible|indistinct|speaking\s+foreign|crosstalk|sound\s*effects?|sfx|bleep|censored|موسیقی|موزیک|آواز\s*خواند(?:ن|ه)?|آواز\s*می[\s\u200c]*خوان(?:د|ند|م)?|در\s*حال\s*آواز|آواز|همخوانی|زمزمه|بی[\s\u200c]*کلام|پخش\s*موسیقی|تشویق|کف\s*زدن|دست\s*زدن|هورا|سوت|خنده|خندیدن|می[\s\u200c]*خند(?:د|ند)|پوزخند|قهقهه|گریه|هق[\s\u200c]*هق|فریاد|جیغ|آه\s*کشیدن|ناله|نفس\s*عمیق|سرفه|عطسه|خمیازه|خروپف|صدای\s+(?:موسیقی|آواز|تشویق|خنده|گریه|فریاد|جیغ|سوت|زنگ|تلفن|در|انفجار|رعد|باران|باد|پرنده|سگ|پا|کف\s*زدن|جمعیت|حضار|مخاطبان|پس[\s\u200c]*زمینه|بوق|آژیر|سرفه|عطسه)|جلوه[\s\u200c]*های\s*صوتی|افکت\s*صوتی|زنگ\s*(?:تلفن|در|خطر)|سکوت|نامفهوم|ناواضح|سانسور|زبان\s*خارجی|موسيقى|موسيقي|غناء|يغني|تغني|تصفيق|ضحك|يضحك|هتاف|صراخ|بكاء|تنهد|سعال|عطاس|صمت|غير\s*مفهوم|संगीत|गायन|तालियां|तालियाँ|हंसी|हँसी|चिल्लाना|रोना|खांसी|सीटी|शोर|گانا|تالیاں|ہنسی|müzik|şarkı\s+söylüyor|alkış|alkışlar|gülüş|gülme|kahkaha|ağlama|çığlık|ıslık|sessizlik|ses\s+efekti|música|cantando|aplausos|risas|llanto|gritos|silencio|musique|applaudissements|rires|pleurs|cris|musik|gesang|applaus|gelächter|jubel|stille|музыка|пение|поёт|поет|аплодисменты|смех|аплодируют|крики|тишина|音楽|歌唱|拍手|笑い|歓声|効果音|無音|음악|노래|박수|웃음|환호|효과음|音乐|音樂|唱歌|歌声|歌聲|掌声|掌聲|笑声|笑聲|欢呼|音效)[^\]\)】）={};<>]{0,55}?[\]\)】）]/giu;
+
+const SUB_STANDALONE_SOUND_RX =
+  /^(?:[\s،؛:.!؟\-–—•*«»"'♪♫♬♩🎵🎶🎼]*)(?:در\s*حال\s*|پخش\s*|صدای\s*|صداهای\s*|موسیقی\s*)?(?:music|musical|singing|sings|vocalizing|humming|instrumental|applause|clapping|cheering|laughter|laughing|chuckling|giggling|sighs?|gasps?|groans?|screams?|crying|whistling|coughing|sneezing|silence|inaudible|unintelligible|foreign|noise|sfx|sound\s*effects?|upbeat\s+music|soft\s+music|gentle\s+music|background\s+music|dramatic\s+music|slow\s+music|loud\s+music|calm\s+music|sad\s+music|happy\s+music|music\s+playing|music\s+continues|music\s+fades|موسیقی|موزیک|موسیقی\s+(?:شاد|آرام|ملایم|پس[\s\u200c]*زمینه|بی[\s\u200c]*کلام|غمگین|هیجانی|حماسی|تند|کند)|پخش\s+موسیقی|ادامه\s+موسیقی|آواز|آواز\s*خواند(?:ن|ه)?|آواز\s*می[\s\u200c]*خوان(?:د|ند|م)?|در\s*حال\s*آواز(?:\s*خواندن)?|همخوانی|زمزمه|تشویق|تشویق\s+و\s+هورا|کف\s*زدن|دست\s*زدن|هورا|خنده|خندیدن|قهقهه|گریه|فریاد|جیغ|سوت|سرفه|عطسه|سکوت|نامفهوم|موسيقى|غناء|تصفيق|ضحك|संगीत|गायन|तालियां|हंसी|音楽|歌|拍手|笑い|음악|노래|박수|웃음|音乐|音樂|唱歌|掌声|笑声|müzik|alkış|gülüş|музыка|пение|аплодисменты|смех)(?:\s+(?:و\s+(?:موسیقی|آواز|آواز\s*خواندن|تشویق|خنده|کف\s*زدن|هورا|سوت)|and\s+(?:music|singing|applause|cheering|laughter)|playing|continues|fades|stops|starts|می[\s\u200c]*شود|ادامه\s*دارد|پخش\s*می[\s\u200c]*شود))?(?:[\s،؛:.!؟\-–—•*«»"'♪♫♬♩🎵🎶🎼]*)$/iu;
+
 function cleanSubtitleText(raw) {
   let s = String(raw || "")
     .replace(/\u200b|\u200e|\u200f|\ufeff/g, "")
     .replace(/<[^>]+>/g, "")
-    .replace(/(?:@\s*@\s*[0-9۰-۹٠-٩]+\s*@\s*@|\[\s*#?\s*[0-9۰-۹٠-٩]+\s*\])/g, " ")
-    // Strip YouTube censored/empty ASR bracket artifacts (`[ __ ]`, `[   ]`, `[_]`, `[]`)!
-    .replace(/\[\s*[_\-–—.\s]*\s*\]/g, " ")
+    .replace(/(?:@\s*@\s*[0-9۰-۹٠-٩]+\s*@\s*@|\[\s*#\s*[0-9۰-۹٠-٩]+\s*\])/g, " ")
+    // Strip musical note symbols & emojis completely
+    .replace(/[♪♫♬♩🎵🎶🎼]+/gu, " ")
+    // Strip YouTube speaker chevrons (`>>`, `>>>`)
+    .replace(/(?:^|\n)\s*>{2,}\s*/g, "\n")
+    // Strip all bracketed/parenthesized non-dialogue sound/music/singing tags
+    .replace(SUB_BRACKET_SOUND_RX, " ")
+    // Strip censored/empty bracket artifacts (`[ __ ]`, `[   ]`, `[_]`, `[]`, `()`)
+    .replace(/[\[\(【（]\s*[_\-–—.*•\s]*\s*[\]\)】）]/g, " ")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
     .replace(/ي/g, "ی")
-    .replace(/ك/g, "ک")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n[ \t]+/g, "\n")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/\n{3,}/g, "\n")
-    .trim();
-  if (/^[\[\]()_\-–—.\s]+$/.test(s)) return "";
-  return s;
+    .replace(/ك/g, "ک");
+
+  const lines = [];
+  for (const rawLine of s.split("\n")) {
+    const ln = rawLine.replace(/[ \t]{2,}/g, " ").trim();
+    if (!ln) continue;
+    if (/^[\[\]()【】（）_\-–—.,،؛:!؟*•«»"'/\s]+$/.test(ln)) continue;
+    if (SUB_STANDALONE_SOUND_RX.test(ln)) continue;
+    lines.push(ln);
+  }
+  const out = lines.join("\n").trim();
+  if (!out || SUB_STANDALONE_SOUND_RX.test(out)) return "";
+  return out;
 }
 
 function polishPersianText(raw, isFa = true) {
   let s = cleanSubtitleText(raw);
   if (!s || !isFa) return s;
-  // Normalize universal music / sound-effect captions cleanly into natural Persian
-  if (/^[\[\(]?\s*(?:music|संगीत|音楽|음악|音乐|音樂|müzik|música|musik|музыка|موسيقى|موسیقی|musique|♪+)\s*[\]\)]?$/i.test(s)) {
-    return "♪ موسیقی ♪";
-  }
-  // Clean inline `[موسیقی]` / `[Music]` tags mixed with lyrics/dialogue into a crisp `♪`
-  s = s.replace(/[\[\(]\s*(?:music|संगीत|音楽|음악|音乐|音樂|müzik|música|musik|музыка|موسيقى|موسیقی|musique)\s*[\]\)]/gi, "♪");
-  if (/^[\[\(]?\s*(?:applause|तालियां|拍手|박수|掌声|alkış|aplausos|аплодисменты|تصفيق|تشویق)\s*[\]\)]?$/i.test(s)) {
-    return "[تشویق]";
-  }
-  if (/^[\[\(]?\s*(?:laughter|हंसी|笑い|웃음|笑声|gülüş|risas|смех|ضحك|خنده)\s*[\]\)]?$/i.test(s)) {
-    return "[خنده]";
-  }
   const rtlCount = (s.match(/[\u0600-\u06FF]/g) || []).length;
   if (rtlCount < 3) return s;
   // Clean fluent Persian ZWNJ (نیم‌فاصله), duplicate-word cleanup & punctuation normalization
@@ -1420,6 +1429,7 @@ function polishPersianText(raw, isFa = true) {
     .replace(/\s+([،؛:.!؟])/g, "$1")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
+  if (!s || SUB_STANDALONE_SOUND_RX.test(s)) return "";
   return s;
 }
 
@@ -2068,14 +2078,56 @@ function trackUrlHasXpe(u) {
   return typeof u === "string" && /[?&]exp=xpe\b/i.test(u);
 }
 
-// Multi-Wave Non-POT / Anti-LOGIN_REQUIRED Fresh Subtitle Fetcher (strictly <= 3 sockets per wave):
-// Wave A: Clean ANDROID_VR (#28, NO web visitorData!) + TVHTML5_SIMPLY_EMBEDDED_PLAYER (#85 w/ STS) + WEB_EMBEDDED_PLAYER (#56 w/ STS)
-// Wave B: Clean ANDROID (#3) + Clean IOS (#5) + `/embed/{vid}` / `/watch` HTML
-async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = null) {
-  if (!/^[a-zA-Z0-9_-]{11}$/.test(vid || "")) return null;
+function parseTimedTextPayloadRaw(rawText) {
+  const txt = String(rawText || "").trim();
+  if (!txt) return { cues: [], rawCount: 0, musicOnly: false };
 
+  // 1. JSON3 format
+  if (txt.startsWith("{")) {
+    try {
+      const obj = JSON.parse(txt);
+      const events = Array.isArray(obj?.events) ? obj.events : [];
+      let rawCount = 0;
+      for (const ev of events) {
+        if (typeof ev?.tStartMs === "number" && Array.isArray(ev?.segs)) {
+          const s = ev.segs.map((x) => (typeof x?.utf8 === "string" ? x.utf8 : "")).join("").trim();
+          if (s) rawCount++;
+        }
+      }
+      const cues = parseJson3ToRawCues(obj);
+      return { cues, rawCount, musicOnly: rawCount > 0 && cues.length === 0 };
+    } catch {
+      return { cues: [], rawCount: 0, musicOnly: false };
+    }
+  }
+
+  // 2. WebVTT / SRT format
+  if (txt.includes("-->")) {
+    const rawCues = parseVttOrSrtToCues(txt);
+    const clean = dedupeAndSmoothCues(rawCues);
+    return { cues: clean, rawCount: rawCues.length, musicOnly: rawCues.length > 0 && clean.length === 0 };
+  }
+
+  // 3. YouTube XML (`srv3` `<p t=...>` or classic `<text start=...>`)
+  if (txt.includes("<p ") || txt.includes("<text ")) {
+    const rawCues = parseYouTubeXmlToCues(txt);
+    const clean = dedupeAndSmoothCues(rawCues);
+    return { cues: clean, rawCount: rawCues.length, musicOnly: rawCues.length > 0 && clean.length === 0 };
+  }
+
+  return { cues: [], rawCount: 0, musicOnly: false };
+}
+
+// Multi-Wave Fresh Source-Cue Fetcher (strictly <= 3 sockets per wave, ZERO duplicate translation inside race!):
+// Wave A: ANDROID_VR (#28 w/ visitorData) + IOS (#5 w/ visitorData — proven 454ms winner!) + ANDROID (#3 clean)
+// Wave B: TVHTML5 (#7 w/ visitorData & sts) + MWEB mobile HTML (`m.youtube.com/watch`) + ANDROID_VR (#28 clean)
+async function fetchFreshClientSubtitleCues(vid, preferredSrcLang, tlang, diag = null) {
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(vid || "")) return null;
+  const rtCfg = runtimeCfgCache.exp > Date.now() ? runtimeCfgCache : await getYouTubeRuntimeConfig().catch(() => runtimeCfgCache);
+  const vd = rtCfg.visitorData || "";
+  const pbCtx = { contentPlaybackContext: { html5Preference: "HTML5_PREF_WANTS", signatureTimestamp: rtCfg.sts } };
   const pref = String(preferredSrcLang || "").toLowerCase();
-  const tl = String(tlang || "").trim();
+  const tl = String(tlang || "").trim().toLowerCase();
 
   const pickBestRawTrack = (data) => {
     const list = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
@@ -2083,8 +2135,10 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
     const clean = list.filter((t) => t?.baseUrl && t?.languageCode);
     if (!clean.length) return null;
     if (tl && tl !== "off") {
-      const nativeExact = clean.find((t) => String(t.languageCode).toLowerCase().startsWith(tl.toLowerCase()));
-      if (nativeExact) return nativeExact;
+      const nativeManual = clean.find((t) => t.kind !== "asr" && String(t.languageCode).toLowerCase().startsWith(tl));
+      if (nativeManual) return nativeManual;
+      const nativeAny = clean.find((t) => String(t.languageCode).toLowerCase().startsWith(tl));
+      if (nativeAny) return nativeAny;
     }
     if (pref) {
       const prefExact = clean.find((t) => String(t.languageCode).toLowerCase().startsWith(pref));
@@ -2098,14 +2152,13 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
     );
   };
 
-  const fetchTrackBodyToVtt = async (name, tr, includeWeb, fetchUa) => {
+  const fetchRawCuesFromTrack = async (name, tr, includeWeb, fetchUa) => {
     let rawUrl = String(tr.baseUrl).trim();
     if (rawUrl.startsWith("/")) rawUrl = `https://www.youtube.com${rawUrl}`;
     else if (rawUrl.startsWith("http://")) rawUrl = "https://" + rawUrl.slice(7);
 
     const hasXpe = trackUrlHasXpe(rawUrl);
     const srcCode = String(tr.languageCode || "").toLowerCase();
-    const needTr = Boolean(tl && tl !== "off" && !srcCode.startsWith(tl.toLowerCase()));
     const hdrs = { "User-Agent": fetchUa, "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7" };
     if (includeWeb) {
       hdrs["Referer"] = "https://www.youtube.com/";
@@ -2113,59 +2166,32 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
       hdrs["Cookie"] = YT_CONSENT_COOKIE;
     }
 
-    // 1. PRIORITY: Fetch ORIGINAL untranslated `json3` -> coalesce complete sentences -> fluent Google Translate with exact `sl`!
-    //    (Avoids YouTube's terrible word-fragment `tlang=fa` on non-English ASR tracks like Hindi/Turkish/Japanese/Korean!)
-    const uOrig = new URL(rawUrl);
-    uOrig.searchParams.set("fmt", "json3");
-    uOrig.searchParams.delete("tlang");
-    let res = await fetchWithTimeout(uOrig.toString(), { headers: hdrs }, 2400);
+    // Try 1: Untranslated `json3`
+    const uJson = new URL(rawUrl);
+    uJson.searchParams.set("fmt", "json3");
+    uJson.searchParams.delete("tlang");
+    let res = await fetchWithTimeout(uJson.toString(), { headers: hdrs }, 2800);
     let txt = res.ok ? await res.text() : "";
-    if (txt && txt.trim().startsWith("{")) {
-      const rawCues = parseJson3ToRawCues(JSON.parse(txt));
-      if (rawCues.length) {
-        const out = needTr ? await translateSubtitleCues(rawCues, tl, { srcLang: srcCode }) : coalesceShortCues(rawCues);
-        const vtt = cuesToWebVtt(out);
-        if (vtt) {
-          if (diag) diag[name] = `OK ${needTr ? "gtranslate" : "json3"} (${rawCues.length} cues, xpe=${hasXpe})`;
-          return { vtt, didTranslate: needTr, engine: needTr ? `fresh-${name}-gtranslate` : `fresh-${name}-json3` };
-        }
-      }
+    let parsed = parseTimedTextPayloadRaw(txt);
+    if (parsed.cues.length > 0 || parsed.musicOnly) {
+      if (diag) diag[name] = parsed.musicOnly ? `music-only (${parsed.rawCount} raw)` : `OK json3 (${parsed.cues.length} cues, xpe=${hasXpe})`;
+      return { cues: parsed.cues, srcCode, musicOnly: parsed.musicOnly, engine: `fresh-${name}-json3` };
     }
 
-    // 2. Try `srv3` / unmodified raw XML -> coalesce -> fluent Google Translate with exact `sl`!
+    // Try 2: Untranslated `srv3` XML or unmodified `rawUrl`
     const uXml = new URL(rawUrl);
     uXml.searchParams.set("fmt", "srv3");
     uXml.searchParams.delete("tlang");
-    res = await fetchWithTimeout(uXml.toString(), { headers: hdrs }, 2200);
+    res = await fetchWithTimeout(uXml.toString(), { headers: hdrs }, 2400);
     txt = res.ok ? await res.text() : "";
     if (!txt) {
-      res = await fetchWithTimeout(rawUrl, { headers: hdrs }, 2000);
+      res = await fetchWithTimeout(rawUrl, { headers: hdrs }, 2200);
       txt = res.ok ? await res.text() : "";
     }
-    if (txt) {
-      const xCues = parseYouTubeXmlToCues(txt);
-      if (xCues.length) {
-        const out = needTr ? await translateSubtitleCues(xCues, tl, { srcLang: srcCode }) : coalesceShortCues(xCues);
-        const vtt = cuesToWebVtt(out);
-        if (vtt) {
-          if (diag) diag[name] = `OK xml (${xCues.length} cues, xpe=${hasXpe})`;
-          return { vtt, didTranslate: needTr, engine: needTr ? `fresh-${name}-xml-gtranslate` : `fresh-${name}-xml` };
-        }
-      }
-    }
-
-    // 3. Final fallback on this client: YouTube `json3` with `tlang`
-    if (needTr) {
-      uOrig.searchParams.set("tlang", tl);
-      res = await fetchWithTimeout(uOrig.toString(), { headers: hdrs }, 2200);
-      txt = res.ok ? await res.text() : "";
-      if (txt && txt.trim().startsWith("{")) {
-        const vtt = convertYouTubeJson3ToVtt(JSON.parse(txt));
-        if (vtt) {
-          if (diag) diag[name] = `OK yt-tlang (xpe=${hasXpe})`;
-          return { vtt, didTranslate: true, engine: `fresh-${name}-yttlang` };
-        }
-      }
+    parsed = parseTimedTextPayloadRaw(txt);
+    if (parsed.cues.length > 0 || parsed.musicOnly) {
+      if (diag) diag[name] = parsed.musicOnly ? `music-only (${parsed.rawCount} raw)` : `OK xml (${parsed.cues.length} cues, xpe=${hasXpe})`;
+      return { cues: parsed.cues, srcCode, musicOnly: parsed.musicOnly, engine: `fresh-${name}-xml` };
     }
 
     if (diag) diag[name] = `empty (status=${res.status}, len=${txt.length}, xpe=${hasXpe})`;
@@ -2185,15 +2211,142 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
       if (diag) diag[name] = `no-tracks (${d?.playabilityStatus?.status || "unknown"})`;
       throw new Error(`${name}: no tracks`);
     }
-    return await fetchTrackBodyToVtt(name, tr, includeWeb, fetchUa);
+    return await fetchRawCuesFromTrack(name, tr, includeWeb, fetchUa);
   };
 
-  // Single Fast Wave (strictly 3 live clients, ~2.2s max — zero dead 403/404 clients!):
-  // ANDROID_VR (#28) + ANDROID (#3) + IOS (#5)
+  // Wave A (3 sockets): ANDROID_VR (#28 w/ visitorData) + IOS (#5 w/ visitorData) + ANDROID (#3 clean)
   try {
     return await Promise.any([
       tryClient(
-        "vr",
+        "vr_vd",
+        {
+          videoId: vid,
+          context: {
+            client: {
+              clientName: "ANDROID_VR",
+              clientVersion: "1.61.48",
+              deviceMake: "Oculus",
+              deviceModel: "Quest 3",
+              osName: "Android",
+              osVersion: "12L",
+              androidSdkVersion: 32,
+              hl: "en",
+              gl: "US",
+              ...(vd ? { visitorData: vd } : {}),
+            },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        {
+          "User-Agent": VR_YT_UA,
+          "X-YouTube-Client-Name": "28",
+          "X-YouTube-Client-Version": "1.61.48",
+          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
+        },
+        false,
+        VR_YT_UA
+      ),
+      tryClient(
+        "ios_vd",
+        {
+          videoId: vid,
+          context: {
+            client: {
+              clientName: "IOS",
+              clientVersion: "20.10.4",
+              deviceMake: "Apple",
+              deviceModel: "iPhone16,2",
+              osName: "iPhone",
+              osVersion: "18.3.0.22D63",
+              hl: "en",
+              gl: "US",
+              ...(vd ? { visitorData: vd } : {}),
+            },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        {
+          "User-Agent": IOS_YT_UA,
+          "X-YouTube-Client-Name": "5",
+          "X-YouTube-Client-Version": "20.10.4",
+          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
+        },
+        false,
+        IOS_YT_UA
+      ),
+      tryClient(
+        "and",
+        {
+          videoId: vid,
+          context: {
+            client: { clientName: "ANDROID", clientVersion: "20.10.38", androidSdkVersion: 34, hl: "en", gl: "US" },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        { "User-Agent": ANDROID_YT_UA, "X-YouTube-Client-Name": "3", "X-YouTube-Client-Version": "20.10.38" },
+        false,
+        ANDROID_YT_UA
+      ),
+    ]);
+  } catch {}
+
+  // Wave B (3 sockets): TVHTML5 (#7 w/ visitorData & sts) + MWEB mobile watch HTML + Clean ANDROID_VR (#28)
+  try {
+    return await Promise.any([
+      tryClient(
+        "tv7",
+        {
+          videoId: vid,
+          playbackContext: pbCtx,
+          context: {
+            client: {
+              clientName: "TVHTML5",
+              clientVersion: "7.20250925.12.00",
+              hl: "en",
+              gl: "US",
+              ...(vd ? { visitorData: vd } : {}),
+            },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        {
+          "User-Agent": TV_YT_UA,
+          "X-YouTube-Client-Name": "7",
+          "X-YouTube-Client-Version": "7.20250925.12.00",
+          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
+        },
+        true,
+        TV_YT_UA
+      ),
+      (async () => {
+        const res = await fetchWithTimeout(
+          `https://m.youtube.com/watch?v=${vid}&hl=en`,
+          {
+            headers: {
+              Cookie: YT_CONSENT_COOKIE,
+              "Accept-Language": "en-US,en;q=0.9",
+              "User-Agent":
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
+            },
+          },
+          2800
+        );
+        if (!res.ok) { if (diag) diag.mweb = `HTTP ${res.status}`; throw new Error("mweb fail"); }
+        const html = await res.text();
+        const pr = extractJsonAfter(html, "var ytInitialPlayerResponse =") || extractJsonAfter(html, "ytInitialPlayerResponse =");
+        const tr = pickBestRawTrack(pr);
+        if (!tr?.baseUrl) {
+          if (diag) diag.mweb = `no-tracks (${pr?.playabilityStatus?.status || "none"})`;
+          throw new Error("mweb no tracks");
+        }
+        return await fetchRawCuesFromTrack("mweb", tr, true, SAFARI_UA);
+      })(),
+      tryClient(
+        "vr_clean",
         {
           videoId: vid,
           context: {
@@ -2216,49 +2369,6 @@ async function fetchFreshClientSubtitleVtt(vid, preferredSrcLang, tlang, diag = 
         false,
         VR_YT_UA
       ),
-      tryClient(
-        "and",
-        {
-          videoId: vid,
-          context: {
-            client: {
-              clientName: "ANDROID",
-              clientVersion: "20.10.38",
-              androidSdkVersion: 34,
-              hl: "en",
-              gl: "US",
-            },
-          },
-          contentCheckOk: true,
-          racyCheckOk: true,
-        },
-        { "User-Agent": ANDROID_YT_UA, "X-YouTube-Client-Name": "3", "X-YouTube-Client-Version": "20.10.38" },
-        false,
-        ANDROID_YT_UA
-      ),
-      tryClient(
-        "ios",
-        {
-          videoId: vid,
-          context: {
-            client: {
-              clientName: "IOS",
-              clientVersion: "20.10.4",
-              deviceMake: "Apple",
-              deviceModel: "iPhone16,2",
-              osName: "iPhone",
-              osVersion: "18.3.0.22D63",
-              hl: "en",
-              gl: "US",
-            },
-          },
-          contentCheckOk: true,
-          racyCheckOk: true,
-        },
-        { "User-Agent": IOS_YT_UA, "X-YouTube-Client-Name": "5", "X-YouTube-Client-Version": "20.10.4" },
-        false,
-        IOS_YT_UA
-      ),
     ]);
   } catch {
     return null;
@@ -2276,7 +2386,7 @@ async function translateTextBatchGoogle(batchTexts, tl, slRaw = "auto") {
   const joined = batchTexts.map((t, k) => `@@${k}@@ ${t}`).join("\n");
 
   const parseMarkedOutput = (fullOut) => {
-    const out = new Array(batchTexts.length).fill("");
+    const out = new Array(batchTexts.length).fill(null);
     if (!fullOut) return { out, hitCount: 0 };
     const normOut = normalizeMarkerDigits(fullOut);
     const tagRx = /@\s*@\s*(\d+)\s*@\s*@/g;
@@ -2291,23 +2401,20 @@ async function translateTextBatchGoogle(batchTexts, tl, slRaw = "auto") {
         const curM = matches[i];
         const nxtM = matches[i + 1];
         if (curM.k >= 0 && curM.k < batchTexts.length) {
-          const seg = polishPersianText(normOut.slice(curM.end, nxtM ? nxtM.pos : normOut.length), isFa);
-          if (seg) {
-            out[curM.k] = seg;
-            hitCount++;
-          }
+          const rawSeg = normOut.slice(curM.end, nxtM ? nxtM.pos : normOut.length).trim();
+          const seg = polishPersianText(rawSeg, isFa);
+          out[curM.k] = seg;
+          if (rawSeg) hitCount++;
         }
       }
       return { out, hitCount };
     }
-    // Clean line-by-line fallback if markers were stripped
     const lines = normOut
       .split(/\n+/)
-      .map((x) => polishPersianText(x.replace(/@\s*@\s*\d+\s*@\s*@/g, ""), isFa))
-      .filter(Boolean);
+      .map((x) => polishPersianText(x.replace(/@\s*@\s*\d+\s*@\s*@/g, ""), isFa));
     for (let i = 0; i < Math.min(batchTexts.length, lines.length); i++) {
       out[i] = lines[i];
-      hitCount++;
+      if (lines[i]) hitCount++;
     }
     return { out, hitCount };
   };
@@ -2401,11 +2508,11 @@ async function translateSubtitleCues(cues, targetLang, opts = {}) {
   if (curBatch.length) chunks.push(curBatch);
 
   const translated = baseCues.map((c) => ({ ...c }));
-  const maxMs = preserveCount ? 14000 : 12000;
+  const maxMs = preserveCount ? 10000 : 6500;
   const deadline = Date.now() + maxMs;
-  for (let w = 0; w < chunks.length && w < 36; w += 4) {
+  for (let w = 0; w < chunks.length && w < 36; w += 3) {
     if (Date.now() > deadline) break;
-    const wave = chunks.slice(w, w + 4);
+    const wave = chunks.slice(w, w + 3);
     await Promise.all(
       wave.map(async (batch) => {
         try {
@@ -2421,7 +2528,10 @@ async function translateSubtitleCues(cues, targetLang, opts = {}) {
           const outArr = await translateTextBatchGoogle(rawTexts, tl, knownSrc || "auto");
           if (!Array.isArray(outArr)) return;
           for (let k = 0; k < batch.length; k++) {
-            if (outArr[k]) translated[batch[k].idx].text = outArr[k];
+            if (typeof outArr[k] === "string") {
+              const cleaned = cleanSubtitleText(outArr[k]);
+              translated[batch[k].idx].text = cleaned;
+            }
           }
         } catch {}
       })
@@ -2621,16 +2731,152 @@ async function fetchFederatedSubtitleCues(vid, preferredLang = "") {
 // Wave 1 (strictly 4 sockets): ANDROID (clean) + TVHTML5_SIMPLY_EMBEDDED_PLAYER (#85) + Watch HTML + `next` getTranscriptEndpoint
 // Wave 2 (only if Wave 1 empty, <=4 sockets): IOS (clean) + WEB_EMBEDDED_PLAYER (#56) + Federated Invidious/Piped
 async function discoverYouTubeCaptionTracks(vid, originBase, env) {
+  const rtCfg = runtimeCfgCache.exp > Date.now() ? runtimeCfgCache : await getYouTubeRuntimeConfig().catch(() => runtimeCfgCache);
+  const vd = rtCfg.visitorData || "";
+  const pbCtx = { contentPlaybackContext: { html5Preference: "HTML5_PREF_WANTS", signatureTimestamp: rtCfg.sts } };
   const requireNonEmpty = (arr) => {
     if (Array.isArray(arr) && arr.length > 0) return arr;
     throw new Error("0 tracks");
   };
   const softWait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  // Wave 1 RACE (strictly 3 live clients, ~180ms on hit, ~2s max on miss — zero dead 403/404 clients!):
-  // ANDROID_VR (#28, 0ms priority) + ANDROID (#3, +80ms) + IOS (#5, +120ms)
+  // Wave 1 RACE (3 sockets, ~180ms on hit): ANDROID_VR (#28 w/ vd) + IOS (#5 w/ vd) + ANDROID (#3 clean)
   try {
     return await Promise.any([
+      ytInnerTube(
+        "player",
+        {
+          videoId: vid,
+          context: {
+            client: {
+              clientName: "ANDROID_VR",
+              clientVersion: "1.61.48",
+              deviceMake: "Oculus",
+              deviceModel: "Quest 3",
+              osName: "Android",
+              osVersion: "12L",
+              androidSdkVersion: 32,
+              hl: "en",
+              gl: "US",
+              ...(vd ? { visitorData: vd } : {}),
+            },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        {
+          "User-Agent": VR_YT_UA,
+          "X-YouTube-Client-Name": "28",
+          "X-YouTube-Client-Version": "1.61.48",
+          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
+        },
+        2200,
+        false
+      ).then((d) => requireNonEmpty(extractCaptionTracks(d, originBase, vid, "vr"))),
+
+      ytInnerTube(
+        "player",
+        {
+          videoId: vid,
+          context: {
+            client: {
+              clientName: "IOS",
+              clientVersion: "20.10.4",
+              deviceMake: "Apple",
+              deviceModel: "iPhone16,2",
+              osName: "iPhone",
+              osVersion: "18.3.0.22D63",
+              hl: "en",
+              gl: "US",
+              ...(vd ? { visitorData: vd } : {}),
+            },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        {
+          "User-Agent": IOS_YT_UA,
+          "X-YouTube-Client-Name": "5",
+          "X-YouTube-Client-Version": "20.10.4",
+          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
+        },
+        2200,
+        false
+      ).then(async (d) => {
+        const list = requireNonEmpty(extractCaptionTracks(d, originBase, vid, "ios"));
+        await softWait(70);
+        return list;
+      }),
+
+      ytInnerTube(
+        "player",
+        {
+          videoId: vid,
+          context: {
+            client: { clientName: "ANDROID", clientVersion: "20.10.38", androidSdkVersion: 34, hl: "en", gl: "US" },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        { "User-Agent": ANDROID_YT_UA, "X-YouTube-Client-Name": "3", "X-YouTube-Client-Version": "20.10.38" },
+        2200,
+        false
+      ).then(async (d) => {
+        const list = requireNonEmpty(extractCaptionTracks(d, originBase, vid, "and"));
+        await softWait(110);
+        return list;
+      }),
+    ]);
+  } catch {}
+
+  // Wave 2 RACE (only if Wave 1 hit LOGIN_REQUIRED, 3 sockets): TVHTML5 (#7 w/ vd+sts) + MWEB mobile HTML + Clean VR
+  try {
+    return await Promise.any([
+      ytInnerTube(
+        "player",
+        {
+          videoId: vid,
+          playbackContext: pbCtx,
+          context: {
+            client: {
+              clientName: "TVHTML5",
+              clientVersion: "7.20250925.12.00",
+              hl: "en",
+              gl: "US",
+              ...(vd ? { visitorData: vd } : {}),
+            },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        {
+          "User-Agent": TV_YT_UA,
+          "X-YouTube-Client-Name": "7",
+          "X-YouTube-Client-Version": "7.20250925.12.00",
+          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
+        },
+        2400,
+        true
+      ).then((d) => requireNonEmpty(extractCaptionTracks(d, originBase, vid, "tv"))),
+
+      fetchWithTimeout(
+        `https://m.youtube.com/watch?v=${vid}&hl=en`,
+        {
+          headers: {
+            Cookie: YT_CONSENT_COOKIE,
+            "Accept-Language": "en-US,en;q=0.9",
+            "User-Agent":
+              "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
+          },
+        },
+        2600
+      ).then(async (res) => {
+        if (!res.ok) throw new Error("mweb fail");
+        const html = await res.text();
+        const pr = extractJsonAfter(html, "var ytInitialPlayerResponse =") || extractJsonAfter(html, "ytInitialPlayerResponse =");
+        return requireNonEmpty(extractCaptionTracks(pr, originBase, vid, "web"));
+      }),
+
       ytInnerTube(
         "player",
         {
@@ -2652,61 +2898,13 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
           racyCheckOk: true,
         },
         { "User-Agent": VR_YT_UA, "X-YouTube-Client-Name": "28", "X-YouTube-Client-Version": "1.61.48" },
-        2000,
+        2200,
         false
       ).then((d) => requireNonEmpty(extractCaptionTracks(d, originBase, vid, "vr"))),
-
-      ytInnerTube(
-        "player",
-        {
-          videoId: vid,
-          context: {
-            client: { clientName: "ANDROID", clientVersion: "20.10.38", androidSdkVersion: 34, hl: "en", gl: "US" },
-          },
-          contentCheckOk: true,
-          racyCheckOk: true,
-        },
-        { "User-Agent": ANDROID_YT_UA, "X-YouTube-Client-Name": "3", "X-YouTube-Client-Version": "20.10.38" },
-        2000,
-        false
-      ).then(async (d) => {
-        const list = requireNonEmpty(extractCaptionTracks(d, originBase, vid, "and"));
-        await softWait(80);
-        return list;
-      }),
-
-      ytInnerTube(
-        "player",
-        {
-          videoId: vid,
-          context: {
-            client: {
-              clientName: "IOS",
-              clientVersion: "20.10.4",
-              deviceMake: "Apple",
-              deviceModel: "iPhone16,2",
-              osName: "iPhone",
-              osVersion: "18.3.0.22D63",
-              hl: "en",
-              gl: "US",
-            },
-          },
-          contentCheckOk: true,
-          racyCheckOk: true,
-        },
-        { "User-Agent": IOS_YT_UA, "X-YouTube-Client-Name": "5", "X-YouTube-Client-Version": "20.10.4" },
-        2000,
-        false
-      ).then(async (d) => {
-        const list = requireNonEmpty(extractCaptionTracks(d, originBase, vid, "ios"));
-        await softWait(120);
-        return list;
-      }),
     ]);
   } catch {}
 
-  // Wave 2 fallback: Federated Invidious/Piped + InnerTube `next` (`getTranscriptEndpoint`)
-  const rtCfg = runtimeCfgCache.exp > Date.now() ? runtimeCfgCache : await getYouTubeRuntimeConfig().catch(() => runtimeCfgCache);
+  // Wave 3 fallback: All 13 Federated Invidious/Piped mirrors + InnerTube `next` (`getTranscriptEndpoint`)
   const liveWebCtx = { client: { clientName: "WEB", clientVersion: rtCfg.webVersion || DEFAULT_WEB_VERSION, hl: "en", gl: "US" } };
   const [fedTracks, nextTrack] = await Promise.all([
     fetchFederatedCaptionTracks(vid, originBase).catch(() => []),
@@ -3715,8 +3913,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.22.0",
-            engine: "bordar-subs-fast-v7.22.0",
+            version: "7.24.0",
+            engine: "bordar-subs-unstoppable-v7.24.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -4865,7 +5063,7 @@ export default {
         });
       }
 
-      // Shared In-Process Subtitle Pipeline (used by BOTH `/api/subtitles` AND `/api/debug-captions` -> ZERO Error 1042!)
+      // Shared Clean Two-Phase Subtitle Pipeline (Phase A: Extract <=3 sockets -> Phase B: Translate ONCE <=3 sockets!)
       const resolveSubtitlePipeline = async (rawTarget, vid, tlang, cTag, diagOut = null) => {
         const tStart = Date.now();
         const matchedUa =
@@ -4895,15 +5093,14 @@ export default {
         if (rawTarget) {
           try { srcLang = (new URL(rawTarget).searchParams.get("lang") || "").toLowerCase(); } catch {}
         }
-        const needTranslate = Boolean(tlang && (!srcLang || !srcLang.startsWith(tlang.toLowerCase())));
         const isYtTimedText = Boolean(rawTarget && /youtube\.com\/api\/timedtext/i.test(rawTarget));
 
-        const fetchTimedText = async (targetUrl, fmt, useTlang, ms = 2600, useWebHdr = false) => {
+        const fetchTimedText = async (targetUrl, fmt, useTlang, ms = 3200, useWebHdr = false) => {
           if (!targetUrl) return "";
           const u = new URL(targetUrl);
           if (isYtTimedText) {
             if (fmt) u.searchParams.set("fmt", fmt);
-            else u.searchParams.delete("fmt");
+            else if (fmt === "") u.searchParams.delete("fmt");
             if (useTlang && tlang) u.searchParams.set("tlang", tlang);
             else u.searchParams.delete("tlang");
           }
@@ -4912,169 +5109,162 @@ export default {
           return await res.text();
         };
 
-        const delay = (ms) => new Promise((r) => setTimeout(r, ms));
-        let finalVtt = "";
-        let didTranslate = false;
+        let sourceCues = [];
+        let effectiveSrcLang = srcLang;
+        let sawMusicOnly = false;
+        let alreadyTargetTranslated = false;
         let engineUsed = "none";
 
-        // STAGE 1 (FLUENT-FIRST, STRICTLY <= 3 SOCKETS):
-        // When translating: ALWAYS prioritize ORIGINAL track -> merge full sentences -> Google Translate POST with exact `sl`!
-        // (YouTube's built-in `tlang=fa` on non-English ASR like Hindi/Turkish/Japanese/Korean mangles sentences word-by-word!)
+        // ---------------- PHASE A: EXTRACT CLEAN SOURCE CUES (STRICTLY <= 3 SOCKETS PER WAVE) ----------------
+        // STAGE 1: Fast direct timedtext extraction (json3 + srv3 + unmodified rawTarget/vtt) — ZERO translation inside race!
         if (rawTarget && isYtTimedText) {
           try {
-            const stage1Jobs = [];
-            if (needTranslate) {
-              stage1Jobs.push(
-                fetchTimedText(rawTarget, "json3", false, 2400, false).then(async (origTxt) => {
-                  if (!origTxt || !origTxt.trim().startsWith("{")) throw new Error("empty orig json3");
-                  const rawCues = parseJson3ToRawCues(JSON.parse(origTxt));
-                  if (!rawCues.length) throw new Error("0 cues orig json3");
-                  const trOut = await translateSubtitleCues(rawCues, tlang, { srcLang });
-                  const vtt = cuesToWebVtt(trOut);
-                  if (!vtt) throw new Error("0 vtt orig gtranslate");
-                  return { vtt, engine: "timedtext-orig-gtranslate" };
-                }),
-                fetchTimedText(rawTarget, "srv3", false, 2400, false).then(async (origXml) => {
-                  if (!origXml) throw new Error("empty orig srv3");
-                  const xCues = parseYouTubeXmlToCues(origXml);
-                  if (!xCues.length) throw new Error("0 cues orig srv3");
-                  await delay(140);
-                  const trOut = await translateSubtitleCues(xCues, tlang, { srcLang });
-                  const vtt = cuesToWebVtt(trOut);
-                  if (!vtt) throw new Error("0 vtt xml gtranslate");
-                  return { vtt, engine: "timedtext-xml-gtranslate" };
-                }),
-                // Backup ONLY if Google Translate stalls or fails (+1400ms soft delay)
-                fetchTimedText(rawTarget, "json3", true, 2400, false).then(async (jTxt) => {
-                  if (!jTxt || !jTxt.trim().startsWith("{")) throw new Error("empty yt tlang");
-                  const converted = convertYouTubeJson3ToVtt(JSON.parse(jTxt));
-                  if (!converted) throw new Error("0 cues yt tlang");
-                  await delay(1400);
-                  return { vtt: converted, engine: "timedtext-yttlang-backup" };
-                })
-              );
-            } else {
-              stage1Jobs.push(
-                fetchTimedText(rawTarget, "json3", false, 2400, false).then((jTxt) => {
-                  if (!jTxt || !jTxt.trim().startsWith("{")) throw new Error("empty json3");
-                  const converted = convertYouTubeJson3ToVtt(JSON.parse(jTxt));
-                  if (!converted) throw new Error("0 cues json3");
-                  return { vtt: converted, engine: "timedtext-json3" };
-                }),
-                fetchTimedText(rawTarget, "srv3", false, 2400, false).then(async (xTxt) => {
-                  if (!xTxt) throw new Error("empty srv3");
-                  const xCues = parseYouTubeXmlToCues(xTxt);
-                  if (!xCues.length) throw new Error("0 cues srv3");
-                  const cleaned = cuesToWebVtt(coalesceShortCues(xCues));
-                  if (!cleaned) throw new Error("0 clean srv3");
-                  await delay(140);
-                  return { vtt: cleaned, engine: "timedtext-xml" };
-                }),
-                fetchTimedText(rawTarget, "vtt", false, 2400, cTag === "web").then(async (vTxt) => {
-                  if (!vTxt || !vTxt.includes("-->")) throw new Error("empty vtt");
-                  const vCues = parseVttOrSrtToCues(vTxt);
-                  if (!vCues.length) throw new Error("0 cues vtt");
-                  const cleaned = cuesToWebVtt(coalesceShortCues(vCues));
-                  if (!cleaned) throw new Error("0 clean vtt");
-                  await delay(180);
-                  return { vtt: cleaned, engine: "timedtext-vtt-clean" };
-                })
-              );
-            }
-            const win1 = await Promise.any(stage1Jobs);
-            if (win1?.vtt) {
-              finalVtt = win1.vtt;
-              didTranslate = needTranslate;
-              engineUsed = win1.engine;
-            }
+            const win1 = await Promise.any([
+              fetchTimedText(rawTarget, "json3", false, 3200, false).then((txt) => {
+                const p = parseTimedTextPayloadRaw(txt);
+                if (p.musicOnly) sawMusicOnly = true;
+                if (!p.cues.length) throw new Error("0 json3 cues");
+                return { cues: p.cues, engine: "timedtext-json3" };
+              }),
+              fetchTimedText(rawTarget, "srv3", false, 3200, false).then((txt) => {
+                const p = parseTimedTextPayloadRaw(txt);
+                if (p.musicOnly) sawMusicOnly = true;
+                if (!p.cues.length) throw new Error("0 srv3 cues");
+                return { cues: p.cues, engine: "timedtext-xml" };
+              }),
+              fetchTimedText(rawTarget, null, false, 3200, cTag === "web").then((txt) => {
+                const p = parseTimedTextPayloadRaw(txt);
+                if (p.musicOnly) sawMusicOnly = true;
+                if (!p.cues.length) throw new Error("0 raw cues");
+                return { cues: p.cues, engine: "timedtext-raw" };
+              }),
+            ]);
+            sourceCues = win1.cues;
+            engineUsed = win1.engine;
           } catch {}
         } else if (rawTarget) {
-          const directTxt = await fetchTimedText(rawTarget, "", false, 3000, false).catch(() => "");
-          const directCues = parseVttOrSrtToCues(directTxt);
-          if (directCues.length) {
-            const outCues = needTranslate ? await translateSubtitleCues(directCues, tlang, { srcLang }) : coalesceShortCues(directCues);
-            finalVtt = cuesToWebVtt(outCues);
-            didTranslate = needTranslate;
-            engineUsed = needTranslate ? "direct-vtt-gtranslate" : "direct-vtt";
+          const directTxt = await fetchTimedText(rawTarget, null, false, 3400, false).catch(() => "");
+          const p = parseTimedTextPayloadRaw(directTxt);
+          if (p.musicOnly) sawMusicOnly = true;
+          if (p.cues.length) {
+            sourceCues = p.cues;
+            engineUsed = "direct-vtt";
           }
         }
 
-        // STAGE 1.5 (LOGIN_REQUIRED-PROOF FRESH CLIENT RE-FETCH: WEB_EMBEDDED #56 + VR #28 + TV7 #7 -> AND/IOS/HTML)
+        // Fast music-only exit: if YouTube served a real caption track that contained ONLY `[Music]`/`[Applause]` tags,
+        // stop immediately (~200ms) and report `status: "music-only"` instead of falsely flagging as restricted!
+        if (!sourceCues.length && sawMusicOnly) {
+          return { finalVtt: "", didTranslate: false, engineUsed: "music-only", status: "music-only", ms: Date.now() - tStart };
+        }
+
+        // STAGE 1.5: Fresh multi-client re-fetch (Wave A: VR+vd, IOS+vd, AND -> Wave B: TV7, MWEB, VR-clean)
         const freshDiag = diagOut ? (diagOut.freshDiag = {}) : null;
-        if (!finalVtt && /^[a-zA-Z0-9_-]{11}$/.test(vid)) {
-          const freshHit = await fetchFreshClientSubtitleVtt(vid, srcLang, tlang, freshDiag);
-          if (freshHit?.vtt) {
-            finalVtt = freshHit.vtt;
-            didTranslate = freshHit.didTranslate;
+        if (!sourceCues.length && /^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+          const freshHit = await fetchFreshClientSubtitleCues(vid, srcLang, tlang, freshDiag);
+          if (freshHit?.musicOnly && !freshHit.cues.length) {
+            return { finalVtt: "", didTranslate: false, engineUsed: "music-only", status: "music-only", ms: Date.now() - tStart };
+          }
+          if (freshHit?.cues?.length) {
+            sourceCues = freshHit.cues;
+            effectiveSrcLang = freshHit.srcCode || effectiveSrcLang;
             engineUsed = freshHit.engine;
           }
         }
 
-        // STAGE 2 (IMMUNE TO LOGIN_REQUIRED): Cleaned VTT on rawTarget + Matched WEB & ANDROID `get_transcript`!
+        // STAGE 2: Web-header VTT fallback + InnerTube `get_transcript`
         const trDiag = diagOut ? (diagOut.trDiag = {}) : null;
-        if (!finalVtt) {
+        if (!sourceCues.length) {
           const [vttFallbackTxt, trCues] = await Promise.all([
-            rawTarget && isYtTimedText ? fetchTimedText(rawTarget, "vtt", needTranslate, 2200, cTag === "web").catch(() => "") : Promise.resolve(""),
+            rawTarget && isYtTimedText ? fetchTimedText(rawTarget, "vtt", false, 2600, true).catch(() => "") : Promise.resolve(""),
             /^[a-zA-Z0-9_-]{11}$/.test(vid) ? fetchYouTubeTranscriptCues(vid, effEnv, trDiag).catch(() => []) : Promise.resolve([]),
           ]);
-
-          if (vttFallbackTxt && vttFallbackTxt.includes("-->")) {
-            const vCues = parseVttOrSrtToCues(vttFallbackTxt);
-            if (vCues.length) {
-              finalVtt = cuesToWebVtt(coalesceShortCues(vCues));
-              didTranslate = needTranslate;
-              engineUsed = "timedtext-vtt-clean";
+          const vp = parseTimedTextPayloadRaw(vttFallbackTxt);
+          if (vp.musicOnly) sawMusicOnly = true;
+          if (vp.cues.length) {
+            sourceCues = vp.cues;
+            engineUsed = "timedtext-vtt-web";
+          } else if (Array.isArray(trCues) && trCues.length) {
+            const cleanTr = dedupeAndSmoothCues(trCues);
+            if (cleanTr.length) {
+              sourceCues = cleanTr;
+              engineUsed = "innertube-transcript";
+            } else {
+              sawMusicOnly = true;
             }
-          }
-
-          if (!finalVtt && Array.isArray(trCues) && trCues.length) {
-            const outCues = needTranslate ? await translateSubtitleCues(trCues, tlang) : coalesceShortCues(trCues);
-            finalVtt = cuesToWebVtt(outCues);
-            didTranslate = needTranslate;
-            engineUsed = needTranslate ? "innertube-transcript-gtranslate" : "innertube-transcript";
           }
         }
 
-        // STAGE 3 (FEDERATED FALLBACK): Invidious / Piped VTT -> Coalesce + Google Translate!
-        if (!finalVtt && /^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+        if (!sourceCues.length && sawMusicOnly) {
+          return { finalVtt: "", didTranslate: false, engineUsed: "music-only", status: "music-only", ms: Date.now() - tStart };
+        }
+
+        // STAGE 3: All 13 Federated Invidious/Piped mirrors
+        if (!sourceCues.length && /^[a-zA-Z0-9_-]{11}$/.test(vid)) {
           const fed = await fetchFederatedSubtitleCues(vid, tlang);
           if (fed && fed.cues.length) {
-            const alreadyTarget = Boolean(tlang && fed.srcCode.toLowerCase().startsWith(tlang.toLowerCase()));
-            const shouldTr = Boolean(tlang && !alreadyTarget);
-            const outCues = shouldTr ? await translateSubtitleCues(fed.cues, tlang, { srcLang: fed.srcCode }) : coalesceShortCues(fed.cues);
-            finalVtt = cuesToWebVtt(outCues);
-            didTranslate = shouldTr;
-            engineUsed = shouldTr ? `${fed.engine}-gtranslate` : fed.engine;
-          }
-        }
-
-        // FINAL TARGET-LANGUAGE FLUENCY GUARD:
-        // If `tlang` was requested (e.g. `fa`) and YouTube ignored `tlang` (returning English/other text),
-        // automatically translate all cues cleanly to fluent target language before returning WebVTT!
-        if (finalVtt && tlang && tlang !== "off") {
-          const outCues = parseVttOrSrtToCues(finalVtt);
-          if (outCues.length) {
-            // Check BOTH opening AND tail slices so partially-translated or non-Persian outputs (Arabic, Urdu, Hindi, CJK, etc.) ALWAYS get translated!
-            const tailStart = Math.max(0, outCues.length - Math.min(20, Math.ceil(outCues.length / 3)));
-            const headOk = isAlreadyInTargetLang(outCues.slice(0, Math.min(24, outCues.length)), tlang, "");
-            const tailOk = isAlreadyInTargetLang(outCues.slice(tailStart), tlang, "");
-            if (!headOk || !tailOk) {
-              const trCues = await translateSubtitleCues(outCues, tlang, { srcLang: "" });
-              const trVtt = cuesToWebVtt(trCues);
-              if (trVtt) {
-                finalVtt = trVtt;
-                didTranslate = true;
-                if (!engineUsed.includes("gtranslate")) engineUsed = `${engineUsed}-gtranslate`;
-              }
-            } else if (tlang.toLowerCase().startsWith("fa")) {
-              const polished = outCues.map((c) => ({ ...c, text: polishPersianText(c.text, true) }));
-              const polVtt = cuesToWebVtt(polished);
-              if (polVtt) finalVtt = polVtt;
+            const cleanFed = dedupeAndSmoothCues(fed.cues);
+            if (cleanFed.length) {
+              sourceCues = cleanFed;
+              effectiveSrcLang = fed.srcCode || effectiveSrcLang;
+              engineUsed = fed.engine;
+            } else {
+              return { finalVtt: "", didTranslate: false, engineUsed: "music-only", status: "music-only", ms: Date.now() - tStart };
             }
           }
         }
 
-        return { finalVtt, didTranslate, engineUsed, ms: Date.now() - tStart };
+        // STAGE 4: Last-resort YouTube native `tlang` on `rawTarget` (only if all untranslated attempts failed)
+        if (!sourceCues.length && rawTarget && isYtTimedText && tlang && tlang !== "off") {
+          const ytTrTxt = await fetchTimedText(rawTarget, "json3", true, 2600, false).catch(() => "");
+          const ytP = parseTimedTextPayloadRaw(ytTrTxt);
+          if (ytP.musicOnly && !ytP.cues.length) {
+            return { finalVtt: "", didTranslate: false, engineUsed: "music-only", status: "music-only", ms: Date.now() - tStart };
+          }
+          if (ytP.cues.length) {
+            sourceCues = ytP.cues;
+            alreadyTargetTranslated = true;
+            engineUsed = "timedtext-yttlang";
+          }
+        }
+
+        if (!sourceCues.length) {
+          return { finalVtt: "", didTranslate: false, engineUsed: "none", status: "empty", ms: Date.now() - tStart };
+        }
+
+        // ---------------- PHASE B: SINGLE CLEAN FLUENT TRANSLATION (<= 3 CONCURRENT POSTs) ----------------
+        let finalCues = coalesceShortCues(sourceCues);
+        let didTranslate = alreadyTargetTranslated;
+        const needTranslate = Boolean(tlang && tlang !== "off" && !alreadyTargetTranslated);
+
+        if (needTranslate) {
+          const tailStart = Math.max(0, finalCues.length - Math.min(20, Math.ceil(finalCues.length / 3)));
+          const headOk = isAlreadyInTargetLang(finalCues.slice(0, Math.min(24, finalCues.length)), tlang, effectiveSrcLang);
+          const tailOk = isAlreadyInTargetLang(finalCues.slice(tailStart), tlang, effectiveSrcLang);
+          if (!headOk || !tailOk) {
+            const trCues = await translateSubtitleCues(finalCues, tlang, { srcLang: effectiveSrcLang });
+            const nonEmptyTr = trCues.filter((c) => Boolean(cleanSubtitleText(c.text)));
+            if (nonEmptyTr.length) {
+              finalCues = nonEmptyTr;
+              didTranslate = true;
+              if (!engineUsed.includes("gtranslate")) engineUsed = `${engineUsed}-gtranslate`;
+            }
+          } else if (tlang.toLowerCase().startsWith("fa")) {
+            finalCues = finalCues
+              .map((c) => ({ ...c, text: polishPersianText(c.text, true) }))
+              .filter((c) => Boolean(c.text));
+          }
+        } else if (tlang && tlang.toLowerCase().startsWith("fa")) {
+          finalCues = finalCues
+            .map((c) => ({ ...c, text: polishPersianText(c.text, true) }))
+            .filter((c) => Boolean(c.text));
+        }
+
+        const finalVtt = cuesToWebVtt(finalCues);
+        if (!finalVtt) {
+          return { finalVtt: "", didTranslate: false, engineUsed: "music-only", status: "music-only", ms: Date.now() - tStart };
+        }
+        return { finalVtt, didTranslate, engineUsed, status: "ok", ms: Date.now() - tStart };
       };
 
       // 7.55. Full Transparent In-Process Caption Diagnostic Route (/api/debug-captions/:videoId?tlang=fa) — ZERO Error 1042!
@@ -5101,12 +5291,13 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.22.0",
+            workerVersion: "7.24.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,
             firstTrackHasXpe,
             tracks: tracks.slice(0, 6).map((t) => ({ code: t.code, label: t.label, isAuto: t.isAuto })),
+            sampleStatus: pipeRes.status,
             sampleEngine: pipeRes.engineUsed,
             sampleLen: pipeRes.finalVtt.length,
             preview: pipeRes.finalVtt.slice(0, 320),
@@ -5136,14 +5327,15 @@ export default {
         }
 
         return cachedGet(request, ctx, 86400, async () => {
-          const { finalVtt, didTranslate, engineUsed, ms } = await resolveSubtitlePipeline(rawTarget, vid, tlang, cTag, null);
+          const { finalVtt, didTranslate, engineUsed, status, ms } = await resolveSubtitlePipeline(rawTarget, vid, tlang, cTag, null);
           if (!finalVtt) {
             return new Response("WEBVTT\n\n", {
               status: 200,
               headers: {
                 "Content-Type": "text/vtt; charset=utf-8",
-                "Cache-Control": "no-store",
-                "X-SB-Sub-Engine": "empty",
+                "Cache-Control": status === "music-only" ? "public, max-age=3600" : "no-store",
+                "X-SB-Sub-Status": status || "empty",
+                "X-SB-Sub-Engine": engineUsed || "empty",
                 "X-SB-Sub-Ms": String(ms),
                 ...corsHeaders(request),
               },
@@ -5154,6 +5346,7 @@ export default {
             headers: {
               "Content-Type": "text/vtt; charset=utf-8",
               "Cache-Control": "public, max-age=86400",
+              "X-SB-Sub-Status": "ok",
               "X-SB-Sub-Engine": engineUsed,
               "X-SB-Sub-Translated": didTranslate ? "1" : "0",
               "X-SB-Sub-Ms": String(ms),
