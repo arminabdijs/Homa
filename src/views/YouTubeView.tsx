@@ -75,6 +75,7 @@ import {
   getFastThumbnailUrl,
   parseGoogleTakeoutWatchHistory,
   parseYouTubeInput,
+  hasCachedWatchDetails,
   prefetchWatchDetails,
   searchYouTubeFull,
   videoCardToMediaItem,
@@ -1393,6 +1394,7 @@ export const YouTubeView: React.FC = () => {
   const [watchStartedVid, setWatchStartedVid] = useState<string>("");
   const watchMetaFetchedKeyRef = useRef<string>("");
   const [watchRefreshNonce, setWatchRefreshNonce] = useState<number>(0);
+  const [standbyPreCueVid, setStandbyPreCueVid] = useState<string>("");
   const [refreshingCurrentPage, setRefreshingCurrentPage] = useState<boolean>(false);
   const [watchStreamMeta, setWatchStreamMeta] = useState<ResolvedYouTubeStream | null>(null);
   const [loadingWatchMeta, setLoadingWatchMeta] = useState(false);
@@ -2342,7 +2344,8 @@ export const YouTubeView: React.FC = () => {
     const reqKey = `${vid}|${watchRefreshNonce}`;
     if (watchMetaFetchedKeyRef.current === reqKey) return;
     let cancelled = false;
-    const delayMs = 0;
+    const metaAlreadyWarm = hasCachedWatchDetails(vid, data.settings.ytProxyUrl);
+    const delayMs = metaAlreadyWarm || watchStartedVid === vid ? 0 : 650;
     const metaDelayId = window.setTimeout(() => {
       if (cancelled) return;
       watchMetaFetchedKeyRef.current = reqKey;
@@ -2395,13 +2398,13 @@ export const YouTubeView: React.FC = () => {
         .finally(() => {
           if (!cancelled) setLoadingComments(false);
         });
-    }, 150);
+    }, watchStartedVid === vid ? 120 : 1100);
 
     return () => {
       cancelled = true;
       window.clearTimeout(tid);
     };
-  }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, preCommentsToken, loadingWatchMeta, data.settings.ytProxyUrl]);
+  }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, preCommentsToken, loadingWatchMeta, data.settings.ytProxyUrl, watchStartedVid]);
 
   // Ultra-Fast Subscriptions Feed (1-call Worker RSS batch ~250ms, falls back to channel browse only if empty!)
   useEffect(() => {
@@ -2559,8 +2562,11 @@ export const YouTubeView: React.FC = () => {
   const handleHoverPrefetch = useCallback(
     (vid: string) => {
       prefetchWatchDetails(vid, data.settings.ytProxyUrl);
+      if (page !== "watch" && vid) {
+        setStandbyPreCueVid(vid);
+      }
     },
-    [data.settings.ytProxyUrl]
+    [data.settings.ytProxyUrl, page]
   );
 
   const openChannel = useCallback(
@@ -4012,25 +4018,52 @@ export const YouTubeView: React.FC = () => {
       </div>
 
       {/* =========================================================
-          PAGE 1: PRO CINEMA WATCH PAGE
+          PAGE 1: PRO CINEMA WATCH PAGE + PERSISTENT PRE-WARMED PLAYER ENGINE
+          - `<SmartMediaPlayer>` stays permanently mounted across Home/Search/Channel/Watch!
+          - Boots YouTube's 2.4MB player runtime silently in standby (`autoplay=0`, 0 video bytes) while browsing Home!
+          - Clicking ANY video switches instantaneously via `loadVideoById` (~250ms, ZERO cold iframe boot!)
          ========================================================= */}
-      {page === "watch" && watchItem && (
-        <div className={clsx("grid grid-cols-1 gap-5 items-start", !focusCinema && "xl:grid-cols-12 xl:grid-rows-[auto_auto_1fr]")}>
-          {/* PERSISTENT SINGLE-MOUNT PLAYER: Toggling Theater or Focus NEVER unmounts or reloads the video! */}
+      {(() => {
+        const isWatchActive = Boolean(page === "watch" && watchItem);
+        const warmSeedVid = watchItem?.videoId || standbyPreCueVid || feedVideos[0]?.videoId || subsFeed[0]?.videoId || "M7lc1UVf-VE";
+        const effectivePlayerItem: MediaItem = watchItem || {
+          id: `yt_warm_${warmSeedVid}`,
+          kind: "youtube",
+          title: "",
+          videoId: warmSeedVid,
+          url: `https://www.youtube.com/watch?v=${warmSeedVid}`,
+          addedAt: 0,
+        };
+        return (
+        <div
+          aria-hidden={!isWatchActive}
+          className={
+            isWatchActive
+              ? clsx("grid grid-cols-1 gap-5 items-start", !focusCinema && "xl:grid-cols-12 xl:grid-rows-[auto_auto_1fr]")
+              : "fixed -left-[9999px] top-0 w-[360px] h-[202px] opacity-0 pointer-events-none overflow-hidden -z-10"
+          }
+        >
+          {/* PERSISTENT SINGLE-MOUNT PLAYER: Navigating Home <-> Watch or toggling Theater/Focus NEVER destroys the warm engine! */}
           <div
-            className={clsx(
-              "min-w-0",
-              focusCinema
-                ? "max-w-5xl mx-auto w-full"
-                : theaterMode
-                ? "xl:col-span-12"
-                : "xl:col-span-8 xl:col-start-1"
-            )}
+            className={
+              isWatchActive
+                ? clsx(
+                    "min-w-0",
+                    focusCinema
+                      ? "max-w-5xl mx-auto w-full"
+                      : theaterMode
+                      ? "xl:col-span-12"
+                      : "xl:col-span-8 xl:col-start-1"
+                  )
+                : "w-full h-full"
+            }
           >
             <SmartMediaPlayer
-              item={watchItem}
-              chapters={mergedChapters}
-              seekRequest={seekRequest}
+              item={effectivePlayerItem}
+              standby={!isWatchActive}
+              preCueVideoId={!isWatchActive ? standbyPreCueVid : ""}
+              chapters={isWatchActive ? mergedChapters : []}
+              seekRequest={isWatchActive ? seekRequest : null}
               reloadNonce={watchRefreshNonce}
               theaterMode={theaterMode}
               onToggleTheater={() => setTheaterMode((v) => !v)}
@@ -4049,11 +4082,12 @@ export const YouTubeView: React.FC = () => {
                 addToast(`زمان ${formatDuration(sec) || "0:00"} برای یادداشت ثبت شد.`);
               }}
               onQuickSaveNote={(sec, txt) => {
-                if (watchItem.videoId) addVideoTimestampNote(watchItem.videoId, sec, txt);
+                if (watchItem?.videoId) addVideoTimestampNote(watchItem.videoId, sec, txt);
               }}
             />
           </div>
 
+          {isWatchActive && watchItem && (<>
           {/* Video Details, Chapters, Notes & Comments Column */}
           <div
             className={clsx(
@@ -4871,8 +4905,10 @@ export const YouTubeView: React.FC = () => {
                 </div>
               </aside>
             )}
+          </>)}
         </div>
-      )}
+        );
+      })()}
 
       {/* =========================================================
           PAGE 2: FULL MULTI-TAB CHANNEL PAGE WITH INFINITE SCROLL

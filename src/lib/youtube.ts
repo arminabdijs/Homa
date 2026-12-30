@@ -295,6 +295,8 @@ export function buildDirectEmbedUrl(
   const params = new URLSearchParams({
     enablejsapi: "1",
     controls: "0",
+    modestbranding: "1",
+    showinfo: "0",
     fs: "0",
     disablekb: "1",
     rel: "0",
@@ -2244,6 +2246,13 @@ export async function sendYouTubeAccountAction(
 
 
 const prefetchedSet = new Set<string>();
+export function hasCachedWatchDetails(videoId: string, userProxyUrl?: string): boolean {
+  if (!videoId) return false;
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  const ck = `watch2:${videoId}:${proxy || "direct"}`;
+  return Boolean(cacheGet(ck));
+}
+
 export function prefetchWatchDetails(videoId: string, userProxyUrl?: string) {
   if (!videoId || prefetchedSet.has(videoId)) return;
   prefetchedSet.add(videoId);
