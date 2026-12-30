@@ -81,9 +81,9 @@ export const WelcomeOnboarding: React.FC = () => {
 
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center gap-1.5 pt-1">
-          <BrandLogo className="w-12 h-12 shadow-md" />
+          <BrandLogo className="w-14 h-14 shadow-lg" />
           <h2 className="text-lg sm:text-xl font-bold text-ink-1 tracking-tight">
-            {isFirstVisit ? "به گاه خوش آمدید" : "ورود به حساب"}
+            {isFirstVisit ? "به هَما خوش آمدید" : "ورود به حساب"}
           </h2>
           <p className="text-xs text-ink-2 leading-6 max-w-xs">
             با یک ورود، همگام‌سازی ابری، گوگل درایو و اکانت رسمی یوتیوب هم‌زمان روی همه دستگاه‌ها فعال می‌شوند.

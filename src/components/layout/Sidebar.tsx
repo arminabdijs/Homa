@@ -133,11 +133,9 @@ export const Sidebar: React.FC = () => {
             collapsed ? "justify-between lg:justify-center lg:px-2" : "justify-between gap-2"
           )}
         >
-          <div className={clsx("flex items-center gap-2 min-w-0", collapsed && "lg:hidden")}>
-            <div className="w-7 h-7 rounded-lg bg-accent text-accent-fg flex items-center justify-center shrink-0">
-              <BrandLogo className="w-6 h-6" />
-            </div>
-            <span className="text-[14.5px] font-bold text-ink-1 tracking-tight truncate">گاه</span>
+          <div className={clsx("flex items-center gap-2.5 min-w-0", collapsed && "lg:hidden")}>
+            <BrandLogo className="w-7 h-7 shrink-0 shadow-xs" />
+            <span className="text-[15px] font-bold text-ink-1 tracking-tight truncate">هَما</span>
           </div>
 
           <button
@@ -221,8 +219,8 @@ export const Sidebar: React.FC = () => {
             <button
               type="button"
               onClick={() => void triggerPwaInstall()}
-              title="نصب اپلیکیشن گاه"
-              aria-label="نصب اپلیکیشن گاه"
+              title="نصب اپلیکیشن هَما"
+              aria-label="نصب اپلیکیشن هَما"
               className={clsx(
                 "w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0 transition bg-accent-soft text-accent hover:bg-accent hover:text-accent-fg",
                 collapsed && "lg:hidden"

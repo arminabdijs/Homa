@@ -457,9 +457,9 @@ const GlobalMediaBarInner: React.FC = () => {
         item.thumbnail ||
         (item.videoId ? getFastThumbnailUrl(item.videoId, "direct", ytProxyUrl, true) : "");
       ms.metadata = new MediaMetadata({
-        title: item.title || "پخش پس‌زمینه گاه",
-        artist: item.channel || "گاه",
-        album: "پخش پس‌زمینه گاه",
+        title: item.title || "پخش پس‌زمینه هَما",
+        artist: item.channel || "هَما",
+        album: "پخش پس‌زمینه هَما",
         artwork: thumb
           ? [
               { src: thumb, sizes: "320x180", type: "image/jpeg" },

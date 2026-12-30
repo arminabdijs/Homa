@@ -1572,7 +1572,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             })();
       set({ timer: nextTimer });
       saveTimerSnapshot(nextTimer);
-      document.title = "گاه — فضای شخصی زمان، تمرکز و یادگیری";
+      document.title = "هَما — فضای شخصی زمان، تمرکز و یادگیری";
     },
 
     setTimerCustomMin(mins) {
@@ -1637,7 +1637,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             force: true,
           }).catch(() => {});
         }
-        document.title = "گاه — فضای شخصی زمان، تمرکز و یادگیری";
+        document.title = "هَما — فضای شخصی زمان، تمرکز و یادگیری";
         const stPause = get();
         if (stPause.data.settings.arenaOptIn !== false) {
           syncArenaStats(stPause.data, stPause.universalUser, stPause.googleProfile, { status: "idle", force: true }).catch(() => {});
@@ -1669,7 +1669,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       };
       set({ timer: nextTimer });
       saveTimerSnapshot(nextTimer);
-      document.title = "گاه — فضای شخصی زمان، تمرکز و یادگیری";
+      document.title = "هَما — فضای شخصی زمان، تمرکز و یادگیری";
     },
 
     finishStopwatch() {
@@ -1720,7 +1720,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           };
           set({ timer: nextTimer });
           saveTimerSnapshot(nextTimer);
-          document.title = "پایان زمان تمرکز · گاه";
+          document.title = "پایان زمان تمرکز · هَما";
           return;
         }
         set({ timer: { ...timer, remainingSec: rem } });

@@ -1,13 +1,13 @@
 {
-  "name": "گاه — فضای شخصی زمان، تمرکز و یادگیری",
-  "short_name": "گاه",
+  "name": "هَما — فضای شخصی زمان، تمرکز و یادگیری",
+  "short_name": "هَما",
   "description": "برنامه‌ریزی روزانه، تایم‌باکسینگ ۲۴ ساعته، اتاق تمرکز، مدیریت پروژه، عادات و یوتیوب یکپارچه",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0d0e11",
-  "theme_color": "#0d0e11",
+  "background_color": "#0f1014",
+  "theme_color": "#0f1014",
   "dir": "rtl",
   "lang": "fa",
   "prefer_related_applications": false,
@@ -18,25 +18,25 @@
   ],
   "icons": [
     {
-      "src": "./assets/images/gah-icon-192.png",
+      "src": "./assets/images/homa-icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./assets/images/gah-icon-512.png",
+      "src": "./assets/images/homa-icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./assets/images/gah-icon-192.png",
+      "src": "./assets/images/homa-icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "./assets/images/gah-icon-512.png",
+      "src": "./assets/images/homa-icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

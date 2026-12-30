@@ -738,7 +738,7 @@ export async function generateCustomSmartPlaylist(
     title,
     subtitle: `${items.length} ویدیوی منتخب`,
     reason,
-    badge: cleanTopic ? "ساخته‌شده توسط شما" : "پیشنهاد هوشمند گاه",
+    badge: cleanTopic ? "ساخته‌شده توسط شما" : "پیشنهاد هوشمند هَما",
     accent: cleanTopic ? "accent" : "purple",
     thumbnail: items[0]?.thumbnail || "",
     items,

@@ -256,7 +256,7 @@ function requestToken(promptMode = "", scopeStr = GOOGLE_BASIC_SCOPES): Promise<
     const client = await ensureTokenClient(scopeStr);
     if (!client) {
       activeAuthPromise = null;
-      return reject(new Error("دسترسی به accounts.google.com از این شبکه ممکن نیست. از «حساب کاربری گاه» استفاده کنید که از هر کشوری بدون VPN کار می‌کند."));
+      return reject(new Error("دسترسی به accounts.google.com از این شبکه ممکن نیست. از «حساب کاربری هَما» استفاده کنید که از هر کشوری بدون VPN کار می‌کند."));
     }
     client.callback = (resp) => {
       activeAuthPromise = null;

@@ -1,9 +1,9 @@
 {
-  "name": "gah-workspace",
+  "name": "homa-workspace",
   "private": true,
-  "version": "14.31.0",
+  "version": "14.32.0",
   "type": "module",
-  "description": "گاه — فضای شخصی زمان، تمرکز و یادگیری",
+  "description": "هَما — فضای شخصی زمان، تمرکز و یادگیری",
   "scripts": {
     "dev": "vite --port 3000",
     "build": "vite build",

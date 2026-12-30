@@ -1,11 +1,12 @@
-// Gah Ultra-Fast PWA Service Worker (v14.31.0)
-const CACHE_NAME = "gah-shell-v14-31";
+// Homa Ultra-Fast PWA Service Worker (v14.32.0)
+const CACHE_NAME = "homa-shell-v14-32";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./favicon.svg",
-  "./assets/images/gah-icon-192.png",
-  "./assets/images/gah-icon-512.png",
+  "./assets/images/homa-icon-64.png",
+  "./assets/images/homa-icon-192.png",
+  "./assets/images/homa-icon-512.png",
 ];
 
 self.addEventListener("install", (event) => {

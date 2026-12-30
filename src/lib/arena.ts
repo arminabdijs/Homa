@@ -176,7 +176,7 @@ export function getCompetitorIdentity(
     state.settings.displayName?.trim() ||
     googleProfile?.name?.trim() ||
     universalUser?.displayName?.trim() ||
-    "کاربر گاه";
+    "کاربر هَما";
 
   return {
     uid,

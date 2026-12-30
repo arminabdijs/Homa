@@ -893,7 +893,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const next = !prev;
       try { localStorage.setItem("sb_yt_relay_first_v1", next ? "1" : "0"); } catch {}
       if (next && item.kind === "youtube" && item.videoId) {
-        triggerRelayBypass("حالت پخش مستقل گاه (بدون یوتیوب و تبلیغ) فعال شد...");
+        triggerRelayBypass("حالت پخش مستقل هَما (بدون یوتیوب و تبلیغ) فعال شد...");
       } else if (!next && item.kind === "youtube" && item.videoId) {
         const safeSec = Math.max(0, Math.floor(curTimeRef.current || 0));
         resumeStartRef.current = safeSec;
@@ -3811,7 +3811,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </span>
               </div>
               <p className="text-xs text-ink-2 leading-6">
-                برای تماشای این ویدیو بدون خروج از گاه و بدون نیاز به ورود در یوتیوب، یکی از حالت‌های پخش مستقل زیر را بزنید:
+                برای تماشای این ویدیو بدون خروج از هَما و بدون نیاز به ورود در یوتیوب، یکی از حالت‌های پخش مستقل زیر را بزنید:
               </p>
             </div>
             <div className="relative z-10 flex items-center flex-wrap justify-center gap-2 pt-1">
@@ -3861,7 +3861,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     const top = Math.max(0, Math.round((window.screen.height - h) / 2));
                     window.open(
                       `https://www.youtube.com/watch?v=${item.videoId}`,
-                      "gah_yt_popup",
+                      "homa_yt_popup",
                       `width=${w},height=${h},left=${left},top=${top},noopener,noreferrer`
                     );
                   }}
@@ -4256,7 +4256,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     type="button"
                     onClick={() => {
                       setStartupBypassed(false);
-                      triggerRelayBypass("در حال اتصال به پخش مستقل گاه (بدون ورود یوتیوب)...");
+                      triggerRelayBypass("در حال اتصال به پخش مستقل هَما (بدون ورود یوتیوب)...");
                     }}
                     className="h-7 px-2.5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-[10.5px] font-bold inline-flex items-center gap-1 shadow transition"
                   >
