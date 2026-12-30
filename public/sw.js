@@ -1,14 +1,14 @@
-// Homa Ultra-Fast PWA Service Worker (v14.35.0)
-const CACHE_NAME = "homa-shell-v14-35";
+// Homa Ultra-Fast PWA Service Worker (v14.36.0)
+const CACHE_NAME = "homa-shell-v14-36";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
-  "./favicon.svg",
+  "./homa-tab.svg",
   "./favicon.ico",
-  "./assets/images/homa-favicon-32.png",
-  "./assets/images/homa-favicon-64.png",
-  "./assets/images/homa-icon-192.png",
-  "./assets/images/homa-icon-512.png",
+  "./assets/images/homa-clear-32.png",
+  "./assets/images/homa-clear-64.png",
+  "./assets/images/homa-clear-192.png",
+  "./assets/images/homa-clear-512.png",
 ];
 
 self.addEventListener("install", (event) => {
@@ -37,8 +37,13 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.includes("/api/")) return;
 
-  // Always network-first for manifest.json so Chrome/Android installer always sees the live manifest
-  if (url.pathname.endsWith("/manifest.json")) {
+  // Always network-first for manifest & icons so updates appear immediately
+  if (
+    url.pathname.endsWith("/manifest.json") ||
+    url.pathname.endsWith(".svg") ||
+    url.pathname.endsWith(".ico") ||
+    url.pathname.includes("/assets/images/")
+  ) {
     event.respondWith(
       fetch(req, { cache: "no-cache" })
         .then((res) => {
@@ -53,7 +58,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation requests: fast 1.8s network race with cached index.html fallback
+  // Navigation requests: 4s network-first with instant cached index.html offline fallback
   if (req.mode === "navigate") {
     event.respondWith(
       (async () => {
@@ -84,7 +89,7 @@ self.addEventListener("fetch", (event) => {
 
         const winner = await Promise.race([
           netFetch.then((r) => r || cached),
-          new Promise((resolve) => setTimeout(() => resolve(cached), 1800)),
+          new Promise((resolve) => setTimeout(() => resolve(cached), 4000)),
         ]);
         return winner || cached;
       })()
@@ -93,7 +98,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   // Cache-first ONLY for immutable content-hashed Vite JS/CSS/font bundles
-  if (url.pathname.includes("/assets/") && !url.pathname.includes("/assets/images/")) {
+  if (url.pathname.includes("/assets/")) {
     event.respondWith(
       caches.match(req).then((cached) => {
         if (cached) return cached;
@@ -109,19 +114,15 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Stale-while-revalidate for icons & small static files
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const net = fetch(req)
-        .then((res) => {
-          if (res && res.ok && res.type === "basic") {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || net;
-    })
+    fetch(req)
+      .then((res) => {
+        if (res && res.ok && res.type === "basic") {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+        }
+        return res;
+      })
+      .catch(() => caches.match(req))
   );
 });
