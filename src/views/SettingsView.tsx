@@ -15,6 +15,7 @@ import {
   Sun,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Table,
   Timer,
   Trash2,
@@ -58,6 +59,7 @@ import {
   restoreUniversalSnapshot,
   setUniversalPassphrase,
 } from "../lib/universalAuth";
+import { getPwaStatus, subscribePwaStatus, triggerPwaInstall, type PwaStatus } from "../lib/pwa";
 import { usePlannerStore } from "../store/usePlannerStore";
 
 function formatSyncTime(ts?: number | null): string {
@@ -95,6 +97,8 @@ export const SettingsView: React.FC = () => {
   const [loadingUSnaps, setLoadingUSnaps] = useState(false);
   const [loadingSnaps, setLoadingSnaps] = useState(false);
   const [clockSt, setClockSt] = useState(() => getClockState());
+  const [pwaSt, setPwaSt] = useState<PwaStatus>(() => getPwaStatus());
+  useEffect(() => subscribePwaStatus(setPwaSt), []);
   const [liveTimeStr, setLiveTimeStr] = useState(() => {
     const p = getNowParts();
     return `${pad2(p.h)}:${pad2(p.m)}:${pad2(p.s)}`;
@@ -197,7 +201,7 @@ export const SettingsView: React.FC = () => {
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
               <ShieldCheck className="w-5 h-5 text-ok shrink-0" />
               <span>حساب کاربری و همگام‌سازی ابری</span>
-              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.25</span>
+              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.26</span>
             </h2>
             <span
               className={clsx(
@@ -402,6 +406,60 @@ export const SettingsView: React.FC = () => {
             </span>
           </div>
         )}
+      </section>
+
+      {/* 1.2. PWA App Installation & Chrome Shortcut Card */}
+      <section className="rounded-3xl surface-card p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
+              <Smartphone className="w-5 h-5 text-accent shrink-0" />
+              <span>نصب روی گوشی و دسکتاپ (اپلیکیشن مستقل و میانبر)</span>
+            </h2>
+            <p className="text-xs text-ink-2 leading-6 mt-1">
+              بُردار به‌طور کامل با استاندارد PWA پیکربندی شده است تا هم به‌صورت <strong>اپلیکیشن مستقل (Install)</strong> و هم به‌صورت <strong>میانبر کروم (Create shortcut)</strong> با آیکون استاندارد و اجرای سریع آفلاین نصب شود.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {pwaSt.isStandalone ? (
+              <span className="px-3 py-1.5 rounded-full bg-ok-soft text-ok text-xs font-bold">
+                نصب‌شده (حالت اپلیکیشن مستقل)
+              </span>
+            ) : pwaSt.canInstall ? (
+              <button
+                type="button"
+                disabled={pwaSt.installing}
+                onClick={async () => {
+                  const res = await triggerPwaInstall();
+                  if (res === "accepted") addToast("در حال نصب اپلیکیشن بُردار روی دستگاه شما...");
+                }}
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition disabled:opacity-60"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{pwaSt.installing ? "در حال نصب..." : "نصب مستقیم اپلیکیشن"}</span>
+              </button>
+            ) : (
+              <span className="px-3 py-1.5 rounded-full bg-surface-2 text-ink-2 text-xs font-bold">
+                قابل نصب از منوی مرورگر
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-4 text-xs">
+          <div className="p-3.5 rounded-2xl bg-app border border-line">
+            <div className="font-bold text-ink-1 mb-1">۱. نصب اپلیکیشن مستقل (Install)</div>
+            <p className="text-ink-2 leading-6">
+              در Chrome اندروید از منوی <strong>⋮</strong> ← <strong>Add to Home screen</strong> گزینه <strong>Install</strong> را بزنید (یا در دسکتاپ آیکون نصب داخل نوار آدرس). بدون نوار مرورگر و با منوی میانبر سریع اجرا می‌شود.
+            </p>
+          </div>
+          <div className="p-3.5 rounded-2xl bg-app border border-line">
+            <div className="font-bold text-ink-1 mb-1">۲. ساخت میانبر کروم (Create shortcut)</div>
+            <p className="text-ink-2 leading-6">
+              در همان پنجره گزینه <strong>Create shortcut</strong> را بزنید تا آیکون بُردار روی صفحه اصلی ساخته شود و مستقیم در تب کروم باز گردد (در آیفون: دکمه Share ← Add to Home Screen).
+            </p>
+          </div>
+        </div>
       </section>
 
       {/* 1.5. Automatic Time, Weekday & Location Timezone */}

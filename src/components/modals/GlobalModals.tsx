@@ -51,7 +51,26 @@ const ModalShell: React.FC<{
   </div>
 );
 
+// Zero-Overhead Modal Gate: when all modals are closed (99% of runtime), NEVER subscribes to `s.data` or `s.timer.remainingSec`!
 export const GlobalModals: React.FC = () => {
+  const anyOpen = usePlannerStore((s) =>
+    Boolean(
+      s.taskModalDraft ||
+        s.blockModalDraft ||
+        s.habitModalOpen ||
+        s.projectModalEditId ||
+        s.goalModalOpen ||
+        s.shutdownModalOpen ||
+        s.conflictRemote ||
+        s.cmdOpen ||
+        s.timer.alarmModalOpen
+    )
+  );
+  if (!anyOpen) return null;
+  return <GlobalModalsInner />;
+};
+
+const GlobalModalsInner: React.FC = () => {
   const state = usePlannerStore((s) => s.data);
   const taskModalDraft = usePlannerStore((s) => s.taskModalDraft);
   const closeTaskModal = usePlannerStore((s) => s.closeTaskModal);

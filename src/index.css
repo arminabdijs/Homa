@@ -26,13 +26,6 @@
   font-display: swap;
 }
 
-@font-face {
-  font-family: "Roboto Flex";
-  src: url("./assets/fonts/RobotoFlex-VariableFont_GRAD,XOPQ,XTRA,YOPQ,YTAS,YTDE,YTFI,YTLC,YTUC,opsz,slnt,wdth,wght.ttf") format("truetype");
-  font-weight: 100 1000;
-  font-style: normal;
-  font-display: swap;
-}
 
 /* =========================================================
    TWO-THEME STUDIO DESIGN SYSTEM (Neutral Graphite Dark & Crisp Paper Light)
@@ -164,8 +157,8 @@
   --color-purple-soft: var(--purple-soft);
   --color-purple-border: var(--purple-border);
   --font-sans: "Vazirmatn", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-num: "Roboto Flex", "Vazirmatn", sans-serif;
-  --font-clock: "Chakra Petch", "Roboto Flex", monospace;
+  --font-num: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Vazirmatn", sans-serif;
+  --font-clock: "Chakra Petch", ui-monospace, "SF Mono", Roboto, monospace;
 }
 
 @layer base {
@@ -438,7 +431,7 @@ input[type="range"].sb-range::-webkit-slider-thumb {
 }
 
 .font-en {
-  font-family: "Roboto Flex", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
   font-feature-settings: "ss01" 0, "tnum" 0 !important;
   font-variation-settings: "opsz" 14;
   letter-spacing: -0.005em;
@@ -542,4 +535,24 @@ input[type="range"].sb-range::-webkit-slider-thumb {
 }
 .sb-top-shimmer {
   animation: sb-top-indeterminate 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Mobile GPU Performance Guard: disable expensive backdrop-filter readback over video/scroll on touch GPUs */
+@media (hover: none), (pointer: coarse) {
+  .backdrop-blur,
+  .backdrop-blur-sm,
+  .backdrop-blur-md,
+  .backdrop-blur-lg,
+  .backdrop-blur-xl,
+  .surface-glass {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+/* Installed PWA standalone safe-area polish */
+@media (display-mode: standalone) {
+  body {
+    overscroll-behavior-y: contain;
+  }
 }

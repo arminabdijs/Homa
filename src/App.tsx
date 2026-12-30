@@ -47,27 +47,7 @@ export const App: React.FC = () => {
     boot();
   }, [boot]);
 
-  // Idle preload of top lazy tabs after boot -> 0ms instant tab switching!
-  useEffect(() => {
-    if (!ready) return;
-    const warmChunks = () => {
-      import("./views/TasksView").catch(() => {});
-      import("./views/SettingsView").catch(() => {});
-      import("./views/CalendarView").catch(() => {});
-      import("./views/YouTubeView").catch(() => {});
-      import("./views/AnalyticsView").catch(() => {});
-    };
-    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
-    if (typeof ric === "function") {
-      const id = ric(warmChunks, { timeout: 2200 });
-      return () => {
-        const cancel = (window as unknown as { cancelIdleCallback?: (h: number) => void }).cancelIdleCallback;
-        if (typeof cancel === "function") cancel(id);
-      };
-    }
-    const tid = window.setTimeout(warmChunks, 1600);
-    return () => window.clearTimeout(tid);
-  }, [ready]);
+  // Lazy tabs load cleanly on-demand (zero post-boot 600KB JS parse storm on mobile!)
 
   // Automatic midnight rollover, network time re-sync, and tab-return catch-up
   useEffect(() => {
@@ -189,7 +169,7 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-app text-ink-1">
+    <div className="flex h-dvh w-full overflow-hidden bg-app text-ink-1 pt-[env(safe-area-inset-top)]">
       {!zenMode && <Sidebar />}
 
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">

@@ -528,7 +528,8 @@ const BilingualSubtitleOverlay: React.FC<{
       setSecondaryText((prev) => (prev === nextSec ? prev : nextSec));
     };
     sample();
-    const tid = window.setInterval(sample, 100);
+    if (!playing) return;
+    const tid = window.setInterval(sample, 150);
     return () => window.clearInterval(tid);
   }, [enabled, cues, secondaryCues, playing, playbackRate, offsetSec, curTimeRef, curTimeUpdatedAtRef, videoRef, audioRef]);
 

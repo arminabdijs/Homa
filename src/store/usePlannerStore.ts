@@ -37,6 +37,8 @@ import {
   computeNextRecurrenceDate,
   createDefaultState,
   createEmptyDay,
+  hasAnyYouTubeData,
+  loadBestYouTubeVault,
   loadInitialState,
   normalizeState,
   parseQuickCapture,
@@ -626,6 +628,31 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         stopTimerLoop();
         timerInterval = window.setInterval(() => get().tickTimer(), 500);
       }
+
+      // Non-blocking background hydration from durable `BordarYouTubeVaultDB` IndexedDB (restores eye/progress after cache clear without delaying boot!)
+      void loadBestYouTubeVault()
+        .then((idbVault) => {
+          if (!idbVault || !hasAnyYouTubeData(idbVault)) return;
+          const cur = get().data;
+          const curProgCount = Object.keys(cur.youtubeWatchProgress || {}).length;
+          const idbProgCount = Object.keys(idbVault.youtubeWatchProgress || {}).length;
+          if (!hasAnyYouTubeData(cur) || idbProgCount > curProgCount || (Number(idbVault.updatedAt) || 0) > (Number(cur.updatedAt) || 0)) {
+            const mergedProg = { ...(idbVault.youtubeWatchProgress || {}), ...(cur.youtubeWatchProgress || {}) };
+            const nextState: PlannerState = {
+              ...cur,
+              youtubeHistory: cur.youtubeHistory.length >= (idbVault.youtubeHistory?.length || 0) ? cur.youtubeHistory : idbVault.youtubeHistory || cur.youtubeHistory,
+              youtubeWatchLater: cur.youtubeWatchLater.length >= (idbVault.youtubeWatchLater?.length || 0) ? cur.youtubeWatchLater : idbVault.youtubeWatchLater || cur.youtubeWatchLater,
+              youtubeSubscriptions: cur.youtubeSubscriptions.length >= (idbVault.youtubeSubscriptions?.length || 0) ? cur.youtubeSubscriptions : idbVault.youtubeSubscriptions || cur.youtubeSubscriptions,
+              youtubeLikedVideos: cur.youtubeLikedVideos.length >= (idbVault.youtubeLikedVideos?.length || 0) ? cur.youtubeLikedVideos : idbVault.youtubeLikedVideos || cur.youtubeLikedVideos,
+              youtubeInterests: cur.youtubeInterests.length >= (idbVault.youtubeInterests?.length || 0) ? cur.youtubeInterests : idbVault.youtubeInterests || cur.youtubeInterests,
+              youtubeSavedPlaylists: cur.youtubeSavedPlaylists.length >= (idbVault.youtubeSavedPlaylists?.length || 0) ? cur.youtubeSavedPlaylists : idbVault.youtubeSavedPlaylists || cur.youtubeSavedPlaylists,
+              youtubeWatchProgress: mergedProg,
+              youtubeVideoNotes: Object.keys(cur.youtubeVideoNotes || {}).length >= Object.keys(idbVault.youtubeVideoNotes || {}).length ? cur.youtubeVideoNotes : idbVault.youtubeVideoNotes || cur.youtubeVideoNotes,
+            };
+            set({ data: nextState });
+          }
+        })
+        .catch(() => {});
 
       subscribeYouTubeAuth((connected) => set({ youtubeConnected: connected }));
       initUniversalAuth({

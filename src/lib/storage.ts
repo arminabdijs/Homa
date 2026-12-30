@@ -279,6 +279,17 @@ export function persistYouTubeVaultDebounced(state: PlannerState, delayMs = 550)
   }, delayMs);
 }
 
+export function loadYouTubeVaultFromLsSync(): YouTubeLocalVault | null {
+  try {
+    const raw = localStorage.getItem(YT_VAULT_LS_KEY);
+    if (raw) {
+      const parsed = safeJsonParse<YouTubeLocalVault>(raw);
+      if (parsed && typeof parsed === "object") return parsed;
+    }
+  } catch {}
+  return null;
+}
+
 export async function loadBestYouTubeVault(): Promise<YouTubeLocalVault | null> {
   let lsVault: YouTubeLocalVault | null = null;
   try {
@@ -1146,10 +1157,9 @@ export async function loadInitialState(): Promise<PlannerState> {
   }
   const normalized = normalizeState(loaded);
 
-  // Hydrate durable local YouTube vault (`BordarYouTubeVaultDB` IndexedDB + localStorage mirror):
-  // Survives cache clears, Ctrl+Shift+R & SW resets, and is authoritative for local eye/watch progress!
+  // Fast 0ms synchronous localStorage mirror hydration (IndexedDB `BordarYouTubeVaultDB` hydrates asynchronously after first paint!)
   try {
-    const ytVault = await loadBestYouTubeVault();
+    const ytVault = loadYouTubeVaultFromLsSync();
     if (ytVault) {
       const vaultTs = Number(ytVault.updatedAt) || 0;
       const mainTs = Number(normalized.updatedAt) || 0;

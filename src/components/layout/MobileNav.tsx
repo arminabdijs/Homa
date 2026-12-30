@@ -23,7 +23,7 @@ export const MobileNav: React.FC = () => {
   return (
     <nav
       aria-label="منوی پایین موبایل"
-      className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-sidebar/95 backdrop-blur-xl border-t border-line grid grid-cols-6 px-1.5 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] shadow-[0_-6px_24px_rgba(0,0,0,0.28)]"
+      className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-sidebar/[0.98] border-t border-line grid grid-cols-6 px-1.5 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] shadow-[0_-6px_24px_rgba(0,0,0,0.28)]"
     >
       {ITEMS.map((item) => {
         const Icon = item.icon;

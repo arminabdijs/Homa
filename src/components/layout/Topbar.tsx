@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { memo, useEffect, useState } from "react";
 import { Cloud, Menu, Moon, Plus, Search, Sun, Timer } from "lucide-react";
 import clsx from "clsx";
 import { ROUTE_META } from "../../lib/constants";
@@ -16,6 +16,26 @@ function formatClockSec(sec: number): string {
   return h > 0 ? `${pad2(h)}:${pad2(m)}:${pad2(rem)}` : `${pad2(m)}:${pad2(rem)}`;
 }
 
+const TopbarTimerPill = memo(({ onOpenFocus }: { onOpenFocus: () => void }) => {
+  const running = usePlannerStore((s) => s.timer.running);
+  const mode = usePlannerStore((s) => s.timer.mode);
+  const elapsedSec = usePlannerStore((s) => s.timer.elapsedSec);
+  const remainingSec = usePlannerStore((s) => s.timer.remainingSec);
+  if (!running) return null;
+  const timerStr = mode === "stopwatch" ? formatClockSec(elapsedSec) : formatClockSec(remainingSec);
+  return (
+    <button
+      type="button"
+      onClick={onOpenFocus}
+      title="بازگشت به تایمر فعال"
+      className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-accent-soft border border-accent-border text-accent text-xs font-bold"
+    >
+      <Timer className="w-3.5 h-3.5" />
+      <span className="font-clock" dir="ltr">{timerStr}</span>
+    </button>
+  );
+});
+
 export const Topbar: React.FC = () => {
   const route = usePlannerStore((s) => s.route);
   const setRoute = usePlannerStore((s) => s.setRoute);
@@ -28,7 +48,6 @@ export const Topbar: React.FC = () => {
   const syncMessage = usePlannerStore((s) => s.syncMessage);
   const googleProfile = usePlannerStore((s) => s.googleProfile);
   const universalUser = usePlannerStore((s) => s.universalUser);
-  const timer = usePlannerStore((s) => s.timer);
 
   const [clockInfo, setClockInfo] = useState(() => getClockState());
   const [clock, setClock] = useState(() => {
@@ -54,7 +73,6 @@ export const Topbar: React.FC = () => {
   }, []);
 
   const meta = ROUTE_META[route];
-  const timerStr = timer.mode === "stopwatch" ? formatClockSec(timer.elapsedSec) : formatClockSec(timer.remainingSec);
 
   const syncDotCls =
     syncStatus === "synced"
@@ -92,17 +110,7 @@ export const Topbar: React.FC = () => {
       </div>
 
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-        {timer.running && (
-          <button
-            type="button"
-            onClick={() => setRoute("focus")}
-            title="بازگشت به تایمر فعال"
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-accent-soft border border-accent-border text-accent text-xs font-bold"
-          >
-            <Timer className="w-3.5 h-3.5" />
-            <span className="font-clock" dir="ltr">{timerStr}</span>
-          </button>
-        )}
+        <TopbarTimerPill onOpenFocus={() => setRoute("focus")} />
 
         <button
           type="button"

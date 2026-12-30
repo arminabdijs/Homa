@@ -8,6 +8,7 @@ import {
   NotebookPen,
   PanelRightClose,
   PanelRightOpen,
+  Download,
   Settings,
   Sun,
   Timer,
@@ -19,6 +20,7 @@ import clsx from "clsx";
 import type { RouteId } from "../../types/planner";
 import { diffDays, todayKey, toFaDigits } from "../../lib/jalali";
 import { BrandLogo } from "../ui/BrandLogo";
+import { getPwaStatus, subscribePwaStatus, triggerPwaInstall, type PwaStatus } from "../../lib/pwa";
 import { usePlannerStore } from "../../store/usePlannerStore";
 
 const PRIMARY_NAV: Array<{ id: RouteId; label: string; icon: React.FC<{ className?: string }> }> = [
@@ -52,6 +54,8 @@ export const Sidebar: React.FC = () => {
   const universalUser = usePlannerStore((s) => s.universalUser);
 
   const today = usePlannerStore((s) => s.currentTodayKey) || todayKey();
+  const [pwaSt, setPwaSt] = React.useState<PwaStatus>(() => getPwaStatus());
+  React.useEffect(() => subscribePwaStatus(setPwaSt), []);
   const todayOpen = tasks.filter(
     (t) => t.status !== "done" && (t.dueDate === today || (t.dueDate && diffDays(t.dueDate, today) < 0))
   ).length;
@@ -210,6 +214,21 @@ export const Sidebar: React.FC = () => {
                 <User className="w-3.5 h-3.5" />
               </div>
               <span className={clsx("text-xs font-bold truncate", collapsed && "lg:hidden")}>ورود به حساب</span>
+            </button>
+          )}
+
+          {pwaSt.canInstall && !pwaSt.isStandalone && (
+            <button
+              type="button"
+              onClick={() => void triggerPwaInstall()}
+              title="نصب اپلیکیشن بُردار"
+              aria-label="نصب اپلیکیشن بُردار"
+              className={clsx(
+                "w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0 transition bg-accent-soft text-accent hover:bg-accent hover:text-accent-fg",
+                collapsed && "lg:hidden"
+              )}
+            >
+              <Download className="w-4 h-4" />
             </button>
           )}
 
