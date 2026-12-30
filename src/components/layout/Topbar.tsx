@@ -2,6 +2,7 @@ import React, { memo, useEffect, useState } from "react";
 import { Cloud, Menu, Moon, Plus, Search, Sun, Timer } from "lucide-react";
 import clsx from "clsx";
 import { ROUTE_META } from "../../lib/constants";
+import { BrandLogo } from "../ui/BrandLogo";
 import { getClockState, subscribeClock } from "../../lib/clock";
 import { getNowParts, pad2 } from "../../lib/jalali";
 import { pullAndReconcile } from "../../lib/googleSync";
@@ -94,17 +95,18 @@ export const Topbar: React.FC = () => {
   }`;
 
   return (
-    <header className="h-[64px] px-3 sm:px-4 lg:px-6 border-b border-line bg-app flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-30">
+    <header className="h-[68px] px-3 sm:px-4 lg:px-6 border-b border-line bg-app flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-30">
       <div className="flex items-center gap-2 min-w-0">
         <button
           type="button"
           onClick={() => setMobileMenuOpen(true)}
           aria-label="باز کردن منو"
-          className="lg:hidden w-8 h-8 rounded-xl inline-flex items-center justify-center text-ink-2 hover:bg-surface-2 hover:text-ink-1 transition"
+          className="lg:hidden w-9 h-9 rounded-xl inline-flex items-center justify-center text-ink-2 hover:bg-surface-2 hover:text-ink-1 transition"
         >
           <Menu className="w-5 h-5" />
         </button>
-        <h1 className="text-[14.5px] sm:text-[15px] font-bold text-ink-1 tracking-tight whitespace-nowrap truncate">
+        <BrandLogo className="lg:hidden w-11 h-11 shrink-0" />
+        <h1 className="text-[15px] sm:text-[16px] font-bold text-ink-1 tracking-tight whitespace-nowrap truncate">
           {meta.title}
         </h1>
       </div>
