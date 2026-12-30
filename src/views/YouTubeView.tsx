@@ -6388,7 +6388,7 @@ export const YouTubeView: React.FC = () => {
                 <span>وارد کردن تاریخچه واقعی گذشته از اکانت یوتیوب (Google Takeout)</span>
               </h3>
               <p className="text-xs text-ink-2 leading-6 mt-1">
-                تمام ویدیوهایی که در بُردار می‌بینید به‌صورت خودکار با درصد دقیق و ثانیه توقف روی حساب ابری شما بین همه دستگاه‌ها همگام می‌شوند. برای آوردن تاریخچه سال‌های گذشته از یوتیوب، فایل <code className="px-1.5 py-0.5 rounded bg-surface-2 font-en" dir="ltr">watch-history.json</code> را از <span className="font-en" dir="ltr">takeout.google.com</span> اینجا آپلود کنید.
+                تمام ویدیوهایی که در بُردار می‌بینید یا با نشان چشم علامت می‌زنید به‌صورت خودکار با درصد دقیق در حافظه پایدار دستگاه (IndexedDB — مقاوم در برابر پاک کردن کش و بدون مصرف سهمیه ابر) ذخیره می‌شوند. برای آوردن تاریخچه سال‌های گذشته از یوتیوب، فایل <code className="px-1.5 py-0.5 rounded bg-surface-2 font-en" dir="ltr">watch-history.json</code> را از <span className="font-en" dir="ltr">takeout.google.com</span> اینجا آپلود کنید.
               </p>
             </div>
 

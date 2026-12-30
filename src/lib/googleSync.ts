@@ -1,7 +1,7 @@
 import { bridgeGoogleIdTokenToCloud, bridgeGoogleToUniversalCloud, logoutUniversalAccount } from "./universalAuth";
 import type { CloudSnapshot, GoogleProfile, PlannerState, SyncMeta, SyncStatus } from "../types/planner";
 import { todayKey } from "./jalali";
-import { mergeStates, normalizeState } from "./storage";
+import { mergeStates, normalizeState, preserveLocalYouTubeState, stripYouTubeForCloud } from "./storage";
 import {
   decryptPayload,
   encryptPayload,
@@ -480,7 +480,7 @@ export async function pushToGoogleNow(force = false) {
   const token = await getValidToken(false, false);
   if (!token) return;
   try {
-    const state = callbacks.getState();
+    const state = stripYouTubeForCloud(callbacks.getState());
     const contentHash = await sha256Hex(JSON.stringify({ ...state, updatedAt: 0 }));
     if (!force && contentHash === lastUploadedHash) {
       emitStatus("synced", "همگام‌سازی خودکار فعال");
@@ -508,13 +508,25 @@ export function scheduleGooglePush() {
   if (!getStoredProfile() || !grantedDriveScope) return;
   // Only push to Google Drive when an active Drive-scoped session token exists!
   if (!accessToken || Date.now() >= tokenExpiresAt) return;
-  if (pushTimer) window.clearTimeout(pushTimer);
   if (!navigator.onLine) {
     emitStatus("offline", "آفلاین — ذخیره محلی شد");
     return;
   }
-  emitStatus("syncing", "در حال ذخیره...");
-  pushTimer = window.setTimeout(() => { pushToGoogleNow(false); }, 2500);
+  const rawMin = callbacks?.getState()?.settings?.cloudSyncIntervalMin;
+  const intervalMin = rawMin === 0 || rawMin === 30 || rawMin === 60 || rawMin === 120 ? rawMin : 30;
+  if (intervalMin === 0) {
+    if (pushTimer) { window.clearTimeout(pushTimer); pushTimer = null; }
+    return;
+  }
+  if (pushTimer) return;
+  const intervalMs = intervalMin * 60 * 1000;
+  const lastAt = getSyncMeta().lastSyncedAt || 0;
+  const elapsed = lastAt > 0 ? Date.now() - lastAt : 0;
+  const delayMs = lastAt > 0 ? Math.max(60000, intervalMs - elapsed) : intervalMs;
+  pushTimer = window.setTimeout(() => {
+    pushTimer = null;
+    pushToGoogleNow(false);
+  }, delayMs);
 }
 
 export async function pullAndReconcile(isSignIn = false, userInitiated = false) {
@@ -561,7 +573,7 @@ export async function pullAndReconcile(isSignIn = false, userInitiated = false) 
     if (isSignIn) {
       const localLooksEmpty = local.tasks.length <= 1 && local.notes.length <= 1 && !meta.lastSyncedAt;
       if (localLooksEmpty && remoteTs > 0) {
-        callbacks.replaceState({ ...remote, selectedDate: todayKey(), settings: { ...remote.settings, onboarded: true } }, false);
+        callbacks.replaceState(preserveLocalYouTubeState(local, { ...remote, selectedDate: todayKey(), settings: { ...remote.settings, onboarded: true } }), false);
         setSyncMeta({ lastSyncedAt: Date.now() });
         emitStatus("synced", "همگام‌سازی خودکار فعال");
         return;
@@ -586,7 +598,7 @@ export async function pullAndReconcile(isSignIn = false, userInitiated = false) 
     }
 
     if (remoteTs > localTs) {
-      callbacks.replaceState({ ...remote, selectedDate: callbacks.getState().selectedDate || todayKey() }, false);
+      callbacks.replaceState(preserveLocalYouTubeState(callbacks.getState(), { ...remote, selectedDate: callbacks.getState().selectedDate || todayKey() }), false);
       setSyncMeta({ lastSyncedAt: Date.now() });
       emitStatus("synced", "به‌روزرسانی خودکار انجام شد");
       if (userInitiated) callbacks.onToast("اطلاعات از گوگل درایو به‌روزرسانی شد.");
@@ -809,7 +821,7 @@ export async function resolveSyncConflict(strategy: "merge" | "remote" | "local"
     callbacks.replaceState(merged, false);
     await pushToGoogleNow(true);
   } else if (strategy === "remote") {
-    callbacks.replaceState({ ...remote, selectedDate: callbacks.getState().selectedDate || todayKey() }, false);
+    callbacks.replaceState(preserveLocalYouTubeState(callbacks.getState(), { ...remote, selectedDate: callbacks.getState().selectedDate || todayKey() }), false);
     setSyncMeta({ lastSyncedAt: Date.now() });
     emitStatus("synced", "نسخه ابری اعمال شد");
   } else {

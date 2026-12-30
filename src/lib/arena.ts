@@ -256,7 +256,10 @@ export function computeLocalStudyMetrics(state: PlannerState, refDayKey = todayK
   };
 }
 
-let lastAutoSyncAt = 0;
+const ARENA_LAST_SIG_KEY = "sb_arena_last_sig_v1";
+const ARENA_LAST_AT_KEY = "sb_arena_last_sync_at_v1";
+let lastAutoSyncAt = (() => { try { return Number(localStorage.getItem(ARENA_LAST_AT_KEY)) || 0; } catch { return 0; } })();
+let lastArenaPayloadSig = (() => { try { return localStorage.getItem(ARENA_LAST_SIG_KEY) || ""; } catch { return ""; } })();
 
 export async function syncArenaStats(
   state: PlannerState,
@@ -276,7 +279,32 @@ export async function syncArenaStats(
   }
 
   const now = Date.now();
-  if (!opts.force && now - lastAutoSyncAt < 20000) return loadCachedArenaRank();
+  const rawMin = state.settings.cloudSyncIntervalMin;
+  const intervalMin = rawMin === 0 || rawMin === 30 || rawMin === 60 || rawMin === 120 ? rawMin : 30;
+  // Respect manual-only cloud sync mode for background Arena auto-syncs!
+  if (!opts.force && intervalMin === 0) return loadCachedArenaRank();
+
+  const payloadSig = JSON.stringify([
+    identity.uid,
+    identity.name,
+    state.settings.arenaOptIn !== false,
+    metrics.dayKey,
+    metrics.todayMinutes,
+    metrics.todaySessions,
+    metrics.todayTasksDone,
+    metrics.weekMinutes,
+    metrics.totalMinutes,
+    metrics.streak,
+    opts.status || "idle",
+    opts.currentSubject || "",
+  ]);
+
+  // Skip completely if nothing changed (protects Cloudflare KV's 3-key Arena write!)
+  if (payloadSig === lastArenaPayloadSig && (!opts.force || now - lastAutoSyncAt < 10 * 60 * 1000)) {
+    return loadCachedArenaRank();
+  }
+  const minIntervalMs = Math.max(30, intervalMin) * 60 * 1000;
+  if (!opts.force && now - lastAutoSyncAt < minIntervalMs) return loadCachedArenaRank();
   lastAutoSyncAt = now;
 
   const session = getUniversalSession();
@@ -327,6 +355,11 @@ export async function syncArenaStats(
         studyingNowCount: d.studyingNowCount || 0,
         syncedAt: d.syncedAt || Date.now(),
       };
+      lastArenaPayloadSig = payloadSig;
+      try {
+        localStorage.setItem(ARENA_LAST_SIG_KEY, payloadSig);
+        localStorage.setItem(ARENA_LAST_AT_KEY, String(Date.now()));
+      } catch {}
       saveCachedArenaRank(snap);
       return snap;
     }

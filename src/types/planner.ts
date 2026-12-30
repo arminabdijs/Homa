@@ -280,6 +280,7 @@ export interface PlannerSettings {
   ytHideHomePlaylists?: boolean;
   ytHiddenPlaylistIds?: string[];
   ytHideWatched?: boolean;
+  cloudSyncIntervalMin?: number;
 }
 
 export interface PlannerState {

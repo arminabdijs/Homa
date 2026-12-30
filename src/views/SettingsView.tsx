@@ -53,6 +53,7 @@ import {
   getUniversalLastSync,
   listUniversalSnapshots,
   pullUniversalCloud,
+  rescheduleUniversalSyncInterval,
   pushUniversalCloudNow,
   restoreUniversalSnapshot,
   setUniversalPassphrase,
@@ -213,7 +214,7 @@ export const SettingsView: React.FC = () => {
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
               <ShieldCheck className="w-5 h-5 text-ok shrink-0" />
               <span>حساب کاربری و همگام‌سازی ابری</span>
-              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.20</span>
+              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.21</span>
             </h2>
             <span
               className={clsx(
@@ -233,7 +234,7 @@ export const SettingsView: React.FC = () => {
             </span>
           </div>
           <p className="text-xs text-ink-2 leading-6">
-            تمام ویدیوهای دیده‌شده، درصد تماشا، وظایف، تقویم و عادت‌های شما به‌صورت یکپارچه روی یک حساب بین همه دستگاه‌ها همگام می‌شوند.
+            وظایف، تقویم، پروژه‌ها، عادت‌ها و یادداشت‌های شما به‌صورت ابری بین دستگاه‌ها همگام می‌شوند؛ تاریخچه، نشان «دیده شده» و درصد تماشای یوتیوب برای حفظ سهمیه ابر در حافظه پایدار دستگاه (IndexedDB) نگهداری می‌شوند.
           </p>
         </div>
 
@@ -312,6 +313,53 @@ export const SettingsView: React.FC = () => {
                   <LogOut className="w-3.5 h-3.5" />
                   <span>خروج</span>
                 </button>
+              </div>
+            </div>
+
+            {/* Cloud Sync Interval Selector (Preserves Cloudflare KV Daily Write Quota!) */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-app border border-line">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-ink-1">فاصله بررسی و ذخیره ابری</div>
+                <p className="text-[11px] text-ink-3 leading-5 mt-0.5">
+                  تغییرات همیشه لحظه‌ای روی دستگاه ذخیره می‌شوند؛ ارسال به ابر فقط در صورت وجود تغییر در بازه انتخابی انجام می‌شود.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                {[
+                  { min: 30, label: "هر ۳۰ دقیقه" },
+                  { min: 60, label: "هر ۱ ساعت" },
+                  { min: 120, label: "هر ۲ ساعت" },
+                  { min: 0, label: "فقط دستی" },
+                ].map((opt) => {
+                  const curMin =
+                    typeof data.settings.cloudSyncIntervalMin === "number"
+                      ? data.settings.cloudSyncIntervalMin
+                      : 30;
+                  const active = curMin === opt.min;
+                  return (
+                    <button
+                      key={opt.min}
+                      type="button"
+                      onClick={() => {
+                        updateSettings({ cloudSyncIntervalMin: opt.min });
+                        rescheduleUniversalSyncInterval(opt.min);
+                        addToast(
+                          opt.min === 0
+                            ? "همگام‌سازی ابری روی حالت دستی قرار گرفت (صفر مصرف خودکار سهمیه)."
+                            : `بررسی و ذخیره ابری روی «${opt.label} در صورت تغییر» تنظیم شد.`
+                        );
+                      }}
+                      className={clsx(
+                        "h-8 px-3 rounded-xl text-[11px] font-bold border transition",
+                        active
+                          ? "bg-accent text-accent-fg border-accent"
+                          : "bg-surface-2 hover:bg-elevated text-ink-2 border-line"
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

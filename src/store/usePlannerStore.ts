@@ -42,6 +42,9 @@ import {
   parseQuickCapture,
   persistStateDebounced,
   persistStateLocally,
+  persistYouTubeVaultDebounced,
+  preserveLocalYouTubeState,
+  saveYouTubeVaultLocally,
   uid,
 } from "../lib/storage";
 import { connectYouTubeAccount, getStoredProfile, getYouTubeAccessToken, hasYouTubeAccess, initGoogleSync, scheduleGooglePush, signInGoogle, signOutGoogle, subscribeYouTubeAuth } from "../lib/googleSync";
@@ -424,12 +427,14 @@ let _lastArenaBootSyncKey = "";
 export const usePlannerStore = create<PlannerStore>((set, get) => {
   function commit(
     updater: (draft: PlannerState) => void,
-    opts: { undoLabel?: string; sync?: boolean } = {}
+    opts: { undoLabel?: string; sync?: boolean; ytVault?: boolean } = {}
   ) {
     const prev = get().data;
     const next = fastClonePlannerState(prev);
     updater(next);
-    next.updatedAt = Date.now();
+    if (!opts.ytVault) {
+      next.updatedAt = Date.now();
+    }
     const sel = next.selectedDate || todayKey();
     if (next.days[sel]) next.days[sel].score = computeDayScore(next, sel);
     next.history[sel] = computeDayScore(next, sel);
@@ -439,7 +444,12 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       : get().undoStack;
 
     set({ data: next, undoStack });
-    persistStateDebounced(next, 600);
+    if (opts.ytVault) {
+      saveYouTubeVaultLocally(next);
+      persistStateDebounced(next, 800);
+    } else {
+      persistStateDebounced(next, 600);
+    }
     if (opts.sync !== false) {
       scheduleUniversalPush();
       scheduleGooglePush();
@@ -550,10 +560,6 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
     async boot() {
       const loaded = await loadInitialState();
-      const vault = await hydrateYtWatchVaultFromIdb();
-      if (Object.keys(vault).length > 0) {
-        loaded.youtubeWatchProgress = { ...(loaded.youtubeWatchProgress || {}), ...vault };
-      }
       setPreferredTimezone(loaded.settings.timezone || "auto");
 
       // Always open on real today's date (never stay stuck on a stale/future selectedDate from a prior session)
@@ -625,7 +631,8 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       initUniversalAuth({
         getState: () => get().data,
         replaceState: (next, syncToCloud = false) => {
-          const normalized = normalizeState(next);
+          const rawNorm = normalizeState(next);
+          const normalized = syncToCloud ? rawNorm : preserveLocalYouTubeState(get().data, rawNorm);
           persistStateLocally(normalized);
           applyThemeDom(normalized.settings.theme);
           setPreferredTimezone(normalized.settings.timezone || "auto");
@@ -834,7 +841,8 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     },
 
     replaceAllData(next, syncCloud = true) {
-      const normalized = normalizeState(next);
+      const rawNorm = normalizeState(next);
+      const normalized = syncCloud ? rawNorm : preserveLocalYouTubeState(get().data, rawNorm);
       applyThemeDom(normalized.settings.theme);
       set({ data: normalized });
       persistStateLocally(normalized);
@@ -1843,11 +1851,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           updatedAt: Date.now(),
         };
         d.youtubeHistory = [merged, ...d.youtubeHistory.filter((x) => !keyMatch(x))].slice(0, 300);
-      });
+      }, { sync: false, ytVault: true });
     },
 
     clearYouTubeHistory() {
-      commit((d) => { d.youtubeHistory = []; }, { undoLabel: "پاکسازی تاریخچه پخش" });
+      commit((d) => { d.youtubeHistory = []; }, { undoLabel: "پاکسازی تاریخچه پخش", sync: false, ytVault: true });
       get().addToast("تاریخچه پخش پاک شد.", { canUndo: true });
     },
     toggleYouTubeSubscription(channel) {
@@ -1870,7 +1878,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           };
           d.youtubeSubscriptions = [entry, ...d.youtubeSubscriptions];
         }
-      });
+      }, { sync: false, ytVault: true });
       get().addToast(exists ? `عضویت در «${channel.name}» لغو شد و در یوتیوب ثبت گردید.` : `در کانال «${channel.name}» عضو شدید و در یوتیوب ثبت گردید.`);
       sendYouTubeAccountAction(
         { action: exists ? "unsubscribe" : "subscribe", channelId: channel.channelId },
@@ -1890,7 +1898,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         } else {
           d.youtubeWatchLater = [{ ...item, updatedAt: now }, ...d.youtubeWatchLater];
         }
-      });
+      }, { sync: false, ytVault: true });
       get().addToast(exists ? "از «تماشای بعدی» حذف شد و در یوتیوب ثبت گردید." : "به «تماشای بعدی» اضافه شد و در یوتیوب ثبت گردید.");
       if (item.videoId) {
         sendYouTubeAccountAction(
@@ -1912,7 +1920,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         } else {
           d.youtubeLikedVideos = [{ ...item, updatedAt: now }, ...d.youtubeLikedVideos];
         }
-      });
+      }, { sync: false, ytVault: true });
       get().addToast(exists ? "لایک ویدیو برداشته شد و در یوتیوب ثبت گردید." : "ویدیو پسندیده شد و در یوتیوب ثبت گردید.");
       if (item.videoId) {
         sendYouTubeAccountAction(
@@ -1931,7 +1939,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         d.youtubeInterests = exists
           ? cur.filter((x) => x.toLowerCase() !== clean.toLowerCase())
           : [clean, ...cur].slice(0, 16);
-      });
+      }, { sync: false, ytVault: true });
     },
 
     toggleSavedYouTubePlaylist(pl) {
@@ -1956,7 +1964,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           };
           d.youtubeSavedPlaylists = [entry, ...d.youtubeSavedPlaylists];
         }
-      });
+      }, { sync: false, ytVault: true });
       get().addToast(exists ? "پلی‌لیست از کتابخانه شما حذف شد." : "پلی‌لیست در بخش پلی‌لیست‌های شما ذخیره شد.");
     },
 
@@ -1975,7 +1983,6 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       const now = Date.now();
       const next: PlannerState = {
         ...prevData,
-        updatedAt: now,
         youtubeWatchProgress: {
           ...(prevData.youtubeWatchProgress || {}),
           [videoId]: {
@@ -1990,12 +1997,9 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         },
       };
       set({ data: next });
-      persistStateDebounced(next, 900);
-      // Sync to cloud immediately on completion or every >= 45s (eliminates 10s KV spam!)
-      if (completionChanged || !cur || now - (cur.watchedAt || 0) >= 45000) {
-        scheduleUniversalPush();
-        scheduleGooglePush();
-      }
+      // Save exclusively to durable local IndexedDB vault (ZERO Cloudflare KV writes!)
+      persistYouTubeVaultDebounced(next, completionChanged ? 120 : 650);
+      persistStateDebounced(next, 1200);
     },
 
     importTakeoutHistory(entries) {
@@ -2037,8 +2041,8 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         d.youtubeHistory = [...d.youtubeHistory, ...newHistItems]
           .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
           .slice(0, 150);
-      });
-      get().addToast(`${addedCount || entries.length} ویدیوی دیده‌شده از تاریخچه یوتیوب شما وارد و همگام‌سازی شد!`);
+      }, { sync: false, ytVault: true });
+      get().addToast(`${addedCount || entries.length} ویدیوی دیده‌شده از تاریخچه یوتیوب شما در حافظه پایدار ذخیره شد!`);
       return addedCount || entries.length;
     },
 
@@ -2057,7 +2061,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         if (!d.youtubeVideoNotes) d.youtubeVideoNotes = {};
         const list = d.youtubeVideoNotes[videoId] || [];
         d.youtubeVideoNotes[videoId] = [...list, note].sort((a, b) => a.timeSec - b.timeSec);
-      });
+      }, { sync: false, ytVault: true });
       get().addToast("یادداشت زمانی روی ویدیو ثبت شد.");
     },
 
@@ -2065,7 +2069,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       commit((d) => {
         if (!d.youtubeVideoNotes?.[videoId]) return;
         d.youtubeVideoNotes[videoId] = d.youtubeVideoNotes[videoId].filter((n) => n.id !== noteId);
-      });
+      }, { sync: false, ytVault: true });
     },
 
     exportVideoNotesToVault(videoTitle, videoId) {
@@ -2134,7 +2138,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
               : sub
           );
         }
-      });
+      }, { sync: false, ytVault: true });
       get().addToast(currentlyWatched ? "نشان «دیده شده» برداشته شد." : "به عنوان «دیده شده» علامت‌گذاری شد.");
 
     },
@@ -2210,7 +2214,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       if (!changed) return;
       commit((d) => {
         d.youtubeSubscriptions = nextSubs;
-      });
+      }, { sync: false, ytVault: true });
     },
 
     markSubscriptionSeen(channelId, seenVideoId) {
@@ -2231,7 +2235,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
               }
             : s
         );
-      });
+      }, { sync: false, ytVault: true });
     },
 
     markAllSubscriptionsSeen() {
@@ -2244,7 +2248,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           hasNewContent: false,
           newCount: 0,
         }));
-      });
+      }, { sync: false, ytVault: true });
       get().addToast("نشان «جدید» تمام کانال‌های اشتراکی پاک شد.");
     },
 
@@ -2317,7 +2321,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         if (appendToHistory && toPrepend.length) {
           d.youtubeHistory = [...toPrepend, ...d.youtubeHistory].slice(0, 300);
         }
-      });
+      }, { sync: false, ytVault: true });
       return updatedCount;
     },
 
@@ -2396,7 +2400,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           }
         }
         if (newLk.length) d.youtubeLikedVideos = [...d.youtubeLikedVideos, ...newLk].slice(0, 150);
-      });
+      }, { sync: false, ytVault: true });
 
       const addedHistory = get().syncYouTubeWatchedCards(
         [...(res.history || []), ...(res.homeVideos || []), ...(res.watchLater || []), ...(res.likedVideos || [])],
@@ -2526,12 +2530,18 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         if (item.videoId) {
           const vid = item.videoId;
           const prevProg = nextProgress[vid];
+          const durVal = item.durationSec || prevProg?.durationSec || 0;
+          const progVal = prevProg?.progressSec || 1;
+          const pctVal = prevProg?.completed
+            ? 100
+            : prevProg?.percentWatched || (durVal > 0 ? Math.min(100, Math.max(1, Math.round((progVal / durVal) * 100))) : 1);
           nextProgress = {
             ...nextProgress,
             [vid]: {
               videoId: vid,
-              progressSec: prevProg?.progressSec || 1,
-              durationSec: item.durationSec || prevProg?.durationSec || 0,
+              progressSec: progVal,
+              durationSec: durVal,
+              percentWatched: pctVal,
               watchedAt: now,
               completed: Boolean(prevProg?.completed),
               fromYouTubeImport: prevProg?.fromYouTubeImport,
@@ -2552,15 +2562,14 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
         const nextData: PlannerState = {
           ...prevData,
-          updatedAt: now,
           youtubeHistory: nextHistory,
           youtubeWatchProgress: nextProgress,
           youtubeSubscriptions: nextSubs,
         };
         set({ data: nextData });
-        persistStateDebounced(nextData, 700);
-        scheduleUniversalPush();
-        scheduleGooglePush();
+        // Save YouTube playback state to durable local IndexedDB vault (ZERO Cloudflare KV writes!)
+        persistYouTubeVaultDebounced(nextData, 450);
+        persistStateDebounced(nextData, 1000);
       }
     },
 

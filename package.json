@@ -1,7 +1,7 @@
 {
   "name": "bordar-workspace",
   "private": true,
-  "version": "14.20.0",
+  "version": "14.21.0",
   "type": "module",
   "description": "بُردار — فضای هوشمند مدیریت زمان، تایم‌باکسینگ، اتاق تمرکز و یوتیوب یکپارچه",
   "scripts": {

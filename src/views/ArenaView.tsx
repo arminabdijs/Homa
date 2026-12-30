@@ -104,11 +104,8 @@ export const ArenaView: React.FC = () => {
     [period, data, universalUser, googleProfile, timer.running, timer.linkedTaskId, today, board, updateSettings]
   );
 
-  const syncedOnMountRef = useRef(false);
   useEffect(() => {
-    const shouldPush = !syncedOnMountRef.current;
-    syncedOnMountRef.current = true;
-    loadBoard(shouldPush, false);
+    loadBoard(false, false);
   }, [period]);
 
   useEffect(() => {

@@ -9,7 +9,12 @@ import type {
   RoutineTemplateBlock,
   Task,
   TaskPriority,
+  MediaItem,
+  SavedYouTubePlaylist,
   TimeBlock,
+  VideoTimestampNote,
+  VideoWatchProgress,
+  YouTubeSubscription,
 } from "../types/planner";
 import { addDays, addMonths, blockDurationMinutes, isEvenDay, isOddDay, minutesToTime, pad2, parseKey, parseTimeToMinutes, todayKey } from "./jalali";
 import { safeJsonParse, stripDangerousKeys } from "./security";
@@ -85,6 +90,209 @@ export async function idbSet(key: string, val: unknown): Promise<boolean> {
       resolve(false);
     }
   });
+}
+
+// =========================================================================
+// DURABLE LOCAL YOUTUBE VAULT (Cloud-Free & Cache-Resilient!)
+// Stores ALL YouTube watch progress, Eye ("دیده شده") marks, history,
+// subscriptions, watch-later, likes, saved playlists & timestamp notes
+// exclusively in dedicated IndexedDB (`BordarYouTubeVaultDB`) + localStorage
+// mirror — ZERO Cloudflare KV writes & survives Cache Storage / Ctrl+Shift+R clears!
+// =========================================================================
+const YT_VAULT_DB_NAME = "BordarYouTubeVaultDB";
+const YT_VAULT_STORE = "vault";
+const YT_VAULT_KEY = "yt_local_snapshot_v1";
+const YT_VAULT_LS_KEY = "bordar_yt_local_vault_v1";
+
+export interface YouTubeLocalVault {
+  updatedAt: number;
+  youtubeHistory: MediaItem[];
+  youtubeWatchLater: MediaItem[];
+  youtubeSubscriptions: YouTubeSubscription[];
+  youtubeLikedVideos: MediaItem[];
+  youtubeInterests: string[];
+  youtubeSavedPlaylists: SavedYouTubePlaylist[];
+  youtubeWatchProgress: Record<string, VideoWatchProgress>;
+  youtubeVideoNotes: Record<string, VideoTimestampNote[]>;
+}
+
+let _persistedRequested = false;
+export function requestPersistentBrowserStorage(): void {
+  if (_persistedRequested || typeof navigator === "undefined") return;
+  _persistedRequested = true;
+  try {
+    if (navigator.storage && typeof navigator.storage.persist === "function") {
+      navigator.storage.persist().catch(() => {});
+    }
+  } catch {}
+}
+
+function openYouTubeVaultDB(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === "undefined") return resolve(null);
+    try {
+      const req = indexedDB.open(YT_VAULT_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(YT_VAULT_STORE)) {
+          db.createObjectStore(YT_VAULT_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbYtVaultGet(): Promise<YouTubeLocalVault | null> {
+  const db = await openYouTubeVaultDB();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(YT_VAULT_STORE, "readonly");
+      const req = tx.objectStore(YT_VAULT_STORE).get(YT_VAULT_KEY);
+      req.onsuccess = () => resolve((req.result as YouTubeLocalVault) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbYtVaultSet(val: YouTubeLocalVault): Promise<boolean> {
+  const db = await openYouTubeVaultDB();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(YT_VAULT_STORE, "readwrite");
+      tx.objectStore(YT_VAULT_STORE).put(val, YT_VAULT_KEY);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+export function extractYouTubeVault(state: PlannerState): YouTubeLocalVault {
+  return {
+    updatedAt: Date.now(),
+    youtubeHistory: Array.isArray(state.youtubeHistory) ? state.youtubeHistory.slice(0, 300) : [],
+    youtubeWatchLater: Array.isArray(state.youtubeWatchLater) ? state.youtubeWatchLater.slice(0, 200) : [],
+    youtubeSubscriptions: Array.isArray(state.youtubeSubscriptions) ? state.youtubeSubscriptions : [],
+    youtubeLikedVideos: Array.isArray(state.youtubeLikedVideos) ? state.youtubeLikedVideos.slice(0, 200) : [],
+    youtubeInterests: Array.isArray(state.youtubeInterests) ? state.youtubeInterests : [],
+    youtubeSavedPlaylists: Array.isArray(state.youtubeSavedPlaylists) ? state.youtubeSavedPlaylists : [],
+    youtubeWatchProgress:
+      state.youtubeWatchProgress && typeof state.youtubeWatchProgress === "object"
+        ? { ...state.youtubeWatchProgress }
+        : {},
+    youtubeVideoNotes:
+      state.youtubeVideoNotes && typeof state.youtubeVideoNotes === "object"
+        ? { ...state.youtubeVideoNotes }
+        : {},
+  };
+}
+
+export function hasAnyYouTubeData(s: Partial<PlannerState> | Partial<YouTubeLocalVault> | null | undefined): boolean {
+  if (!s || typeof s !== "object") return false;
+  return Boolean(
+    (Array.isArray(s.youtubeHistory) && s.youtubeHistory.length > 0) ||
+    (Array.isArray(s.youtubeWatchLater) && s.youtubeWatchLater.length > 0) ||
+    (Array.isArray(s.youtubeSubscriptions) && s.youtubeSubscriptions.length > 0) ||
+    (Array.isArray(s.youtubeLikedVideos) && s.youtubeLikedVideos.length > 0) ||
+    (Array.isArray(s.youtubeInterests) && s.youtubeInterests.length > 0) ||
+    (Array.isArray(s.youtubeSavedPlaylists) && s.youtubeSavedPlaylists.length > 0) ||
+    (s.youtubeWatchProgress && Object.keys(s.youtubeWatchProgress).length > 0) ||
+    (s.youtubeVideoNotes && Object.keys(s.youtubeVideoNotes).length > 0)
+  );
+}
+
+// Strip all YouTube fields before hashing or uploading to Cloudflare KV / Google Drive
+// -> ZERO cloud KV writes from watching videos, toggling the Eye button, liking, subscribing, or history!
+export function stripYouTubeForCloud(state: PlannerState): PlannerState {
+  return {
+    ...state,
+    youtubeHistory: [],
+    youtubeWatchLater: [],
+    youtubeSubscriptions: [],
+    youtubeLikedVideos: [],
+    youtubeInterests: [],
+    youtubeSavedPlaylists: [],
+    youtubeWatchProgress: {},
+    youtubeVideoNotes: {},
+  };
+}
+
+// Keep local YouTube vault intact whenever a cloud state (which has stripped YouTube fields) is applied!
+export function preserveLocalYouTubeState(local: PlannerState, incoming: PlannerState): PlannerState {
+  if (hasAnyYouTubeData(incoming)) return incoming;
+  return {
+    ...incoming,
+    youtubeHistory: local.youtubeHistory,
+    youtubeWatchLater: local.youtubeWatchLater,
+    youtubeSubscriptions: local.youtubeSubscriptions,
+    youtubeLikedVideos: local.youtubeLikedVideos,
+    youtubeInterests: local.youtubeInterests,
+    youtubeSavedPlaylists: local.youtubeSavedPlaylists,
+    youtubeWatchProgress: local.youtubeWatchProgress,
+    youtubeVideoNotes: local.youtubeVideoNotes,
+  };
+}
+
+export function saveYouTubeVaultLocally(state: PlannerState): void {
+  requestPersistentBrowserStorage();
+  const vault = extractYouTubeVault(state);
+  try {
+    localStorage.setItem(YT_VAULT_LS_KEY, JSON.stringify(vault));
+  } catch {}
+  if (typeof window !== "undefined") {
+    window.setTimeout(() => { void idbYtVaultSet(vault); }, 0);
+  } else {
+    void idbYtVaultSet(vault);
+  }
+}
+
+let _pendingYtVaultState: PlannerState | null = null;
+let _ytVaultTimer: number | null = null;
+
+export function flushPendingYouTubeVault(): void {
+  if (_ytVaultTimer) {
+    window.clearTimeout(_ytVaultTimer);
+    _ytVaultTimer = null;
+  }
+  if (_pendingYtVaultState) {
+    const s = _pendingYtVaultState;
+    _pendingYtVaultState = null;
+    saveYouTubeVaultLocally(s);
+  }
+}
+
+export function persistYouTubeVaultDebounced(state: PlannerState, delayMs = 550): void {
+  _pendingYtVaultState = state;
+  if (_ytVaultTimer) window.clearTimeout(_ytVaultTimer);
+  _ytVaultTimer = window.setTimeout(() => {
+    _ytVaultTimer = null;
+    flushPendingYouTubeVault();
+  }, delayMs);
+}
+
+export async function loadBestYouTubeVault(): Promise<YouTubeLocalVault | null> {
+  let lsVault: YouTubeLocalVault | null = null;
+  try {
+    const raw = localStorage.getItem(YT_VAULT_LS_KEY);
+    if (raw) {
+      const parsed = safeJsonParse<YouTubeLocalVault>(raw);
+      if (parsed && typeof parsed === "object") lsVault = parsed;
+    }
+  } catch {}
+  const idbVault = await idbYtVaultGet();
+  if (lsVault && idbVault) {
+    return (Number(idbVault.updatedAt) || 0) > (Number(lsVault.updatedAt) || 0) ? idbVault : lsVault;
+  }
+  return idbVault || lsVault || null;
 }
 
 export const DEFAULT_TEMPLATES: RoutineTemplate[] = [
@@ -234,6 +442,7 @@ export function createDefaultState(): PlannerState {
       ytHideHomePlaylists: false,
       ytHiddenPlaylistIds: [],
       ytHideWatched: false,
+      cloudSyncIntervalMin: 30,
     },
     projects: [
       {
@@ -588,6 +797,10 @@ export function normalizeState(raw: any): PlannerState {
       ...def.settings,
       ...(raw.settings || {}),
       ytMode: "direct",
+      cloudSyncIntervalMin:
+        typeof raw.settings?.cloudSyncIntervalMin === "number" && [0, 30, 60, 120].includes(raw.settings.cloudSyncIntervalMin)
+          ? raw.settings.cloudSyncIntervalMin
+          : 30,
       theme:
         raw.settings?.theme === "light" || raw.settings?.theme === "nordic" || raw.settings?.theme === "sand"
           ? "light"
@@ -731,9 +944,12 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
     ).slice(-120),
   };
 
-  const mergedYtHistory = mergeArrayById(L.youtubeHistory, R.youtubeHistory, deletedIds)
-    .sort((a, b) => (Number(b.updatedAt || b.addedAt) || 0) - (Number(a.updatedAt || a.addedAt) || 0))
-    .slice(0, 250);
+  const remoteHasYt = hasAnyYouTubeData(R);
+  const mergedYtHistory = remoteHasYt
+    ? mergeArrayById(L.youtubeHistory, R.youtubeHistory, deletedIds)
+        .sort((a, b) => (Number(b.updatedAt || b.addedAt) || 0) - (Number(a.updatedAt || a.addedAt) || 0))
+        .slice(0, 250)
+    : L.youtubeHistory;
 
   return normalizeState({
     version: 2,
@@ -749,48 +965,52 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
     templates: mergeArrayById(L.templates, R.templates, deletedIds),
     playlists: mergeArrayById(L.playlists, R.playlists, deletedIds),
     youtubeHistory: mergedYtHistory,
-    youtubeWatchLater: mergeArrayById(L.youtubeWatchLater, R.youtubeWatchLater, deletedIds),
-    youtubeSubscriptions: mergeArrayById(L.youtubeSubscriptions, R.youtubeSubscriptions, deletedIds),
-    youtubeLikedVideos: mergeArrayById(L.youtubeLikedVideos, R.youtubeLikedVideos, deletedIds),
-    youtubeInterests: Array.from(new Set([...(L.youtubeInterests || []), ...(R.youtubeInterests || [])])),
-    youtubeSavedPlaylists: mergeArrayById(L.youtubeSavedPlaylists, R.youtubeSavedPlaylists, deletedIds),
-    youtubeWatchProgress: (() => {
-      const merged = { ...(R.youtubeWatchProgress || {}), ...(L.youtubeWatchProgress || {}) };
-      for (const [vid, rVal] of Object.entries(R.youtubeWatchProgress || {})) {
-        const lVal = L.youtubeWatchProgress?.[vid];
-        if (!lVal) {
-          merged[vid] = rVal;
-        } else {
-          const newer = (rVal.watchedAt || 0) >= (lVal.watchedAt || 0) ? rVal : lVal;
-          const completed = Boolean(lVal.completed || rVal.completed);
-          const durationSec = Math.max(Number(lVal.durationSec) || 0, Number(rVal.durationSec) || 0);
-          const progressSec = Math.max(Number(newer.progressSec) || 0, completed ? Math.max(Number(lVal.progressSec) || 0, Number(rVal.progressSec) || 0) : 0);
-          const percentWatched = completed
-            ? 100
-            : Math.max(Number(lVal.percentWatched) || 0, Number(rVal.percentWatched) || 0);
-          merged[vid] = {
-            ...newer,
-            videoId: vid,
-            durationSec,
-            progressSec,
-            percentWatched,
-            completed,
-            watchedAt: Math.max(Number(lVal.watchedAt) || 0, Number(rVal.watchedAt) || 0),
-          };
-        }
-      }
-      return merged;
-    })(),
-    youtubeVideoNotes: (() => {
-      const out: Record<string, import("../types/planner").VideoTimestampNote[]> = { ...(R.youtubeVideoNotes || {}) };
-      for (const [vid, lList] of Object.entries(L.youtubeVideoNotes || {})) {
-        const rList = out[vid] || [];
-        const byId = new Map<string, import("../types/planner").VideoTimestampNote>();
-        for (const n of [...rList, ...lList]) byId.set(n.id, n);
-        out[vid] = Array.from(byId.values()).sort((a, b) => a.timeSec - b.timeSec);
-      }
-      return out;
-    })(),
+    youtubeWatchLater: remoteHasYt ? mergeArrayById(L.youtubeWatchLater, R.youtubeWatchLater, deletedIds) : L.youtubeWatchLater,
+    youtubeSubscriptions: remoteHasYt ? mergeArrayById(L.youtubeSubscriptions, R.youtubeSubscriptions, deletedIds) : L.youtubeSubscriptions,
+    youtubeLikedVideos: remoteHasYt ? mergeArrayById(L.youtubeLikedVideos, R.youtubeLikedVideos, deletedIds) : L.youtubeLikedVideos,
+    youtubeInterests: remoteHasYt ? Array.from(new Set([...(L.youtubeInterests || []), ...(R.youtubeInterests || [])])) : L.youtubeInterests,
+    youtubeSavedPlaylists: remoteHasYt ? mergeArrayById(L.youtubeSavedPlaylists, R.youtubeSavedPlaylists, deletedIds) : L.youtubeSavedPlaylists,
+    youtubeWatchProgress: remoteHasYt
+      ? (() => {
+          const merged = { ...(R.youtubeWatchProgress || {}), ...(L.youtubeWatchProgress || {}) };
+          for (const [vid, rVal] of Object.entries(R.youtubeWatchProgress || {})) {
+            const lVal = L.youtubeWatchProgress?.[vid];
+            if (!lVal) {
+              merged[vid] = rVal;
+            } else {
+              const newer = (rVal.watchedAt || 0) >= (lVal.watchedAt || 0) ? rVal : lVal;
+              const completed = Boolean(lVal.completed || rVal.completed);
+              const durationSec = Math.max(Number(lVal.durationSec) || 0, Number(rVal.durationSec) || 0);
+              const progressSec = Math.max(Number(newer.progressSec) || 0, completed ? Math.max(Number(lVal.progressSec) || 0, Number(rVal.progressSec) || 0) : 0);
+              const percentWatched = completed
+                ? 100
+                : Math.max(Number(lVal.percentWatched) || 0, Number(rVal.percentWatched) || 0);
+              merged[vid] = {
+                ...newer,
+                videoId: vid,
+                durationSec,
+                progressSec,
+                percentWatched,
+                completed,
+                watchedAt: Math.max(Number(lVal.watchedAt) || 0, Number(rVal.watchedAt) || 0),
+              };
+            }
+          }
+          return merged;
+        })()
+      : L.youtubeWatchProgress,
+    youtubeVideoNotes: remoteHasYt
+      ? (() => {
+          const out: Record<string, VideoTimestampNote[]> = { ...(R.youtubeVideoNotes || {}) };
+          for (const [vid, lList] of Object.entries(L.youtubeVideoNotes || {})) {
+            const rList = out[vid] || [];
+            const byId = new Map<string, VideoTimestampNote>();
+            for (const n of [...rList, ...lList]) byId.set(n.id, n);
+            out[vid] = Array.from(byId.values()).sort((a, b) => a.timeSec - b.timeSec);
+          }
+          return out;
+        })()
+      : L.youtubeVideoNotes,
     focusSessions: mergeArrayById(L.focusSessions, R.focusSessions, deletedIds),
     days: mergedDays,
     history: mergedHistory,
@@ -908,14 +1128,15 @@ export function parseQuickCapture(raw: string, defaultDate: string) {
 }
 
 export async function loadInitialState(): Promise<PlannerState> {
-  // Fast synchronous localStorage read FIRST (<2ms!) — eliminates 1-2s IndexedDB cold-boot stall on mobile!
+  requestPersistentBrowserStorage();
+  // Fast synchronous localStorage read FIRST (<2ms!), plus durable IndexedDB fallback if cache/localStorage was cleared
   let loaded: PlannerState | undefined;
   try {
     const ls = localStorage.getItem(STORAGE_KEY);
     if (ls) loaded = safeJsonParse<PlannerState>(ls);
   } catch {}
   if (!loaded) {
-    loaded = await idbGet<PlannerState>(STORAGE_KEY);
+    loaded = (await idbGet<PlannerState>(STORAGE_KEY)) || undefined;
   }
   if (!loaded) {
     try {
@@ -924,6 +1145,39 @@ export async function loadInitialState(): Promise<PlannerState> {
     } catch {}
   }
   const normalized = normalizeState(loaded);
+
+  // Hydrate durable local YouTube vault (`BordarYouTubeVaultDB` IndexedDB + localStorage mirror):
+  // Survives cache clears, Ctrl+Shift+R & SW resets, and is authoritative for local eye/watch progress!
+  try {
+    const ytVault = await loadBestYouTubeVault();
+    if (ytVault) {
+      const vaultTs = Number(ytVault.updatedAt) || 0;
+      const mainTs = Number(normalized.updatedAt) || 0;
+      const mainHasYt = hasAnyYouTubeData(normalized);
+      if (!mainHasYt || vaultTs >= mainTs) {
+        normalized.youtubeHistory = Array.isArray(ytVault.youtubeHistory) ? ytVault.youtubeHistory : normalized.youtubeHistory;
+        normalized.youtubeWatchLater = Array.isArray(ytVault.youtubeWatchLater) ? ytVault.youtubeWatchLater : normalized.youtubeWatchLater;
+        normalized.youtubeSubscriptions = Array.isArray(ytVault.youtubeSubscriptions) ? ytVault.youtubeSubscriptions : normalized.youtubeSubscriptions;
+        normalized.youtubeLikedVideos = Array.isArray(ytVault.youtubeLikedVideos) ? ytVault.youtubeLikedVideos : normalized.youtubeLikedVideos;
+        normalized.youtubeInterests = Array.isArray(ytVault.youtubeInterests) ? ytVault.youtubeInterests : normalized.youtubeInterests;
+        normalized.youtubeSavedPlaylists = Array.isArray(ytVault.youtubeSavedPlaylists) ? ytVault.youtubeSavedPlaylists : normalized.youtubeSavedPlaylists;
+        normalized.youtubeWatchProgress =
+          ytVault.youtubeWatchProgress && typeof ytVault.youtubeWatchProgress === "object"
+            ? { ...ytVault.youtubeWatchProgress }
+            : normalized.youtubeWatchProgress;
+        normalized.youtubeVideoNotes =
+          ytVault.youtubeVideoNotes && typeof ytVault.youtubeVideoNotes === "object"
+            ? { ...ytVault.youtubeVideoNotes }
+            : normalized.youtubeVideoNotes;
+      } else if (mainHasYt) {
+        // One-time migration: copy existing YouTube data into dedicated durable `BordarYouTubeVaultDB`!
+        saveYouTubeVaultLocally(normalized);
+      }
+    } else if (hasAnyYouTubeData(normalized)) {
+      saveYouTubeVaultLocally(normalized);
+    }
+  } catch {}
+
   const t = todayKey();
   normalized.history[t] = computeDayScore(normalized, t);
   return normalized;
@@ -933,6 +1187,7 @@ export function persistStateLocally(state: PlannerState) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {}
+  saveYouTubeVaultLocally(state);
   if (typeof window !== "undefined") {
     window.setTimeout(() => { idbSet(STORAGE_KEY, state); }, 0);
   } else {
@@ -966,118 +1221,14 @@ export function persistStateDebounced(state: PlannerState, delayMs = 450) {
 }
 
 if (typeof window !== "undefined") {
-  window.addEventListener("beforeunload", flushPendingLocalPersist);
+  window.addEventListener("beforeunload", () => {
+    flushPendingLocalPersist();
+    flushPendingYouTubeVault();
+  });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") flushPendingLocalPersist();
-  });
-}
-
-
-// =========================================================================
-// DURABLE YOUTUBE WATCH VAULT (Survives cache/localStorage clears & Cloud-Free!)
-// =========================================================================
-const YT_WATCH_VAULT_DB = "BordarWatchVaultDB";
-const YT_WATCH_VAULT_STORE = "watch_progress";
-const YT_WATCH_VAULT_LS_KEY = "bordar_yt_watch_vault_v1";
-const YT_WATCH_VAULT_MEM_KEY = "__bordarYtWatchVault";
-
-function openYtWatchVaultDb(): Promise<IDBDatabase | null> {
-  return new Promise((resolve) => {
-    try {
-      if (typeof indexedDB === "undefined") return resolve(null);
-      const req = indexedDB.open(YT_WATCH_VAULT_DB, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(YT_WATCH_VAULT_STORE)) {
-          db.createObjectStore(YT_WATCH_VAULT_STORE);
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
+    if (document.visibilityState === "hidden") {
+      flushPendingLocalPersist();
+      flushPendingYouTubeVault();
     }
   });
-}
-
-function readYtWatchVaultSync(): Record<string, VideoWatchProgress> {
-  const g = globalThis as unknown as Record<string, unknown>;
-  if (g[YT_WATCH_VAULT_MEM_KEY] && typeof g[YT_WATCH_VAULT_MEM_KEY] === "object") {
-    return { ...(g[YT_WATCH_VAULT_MEM_KEY] as Record<string, VideoWatchProgress>) };
-  }
-  try {
-    if (typeof localStorage !== "undefined") {
-      const raw = localStorage.getItem(YT_WATCH_VAULT_LS_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") {
-          g[YT_WATCH_VAULT_MEM_KEY] = parsed;
-          return { ...parsed };
-        }
-      }
-    }
-  } catch {}
-  return {};
-}
-
-export function loadYtWatchVaultSync(): Record<string, VideoWatchProgress> {
-  return readYtWatchVaultSync();
-}
-
-export function saveYtWatchVaultSync(vault: Record<string, VideoWatchProgress>): void {
-  const clean: Record<string, VideoWatchProgress> = {};
-  for (const [k, v] of Object.entries(vault || {})) {
-    if (k && v && typeof v === "object") clean[k] = v;
-  }
-  const g = globalThis as unknown as Record<string, unknown>;
-  g[YT_WATCH_VAULT_MEM_KEY] = clean;
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(YT_WATCH_VAULT_LS_KEY, JSON.stringify(clean));
-    }
-  } catch {}
-  void (async () => {
-    const db = await openYtWatchVaultDb();
-    if (!db) return;
-    try {
-      await new Promise<void>((resolve) => {
-        const tx = db.transaction(YT_WATCH_VAULT_STORE, "readwrite");
-        tx.objectStore(YT_WATCH_VAULT_STORE).put(clean, "entries");
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      });
-    } catch {}
-  })();
-}
-
-export async function hydrateYtWatchVaultFromIdb(): Promise<Record<string, VideoWatchProgress>> {
-  const current = readYtWatchVaultSync();
-  const db = await openYtWatchVaultDb();
-  if (!db) return current;
-  try {
-    const stored = await new Promise<Record<string, VideoWatchProgress> | null>((resolve) => {
-      const tx = db.transaction(YT_WATCH_VAULT_STORE, "readonly");
-      const req = tx.objectStore(YT_WATCH_VAULT_STORE).get("entries");
-      req.onsuccess = () => resolve((req.result as Record<string, VideoWatchProgress>) || null);
-      req.onerror = () => resolve(null);
-    });
-    if (!stored || typeof stored !== "object") return current;
-    const merged: Record<string, VideoWatchProgress> = { ...stored };
-    for (const [k, v] of Object.entries(current)) {
-      const prev = merged[k];
-      if (!prev || (v.watchedAt || 0) >= (prev.watchedAt || 0)) {
-        merged[k] = v;
-      }
-    }
-    const g = globalThis as unknown as Record<string, unknown>;
-    g[YT_WATCH_VAULT_MEM_KEY] = merged;
-    try {
-      if (typeof localStorage !== "undefined") {
-        localStorage.setItem(YT_WATCH_VAULT_LS_KEY, JSON.stringify(merged));
-      }
-    } catch {}
-    return merged;
-  } catch {
-    return current;
-  }
 }
