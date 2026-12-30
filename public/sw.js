@@ -1,9 +1,9 @@
-// Bordar Ultra-Fast PWA Service Worker (v14.29.0)
+// Bordar Ultra-Fast PWA Service Worker (v14.30.0)
 // - Network-first for manifest.json so Chrome WebAPK installer always sees the live manifest
 // - Fast 1.8s network-first with instant cached index.html fallback for navigations
 // - Cache-first for immutable Vite content-hashed bundles & fonts (/assets/* excluding /assets/images/*)
 // - Strict pass-through for all external APIs, YouTube, Google & Cloudflare Worker
-const CACHE_NAME = "bordar-shell-v14-29";
+const CACHE_NAME = "bordar-shell-v14-30";
 const SHELL_ASSETS = [
   "./",
   "./index.html",

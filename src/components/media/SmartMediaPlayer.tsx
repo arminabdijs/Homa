@@ -672,6 +672,7 @@ const PRO_SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
 
 let _ytWidgetCounter = 1;
 let _sessionUserUnlockedAudio = false;
+let _sessionBrowserBlocksUnmutedAutoplay = false;
 
 export const SmartMediaPlayer: React.FC<Props> = ({
   item,
@@ -767,6 +768,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [autoplayMutedFallback, setAutoplayMutedFallback] = useState<boolean>(false);
   const [forceMutedEmbed, setForceMutedEmbed] = useState<boolean>(false);
   const embedStartedMutedRef = useRef<boolean>(false);
+  const iframeAudioUnlockedRef = useRef<boolean>(false);
   const mutedReloadTriedRef = useRef<boolean>(false);
   const startupPlayAttemptRef = useRef<number>(0);
   const autoplayFallbackTimerRef = useRef<number | null>(null);
@@ -1350,11 +1352,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     // A freshly mounted cross-origin YouTube iframe on Android/iOS MUST start muted (`mute=1&autoplay=1`)
     // and MUST NOT call programmatic `unMute()` until user taps, or Chrome pauses playback immediately!
     // Warm `loadVideoById` switches inside an already-unlocked iframe keep sound enabled seamlessly.
-    const willMountFreshMuted = !canWarmSwitch && startEmbedMuted && !muted;
+    const needMutedBoot = Boolean(startEmbedMuted || _sessionBrowserBlocksUnmutedAutoplay);
+    const willMountFreshMuted = !canWarmSwitch && needMutedBoot && !muted;
     setAutoplayMutedFallback(
-      willMountFreshMuted || (canWarmSwitch && startEmbedMuted && !muted && !userUnlockedAudioRef.current)
+      willMountFreshMuted || (canWarmSwitch && needMutedBoot && !muted && !iframeAudioUnlockedRef.current)
     );
     if (!canWarmSwitch) {
+      iframeAudioUnlockedRef.current = false;
       setYtBridgeReady(false);
       setYtIframeLoaded(false);
     }
@@ -1854,7 +1858,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const officialEmbedSrc = useMemo(() => {
     if (!useOfficialEmbed || !item.videoId || pipActive) return "";
     warmIframeVidRef.current = item.videoId;
-    const shouldStartMuted = Boolean(startEmbedMuted || forceMutedEmbed || muted);
+    const shouldStartMuted = Boolean(startEmbedMuted || forceMutedEmbed || _sessionBrowserBlocksUnmutedAutoplay || muted);
     embedStartedMutedRef.current = shouldStartMuted;
     const base = buildDirectEmbedUrl(
       item.videoId,
@@ -1926,6 +1930,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         gotFirstMessage = true;
         setYtBridgeReady(true);
         setYtIframeLoaded(true);
+        // Immediate 0ms playback kickstart on first iframe message (even if `onReady` fired before handshake connected!)
+        if (!userExplicitlyPausedRef.current && mpPlayingRef.current && !hasRealStartedLocal && !adActiveRef.current) {
+          if (muted || embedStartedMutedRef.current) sendYtCommand("mute");
+          if (stateRef.current !== 1 && stateRef.current !== 3) {
+            startupPlayAttemptRef.current++;
+            sendYtCommand("playVideo");
+          }
+        }
       }
 
       if (msg.event === "onReady") {
@@ -2085,15 +2097,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setAutoNextCountdown(null);
           setMediaPlaying(true);
           if (!adActiveRef.current) {
-            if (confirmedMainVidLocal) {
+            const knownLongMain = (durRef.current || item.durationSec || 0) > 65;
+            if (confirmedMainVidLocal || knownLongMain || lastLoadedFracLocal > 0.001) {
+              confirmedMainVidLocal = true;
               markRealVideoStarted();
             } else {
               window.setTimeout(() => {
-                if (stateRef.current === 1 && !adActiveRef.current && !hasRealStartedLocal && lastLoadedFracLocal !== 0) {
+                if (stateRef.current === 1 && !adActiveRef.current && !hasRealStartedLocal) {
                   confirmedMainVidLocal = true;
                   markRealVideoStarted();
                 }
-              }, 350);
+              }, 160);
             }
           }
         } else if (st === 2) {
@@ -2561,8 +2575,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     }
     if (useOfficialEmbed && ytBridgeReady && hasRealVideoStarted) {
-      if (muted || autoplayMutedFallback) sendYtCommand("mute");
-      else {
+      const mustStayMuted = Boolean(muted || autoplayMutedFallback || (embedStartedMutedRef.current && !iframeAudioUnlockedRef.current));
+      if (mustStayMuted) {
+        sendYtCommand("mute");
+      } else {
         sendYtCommand("unMute");
         sendYtCommand("setVolume", [Math.round(mpVolume * 100)]);
       }
@@ -2668,6 +2684,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             urlMutedFallbackId = null;
             if (!userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
               mutedReloadTriedRef.current = true;
+              _sessionBrowserBlocksUnmutedAutoplay = true;
               setForceMutedEmbed(true);
               setAutoplayMutedFallback(true);
               setIframeEpoch((e) => e + 1);
@@ -3037,7 +3054,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       // - Once playing: single tap toggles HUD (stays 4.5s) without pausing!
       if (isTouchInput) {
         if (autoplayMutedFallback) {
-          userUnlockedAudioRef.current = true; _sessionUserUnlockedAudio = true;
+          userUnlockedAudioRef.current = true; _sessionUserUnlockedAudio = true; iframeAudioUnlockedRef.current = true;
           setAutoplayMutedFallback(false);
           setMuted(false);
           sendYtCommand("unMute");
@@ -3614,7 +3631,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              userUnlockedAudioRef.current = true; _sessionUserUnlockedAudio = true;
+              userUnlockedAudioRef.current = true; _sessionUserUnlockedAudio = true; iframeAudioUnlockedRef.current = true;
               setAutoplayMutedFallback(false);
               setMuted(false);
               const el = activeMediaEl();
@@ -4108,6 +4125,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       win.postMessage(JSON.stringify({ event: "listening", id: widgetIdRef.current, channel: "widget" }), "*");
                       win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: widgetIdRef.current }), "*");
                       win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: widgetIdRef.current }), "*");
+                      if (!userExplicitlyPausedRef.current && mpPlayingRef.current && !hasRealVideoStartedRef.current) {
+                        if (muted || embedStartedMutedRef.current) {
+                          win.postMessage(JSON.stringify({ event: "command", func: "mute", args: [], id: widgetIdRef.current }), "*");
+                        }
+                        win.postMessage(JSON.stringify({ event: "command", func: "playVideo", args: [], id: widgetIdRef.current }), "*");
+                      }
                       if (!nativeCaptionFallbackRef.current) {
                         win.postMessage(JSON.stringify({ event: "command", func: "setOption", args: ["captions", "track", {}], id: widgetIdRef.current }), "*");
                         win.postMessage(JSON.stringify({ event: "command", func: "unloadModule", args: ["captions"], id: widgetIdRef.current }), "*");
@@ -4220,7 +4243,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       e.stopPropagation();
                       userExplicitlyPausedRef.current = false;
                       setStartupNeedsTap(false);
-                      userUnlockedAudioRef.current = true; _sessionUserUnlockedAudio = true;
+                      userUnlockedAudioRef.current = true; _sessionUserUnlockedAudio = true; iframeAudioUnlockedRef.current = true;
                       setAutoplayMutedFallback(false);
                       setMuted(false);
                       sendYtCommand("unMute");
@@ -4346,7 +4369,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       title={muted ? "وصل صدا" : "بی‌صدا کردن تبلیغ"}
                       aria-label={muted ? "وصل صدا" : "بی‌صدا"}
                       onClick={() => {
-                        userUnlockedAudioRef.current = true; _sessionUserUnlockedAudio = true;
+                        userUnlockedAudioRef.current = true; _sessionUserUnlockedAudio = true; iframeAudioUnlockedRef.current = true;
                         setAutoplayMutedFallback(false);
                         setMuted((m) => {
                           const next = !m;
@@ -5131,7 +5154,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <button
                   type="button"
                   title={muted ? "وصل صدا (M)" : "بی‌صدا (M)"}
-                  onClick={() => { userUnlockedAudioRef.current = true; _sessionUserUnlockedAudio = true; setAutoplayMutedFallback(false); setMuted((m) => !m); }}
+                  onClick={() => { userUnlockedAudioRef.current = true; _sessionUserUnlockedAudio = true; iframeAudioUnlockedRef.current = true; setAutoplayMutedFallback(false); setMuted((m) => !m); }}
                   className="w-7 h-7 rounded-full hover:bg-white/15 text-white/85 hover:text-white inline-flex items-center justify-center transition"
                 >
                   {muted || mpVolume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}

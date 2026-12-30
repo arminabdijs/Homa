@@ -119,3 +119,80 @@ export async function triggerPwaInstall(): Promise<"accepted" | "dismissed" | "u
     emit();
   }
 }
+
+export interface PwaDiagnosticReport {
+  httpsOk: boolean;
+  swRegistered: boolean;
+  swControlling: boolean;
+  manifestOk: boolean;
+  manifestDisplay: string;
+  iconsOk: boolean;
+  iconsDetail: string;
+  canInstallEvent: boolean;
+  isStandalone: boolean;
+}
+
+export async function runPwaDiagnostics(): Promise<PwaDiagnosticReport> {
+  const httpsOk =
+    typeof window !== "undefined" &&
+    (window.location.protocol === "https:" ||
+      window.location.hostname === "localhost" ||
+      window.location.hostname === "127.0.0.1");
+
+  let swRegistered = false;
+  let swControlling = false;
+  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration("./");
+      swRegistered = Boolean(reg?.active || reg?.waiting || reg?.installing);
+      swControlling = Boolean(navigator.serviceWorker.controller);
+    } catch {}
+  }
+
+  let manifestOk = false;
+  let manifestDisplay = "";
+  let iconsOk = false;
+  let iconsDetail = "۰ آیکون";
+
+  try {
+    const res = await fetch("./manifest.json", { cache: "no-store" });
+    if (res.ok) {
+      const man = (await res.json()) as {
+        display?: string;
+        icons?: Array<{ src?: string; sizes?: string; type?: string }>;
+      };
+      manifestDisplay = String(man?.display || "");
+      manifestOk = manifestDisplay === "standalone" || manifestDisplay === "fullscreen" || manifestDisplay === "minimal-ui";
+      const list = Array.isArray(man?.icons) ? man.icons : [];
+      if (list.length > 0) {
+        const checks = await Promise.all(
+          list.map(async (ic) => {
+            if (!ic.src) return false;
+            try {
+              const ir = await fetch(ic.src, { cache: "no-store" });
+              return ir.ok;
+            } catch {
+              return false;
+            }
+          })
+        );
+        const okCount = checks.filter(Boolean).length;
+        iconsOk = okCount === list.length && okCount >= 2;
+        iconsDetail = `${okCount} از ${list.length} آیکون PNG سالم`;
+      }
+    }
+  } catch {}
+
+  const st = getPwaStatus();
+  return {
+    httpsOk,
+    swRegistered,
+    swControlling,
+    manifestOk,
+    manifestDisplay,
+    iconsOk,
+    iconsDetail,
+    canInstallEvent: st.canInstall,
+    isStandalone: st.isStandalone,
+  };
+}

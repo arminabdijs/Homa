@@ -59,7 +59,7 @@ import {
   restoreUniversalSnapshot,
   setUniversalPassphrase,
 } from "../lib/universalAuth";
-import { getPwaStatus, subscribePwaStatus, triggerPwaInstall, type PwaStatus } from "../lib/pwa";
+import { getPwaStatus, runPwaDiagnostics, subscribePwaStatus, triggerPwaInstall, type PwaDiagnosticReport, type PwaStatus } from "../lib/pwa";
 import { usePlannerStore } from "../store/usePlannerStore";
 
 function formatSyncTime(ts?: number | null): string {
@@ -98,6 +98,8 @@ export const SettingsView: React.FC = () => {
   const [loadingSnaps, setLoadingSnaps] = useState(false);
   const [clockSt, setClockSt] = useState(() => getClockState());
   const [pwaSt, setPwaSt] = useState<PwaStatus>(() => getPwaStatus());
+  const [pwaDiag, setPwaDiag] = useState<PwaDiagnosticReport | null>(null);
+  const [pwaDiagBusy, setPwaDiagBusy] = useState(false);
   useEffect(() => subscribePwaStatus(setPwaSt), []);
   const [liveTimeStr, setLiveTimeStr] = useState(() => {
     const p = getNowParts();
@@ -201,7 +203,7 @@ export const SettingsView: React.FC = () => {
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
               <ShieldCheck className="w-5 h-5 text-ok shrink-0" />
               <span>حساب کاربری و همگام‌سازی ابری</span>
-              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.29</span>
+              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.30</span>
             </h2>
             <span
               className={clsx(
@@ -456,9 +458,48 @@ export const SettingsView: React.FC = () => {
           <div className="p-3.5 rounded-2xl bg-app border border-line">
             <div className="font-bold text-ink-1 mb-1">۲. نصب روی گوشی (اپلیکیشن مستقل یا میانبر)</div>
             <p className="text-ink-2 leading-6">
-              در Chrome اندروید پس از خاموش کردن قفل چیدمان صفحه اصلی، از منوی <strong>⋮</strong> ← <strong>Add to Home screen</strong> گزینه <strong>Install</strong> (اپلیکیشن مستقل) یا <strong>Create shortcut</strong> (میانبر کروم) را بزنید.
+              در Chrome اندروید پس از خاموش کردن قفل چیدمان صفحه اصلی، از منوی <strong>⋮</strong> ← <strong>Add to Home screen</strong> گزینه <strong>Install</strong> را بزنید. اگر به‌جای نصب اپلیکیشن مستقل، میانبر ساخته شد، یعنی سرویس <strong>Google Play</strong> روی VPN شما به سرور WebAPK وصل نشده است (در تنظیمات VPN، اپلیکیشن‌های Chrome و Google Play Store و Google Play Services را در تونل قرار دهید).
             </p>
           </div>
+        </div>
+
+        <div className="mt-3 pt-3 border-t border-line flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[11px] text-ink-3">تست فنی فایل‌های PWA روی همین دستگاه:</span>
+            <button
+              type="button"
+              disabled={pwaDiagBusy}
+              onClick={async () => {
+                setPwaDiagBusy(true);
+                try {
+                  const rep = await runPwaDiagnostics();
+                  setPwaDiag(rep);
+                } finally {
+                  setPwaDiagBusy(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1 transition disabled:opacity-60"
+            >
+              <RefreshCw className={clsx("w-3 h-3", pwaDiagBusy && "animate-spin")} />
+              <span>{pwaDiagBusy ? "در حال بررسی..." : "بررسی سلامت نصب PWA"}</span>
+            </button>
+          </div>
+          {pwaDiag && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+              <div className={clsx("px-2.5 py-2 rounded-xl border", pwaDiag.swRegistered ? "bg-ok-soft/60 border-ok/30 text-ok" : "bg-danger-soft border-danger-border text-danger")}>
+                سرویس‌ورکر: {pwaDiag.swControlling ? "فعال" : pwaDiag.swRegistered ? "ثبت‌شده" : "غیرفعال"}
+              </div>
+              <div className={clsx("px-2.5 py-2 rounded-xl border", pwaDiag.manifestOk ? "bg-ok-soft/60 border-ok/30 text-ok" : "bg-danger-soft border-danger-border text-danger")}>
+                مانیفست: {pwaDiag.manifestOk ? pwaDiag.manifestDisplay : "خطا"}
+              </div>
+              <div className={clsx("px-2.5 py-2 rounded-xl border", pwaDiag.iconsOk ? "bg-ok-soft/60 border-ok/30 text-ok" : "bg-danger-soft border-danger-border text-danger")}>
+                آیکون‌ها: {pwaDiag.iconsDetail}
+              </div>
+              <div className={clsx("px-2.5 py-2 rounded-xl border", pwaDiag.httpsOk ? "bg-ok-soft/60 border-ok/30 text-ok" : "bg-danger-soft border-danger-border text-danger")}>
+                بستر HTTPS: {pwaDiag.httpsOk ? "تایید" : "خطا"}
+              </div>
+            </div>
+          )}
         </div>
       </section>
 
