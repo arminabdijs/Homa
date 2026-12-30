@@ -12,12 +12,14 @@ export interface PwaStatus {
   isIOS: boolean;
   isAndroid: boolean;
   installing: boolean;
+  swReady: boolean;
 }
 
 type Listener = (status: PwaStatus) => void;
 
 let deferredPrompt: BeforeInstallPromptEvent | null = null;
 let installing = false;
+let swReady = false;
 let initialized = false;
 const listeners = new Set<Listener>();
 
@@ -49,6 +51,7 @@ export function getPwaStatus(): PwaStatus {
     isIOS,
     isAndroid,
     installing,
+    swReady,
   };
 }
 
@@ -74,6 +77,15 @@ export function initPwaManager(): void {
     installing = false;
     emit();
   });
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.ready
+      .then(() => {
+        swReady = true;
+        emit();
+      })
+      .catch(() => {});
+  }
 
   try {
     const mq = window.matchMedia("(display-mode: standalone)");

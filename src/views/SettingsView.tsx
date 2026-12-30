@@ -201,7 +201,7 @@ export const SettingsView: React.FC = () => {
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
               <ShieldCheck className="w-5 h-5 text-ok shrink-0" />
               <span>حساب کاربری و همگام‌سازی ابری</span>
-              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.28</span>
+              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.29</span>
             </h2>
             <span
               className={clsx(
@@ -448,15 +448,15 @@ export const SettingsView: React.FC = () => {
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-4 text-xs">
           <div className="p-3.5 rounded-2xl bg-app border border-line">
-            <div className="font-bold text-ink-1 mb-1">۱. نصب اپلیکیشن مستقل (Install)</div>
+            <div className="font-bold text-ink-1 mb-1">۱. نصب روی کامپیوتر (Chrome / Brave / Edge)</div>
             <p className="text-ink-2 leading-6">
-              در Chrome اندروید از منوی <strong>⋮</strong> ← <strong>Add to Home screen</strong> گزینه <strong>Install</strong> را بزنید (یا در دسکتاپ آیکون نصب داخل نوار آدرس). بدون نوار مرورگر و با منوی میانبر سریع اجرا می‌شود.
+              روی آیکون نصب سمت چپ/راست نوار آدرس بزنید یا از منوی مرورگر مسیر <strong>Save and share ← Install page as app</strong> را انتخاب کنید. اگر در نوار آدرس <strong>Open in app</strong> می‌بینید، نسخه قبلی هنوز نصب است؛ در <code className="px-1 rounded bg-surface-2 font-en" dir="ltr">brave://apps</code> یا <code className="px-1 rounded bg-surface-2 font-en" dir="ltr">chrome://apps</code> نسخه قبلی را حذف و دوباره نصب کنید.
             </p>
           </div>
           <div className="p-3.5 rounded-2xl bg-app border border-line">
-            <div className="font-bold text-ink-1 mb-1">۲. ساخت میانبر کروم (Create shortcut)</div>
+            <div className="font-bold text-ink-1 mb-1">۲. نصب روی گوشی (اپلیکیشن مستقل یا میانبر)</div>
             <p className="text-ink-2 leading-6">
-              در همان پنجره گزینه <strong>Create shortcut</strong> را بزنید تا آیکون بُردار روی صفحه اصلی ساخته شود و مستقیم در تب کروم باز گردد (در آیفون: دکمه Share ← Add to Home Screen).
+              در Chrome اندروید پس از خاموش کردن قفل چیدمان صفحه اصلی، از منوی <strong>⋮</strong> ← <strong>Add to Home screen</strong> گزینه <strong>Install</strong> (اپلیکیشن مستقل) یا <strong>Create shortcut</strong> (میانبر کروم) را بزنید.
             </p>
           </div>
         </div>

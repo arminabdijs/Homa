@@ -768,6 +768,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [forceMutedEmbed, setForceMutedEmbed] = useState<boolean>(false);
   const embedStartedMutedRef = useRef<boolean>(false);
   const mutedReloadTriedRef = useRef<boolean>(false);
+  const startupPlayAttemptRef = useRef<number>(0);
   const autoplayFallbackTimerRef = useRef<number | null>(null);
   const bufferingDelayRef = useRef<number | null>(null);
   const bufferingSafetyRef = useRef<number | null>(null);
@@ -864,8 +865,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const lastPointerTypeRef = useRef<string>("mouse");
   const lastTouchAtRef = useRef<number>(0);
-  const hudVisibleRef = useRef<boolean>(true);
-  const [hudVisible, setHudVisible] = useState(true);
+  const hudVisibleRef = useRef<boolean>(false);
+  const [hudVisible, setHudVisible] = useState(false);
   hudVisibleRef.current = hudVisible;
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1154,9 +1155,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             sendYtCommand("mute");
             sendYtCommand("playVideo");
           }
-        }, 360);
+        }, 260);
       }
-    }, 90);
+    }, 60);
   };
 
   const flashGesture = (g: "play" | "pause" | "-10" | "+10" | "-5" | "+5") => {
@@ -1319,7 +1320,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     userExplicitlyPausedRef.current = false;
     warmReloadTriedRef.current = false;
     mutedReloadTriedRef.current = false;
+    startupPlayAttemptRef.current = 0;
     setForceMutedEmbed(false);
+    if (hudTimerRef.current) { window.clearTimeout(hudTimerRef.current); hudTimerRef.current = null; }
+    setHudVisible(false);
     if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
     if (autoplayMuteDelayRef.current) { window.clearTimeout(autoplayMuteDelayRef.current); autoplayMuteDelayRef.current = null; }
     if (warmPlayTimerRef.current) { window.clearTimeout(warmPlayTimerRef.current); warmPlayTimerRef.current = null; }
@@ -1443,7 +1447,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (!userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
             sendYtCommand("playVideo");
           }
-        }, 180);
+        }, 100);
       } else if (warmIframeVidRef.current && warmIframeVidRef.current !== vid) {
         prevWarmVidRef.current = "";
         warmSwitchStartedAtRef.current = 0;
@@ -1932,29 +1936,27 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (mpPlaybackRate && mpPlaybackRate !== 1) {
           sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
         }
-        // Auto-start sequence:
-        // Step 1 (180ms): gentle unmuted `playVideo` nudge if URL `autoplay=1` didn't immediately enter buffering/playing.
-        // Step 2 (950ms): if STILL unstarted (-1), cued (5), or startup-paused (2), run staggered muted autoplay (`mute` -> +90ms `playVideo`)!
+        // Instant Auto-Start Sequence:
+        // Step 1 (0ms): fire `playVideo` immediately if not already buffering/playing.
+        // Step 2 (350ms): if browser autoplay policy still kept player at -1/5/2, immediately escalate to staggered muted autoplay!
         if (!userExplicitlyPausedRef.current && mpPlayingRef.current) {
+          if (stateRef.current !== 1 && stateRef.current !== 3) {
+            startupPlayAttemptRef.current++;
+            sendYtCommand("playVideo");
+          }
           if (autoplayFallbackTimerRef.current) window.clearTimeout(autoplayFallbackTimerRef.current);
           autoplayFallbackTimerRef.current = window.setTimeout(() => {
-            if (userExplicitlyPausedRef.current || hasRealStartedLocal || adActiveRef.current) return;
-            if (stateRef.current === -1 || stateRef.current === 5 || stateRef.current === 2) {
-              sendYtCommand("playVideo");
+            autoplayFallbackTimerRef.current = null;
+            if (
+              !userExplicitlyPausedRef.current &&
+              !hasRealStartedLocal &&
+              !adActiveRef.current &&
+              stateRef.current !== 1 &&
+              stateRef.current !== 3
+            ) {
+              triggerStaggeredMutedAutoplay();
             }
-            autoplayFallbackTimerRef.current = window.setTimeout(() => {
-              autoplayFallbackTimerRef.current = null;
-              if (
-                !userExplicitlyPausedRef.current &&
-                !hasRealStartedLocal &&
-                !adActiveRef.current &&
-                stateRef.current !== 1 &&
-                stateRef.current !== 3
-              ) {
-                triggerStaggeredMutedAutoplay();
-              }
-            }, 780);
-          }, 180);
+          }, 350);
         }
         return;
       }
@@ -1996,9 +1998,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (adActiveRef.current) return;
         if (!hasRealStartedLocal) {
           hasRealStartedLocal = true;
+          setMediaPlaying(true);
           setHasRealVideoStarted(true);
           setStartupNeedsTap(false);
           setStartupBypassed(false);
+          if (hudTimerRef.current) { window.clearTimeout(hudTimerRef.current); hudTimerRef.current = null; }
+          setHudVisible(false);
           if (startupTapTimerRef.current) { window.clearTimeout(startupTapTimerRef.current); startupTapTimerRef.current = null; }
           prevWarmVidRef.current = "";
           stopBuffering();
@@ -2051,10 +2056,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           return;
         }
         if (st === 5) {
-          // Video cued (e.g. after `loadVideoById` or autoplay-policy cue): immediately try to start playback!
+          // Video cued (e.g. after `loadVideoById` or autoplay-policy cue): immediately start (or escalate to muted if unmuted was already rejected)!
           stopBuffering();
           if (!userExplicitlyPausedRef.current && !hasRealStartedLocal && !adActiveRef.current && mpPlayingRef.current) {
-            sendYtCommand("playVideo");
+            startupPlayAttemptRef.current++;
+            if (startupPlayAttemptRef.current >= 2) {
+              triggerStaggeredMutedAutoplay();
+            } else {
+              sendYtCommand("playVideo");
+            }
           }
           return;
         }
@@ -2083,7 +2093,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   confirmedMainVidLocal = true;
                   markRealVideoStarted();
                 }
-              }, 950);
+              }, 350);
             }
           }
         } else if (st === 2) {
@@ -2096,7 +2106,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           // Startup autoplay-guard: if YouTube emitted PAUSED (`2`) BEFORE a single frame ever played AND the user
           // never clicked Pause, do NOT flip `mpPlaying` to false — immediately nudge `playVideo`!
           if (!hasRealStartedLocal && !userExplicitlyPausedRef.current) {
-            sendYtCommand("playVideo");
+            startupPlayAttemptRef.current++;
+            if (startupPlayAttemptRef.current >= 2) {
+              triggerStaggeredMutedAutoplay();
+            } else {
+              sendYtCommand("playVideo");
+            }
             return;
           }
           setMediaPlaying(false);
@@ -2630,9 +2645,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (embedStartedMutedRef.current) sendYtCommand("mute");
         sendYtCommand("playVideo");
       }
-    }, 450);
+    }, 220);
 
-    // 1. At 1.35s post-bridge-ready: if still unstarted (-1), cued (5), or startup-paused (2), run staggered muted autoplay!
+    // 1. At 0.85s post-bridge-ready: if still unstarted (-1), cued (5), or startup-paused (2), run staggered muted autoplay!
     let urlMutedFallbackId: number | null = null;
     const nudgeId = window.setTimeout(() => {
       if (!userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && (stateRef.current === -1 || stateRef.current === 5 || stateRef.current === 2)) {
@@ -2657,7 +2672,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               setAutoplayMutedFallback(true);
               setIframeEpoch((e) => e + 1);
             }
-          }, 1100);
+          }, 700);
           return;
         }
 
@@ -2671,7 +2686,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
         }, 3000);
       }
-    }, 1350);
+    }, 850);
 
     // 2. At 13s: only if truly stalled on network (NOT cleanly waiting for user Play tap!), show Retry / Relay inside Bordar's curtain!
     stallTimerRef.current = window.setTimeout(() => {
