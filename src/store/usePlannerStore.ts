@@ -1943,10 +1943,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             next.push(item);
           }
         }
-        // Keep pinned channels grouped cleanly at top while respecting user's exact drag/move intent inside each group
-        const pinned = next.filter((s) => s.pinned);
-        const unpinned = next.filter((s) => !s.pinned);
-        d.youtubeSubscriptions = [...pinned, ...unpinned].map((s, idx) => ({
+        d.youtubeSubscriptions = next.map((s, idx) => ({
           ...s,
           priorityOrder: idx,
           updatedAt: now,

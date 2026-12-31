@@ -6,9 +6,7 @@ import {
   ChevronUp,
   ArrowLeft,
   ArrowRight,
-  ArrowUpDown,
-  ChevronsUp,
-  GripVertical,
+  LayoutGrid,
   Bell,
   BellRing,
   BookmarkCheck,
@@ -1220,8 +1218,6 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const addMediaItemsToPlaylist = usePlannerStore((s) => s.addMediaItemsToPlaylist);
   const toggleYouTubeSubscription = usePlannerStore((s) => s.toggleYouTubeSubscription);
   const reorderYouTubeSubscriptions = usePlannerStore((s) => s.reorderYouTubeSubscriptions);
-  const moveYouTubeSubscription = usePlannerStore((s) => s.moveYouTubeSubscription);
-  const toggleYouTubeSubscriptionPin = usePlannerStore((s) => s.toggleYouTubeSubscriptionPin);
   const toggleWatchLater = usePlannerStore((s) => s.toggleWatchLater);
   const toggleYouTubeLike = usePlannerStore((s) => s.toggleYouTubeLike);
   const toggleVideoWatched = usePlannerStore((s) => s.toggleVideoWatched);
@@ -1456,12 +1452,13 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const [subsFeed, setSubsFeed] = useState<YouTubeVideoCard[]>([]);
   const [subsContMap, setSubsContMap] = useState<Array<{ channelId: string; token: string }>>([]);
   const [subsNextOffset, setSubsNextOffset] = useState<number>(0);
-  const [subsPriorityOpen, setSubsPriorityOpen] = useState<boolean>(false);
-  const [subsPrioritySearch, setSubsPrioritySearch] = useState<string>("");
-  const [draggedSubId, setDraggedSubId] = useState<string | null>(null);
-  const [dragOverSubId, setDragOverSubId] = useState<string | null>(null);
-  const [rankDraftMap, setRankDraftMap] = useState<Record<string, string>>({});
-  const subsOrderBeforeEditRef = useRef<string>("");
+  const [subsExpanded, setSubsExpanded] = useState<boolean>(false);
+  const [draggingSub, setDraggingSub] = useState<{ channelId: string; name: string; avatar?: string } | null>(null);
+  const [liveSubOrder, setLiveSubOrder] = useState<string[] | null>(null);
+  const subsStripRef = useRef<HTMLDivElement | null>(null);
+  const dragGhostRef = useRef<HTMLDivElement | null>(null);
+  const liveSubOrderRef = useRef<string[] | null>(null);
+  const suppressSubClickRef = useRef<boolean>(false);
   const [loadingSubs, setLoadingSubs] = useState(false);
   const [loadingMoreSubs, setLoadingMoreSubs] = useState(false);
   const [subsRefreshTick, setSubsRefreshTick] = useState(0);
@@ -2541,6 +2538,165 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       setLoadingMoreSubs(false);
     }
   }, [loadingMoreSubs, subsNextOffset, data.youtubeSubscriptions, subsContMap, data.settings.ytProxyUrl]);
+
+  // Ordered subscriptions list (uses live preview order while dragging with mouse!)
+  const displayedSubscriptions = useMemo(() => {
+    const subs = data.youtubeSubscriptions || [];
+    if (!liveSubOrder || !liveSubOrder.length) return subs;
+    const byId = new Map(subs.map((s) => [s.channelId, s]));
+    const out: typeof subs = [];
+    const seen = new Set<string>();
+    for (const cid of liveSubOrder) {
+      const it = byId.get(cid);
+      if (it && !seen.has(cid)) {
+        seen.add(cid);
+        out.push(it);
+      }
+    }
+    for (const it of subs) {
+      if (!seen.has(it.channelId)) out.push(it);
+    }
+    return out;
+  }, [data.youtubeSubscriptions, liveSubOrder]);
+
+  // Direct Mouse Drag-and-Drop on subscription pills (60fps floating ghost + live swap + edge auto-scroll!)
+  const handleSubChipPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>, sub: { channelId: string; name: string; avatar?: string }) => {
+      if (e.button !== 0 || e.pointerType === "touch") return;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const initialOrder = (data.youtubeSubscriptions || []).map((s) => s.channelId);
+      const initialTopSig = initialOrder.slice(0, 24).join(",");
+      let active = false;
+      let curX = startX;
+      let curY = startY;
+      let scrollRaf: number | null = null;
+
+      const updateGhostPos = (x: number, y: number) => {
+        const g = dragGhostRef.current;
+        if (g) {
+          g.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0) translate(-50%, -50%) scale(1.04)`;
+        }
+      };
+
+      const hitTestAndReorder = (x: number, y: number) => {
+        const container = subsStripRef.current;
+        const order = liveSubOrderRef.current;
+        if (!container || !order) return;
+        const chips = container.querySelectorAll<HTMLElement>("[data-sub-cid]");
+        let targetCid = "";
+        let bestDist = Infinity;
+
+        for (let i = 0; i < chips.length; i++) {
+          const el = chips[i];
+          const cid = el.dataset.subCid || "";
+          if (!cid) continue;
+          const r = el.getBoundingClientRect();
+          if (x >= r.left - 4 && x <= r.right + 4 && y >= r.top - 8 && y <= r.bottom + 8) {
+            targetCid = cid;
+            break;
+          }
+          // Same-row fallback if pointer is slightly in the gap between chips
+          if (y >= r.top - 16 && y <= r.bottom + 16) {
+            const cx = (r.left + r.right) / 2;
+            const d = Math.abs(x - cx);
+            if (d < bestDist) {
+              bestDist = d;
+              targetCid = cid;
+            }
+          }
+        }
+
+        if (!targetCid || targetCid === sub.channelId) return;
+        const fromIdx = order.indexOf(sub.channelId);
+        const toIdx = order.indexOf(targetCid);
+        if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+
+        const next = [...order];
+        const [moved] = next.splice(fromIdx, 1);
+        next.splice(toIdx, 0, moved);
+        liveSubOrderRef.current = next;
+        setLiveSubOrder(next);
+      };
+
+      const stopEdgeScroll = () => {
+        if (scrollRaf !== null) {
+          window.cancelAnimationFrame(scrollRaf);
+          scrollRaf = null;
+        }
+      };
+
+      const stepEdgeScroll = () => {
+        if (!active) {
+          stopEdgeScroll();
+          return;
+        }
+        const container = subsStripRef.current;
+        if (container && container.scrollWidth > container.clientWidth + 4) {
+          const r = container.getBoundingClientRect();
+          const edge = 64;
+          if (curX < r.left + edge) {
+            const ratio = Math.min(1, (r.left + edge - curX) / edge);
+            container.scrollLeft -= Math.max(4, Math.round(ratio * 16));
+            hitTestAndReorder(curX, curY);
+          } else if (curX > r.right - edge) {
+            const ratio = Math.min(1, (curX - (r.right - edge)) / edge);
+            container.scrollLeft += Math.max(4, Math.round(ratio * 16));
+            hitTestAndReorder(curX, curY);
+          }
+        }
+        scrollRaf = window.requestAnimationFrame(stepEdgeScroll);
+      };
+
+      const onMove = (mv: PointerEvent) => {
+        curX = mv.clientX;
+        curY = mv.clientY;
+        if (!active) {
+          if (Math.hypot(curX - startX, curY - startY) < 6) return;
+          active = true;
+          liveSubOrderRef.current = initialOrder;
+          setLiveSubOrder(initialOrder);
+          setDraggingSub({ channelId: sub.channelId, name: sub.name, avatar: sub.avatar });
+          document.body.style.userSelect = "none";
+          document.body.style.cursor = "grabbing";
+          window.requestAnimationFrame(() => updateGhostPos(curX, curY));
+          scrollRaf = window.requestAnimationFrame(stepEdgeScroll);
+          return;
+        }
+        mv.preventDefault();
+        updateGhostPos(curX, curY);
+        hitTestAndReorder(curX, curY);
+      };
+
+      const finish = () => {
+        stopEdgeScroll();
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
+        if (active) {
+          document.body.style.userSelect = "";
+          document.body.style.cursor = "";
+          suppressSubClickRef.current = true;
+          window.setTimeout(() => { suppressSubClickRef.current = false; }, 140);
+          const finalOrder = liveSubOrderRef.current;
+          liveSubOrderRef.current = null;
+          setDraggingSub(null);
+          setLiveSubOrder(null);
+          if (finalOrder && finalOrder.join(",") !== initialOrder.join(",")) {
+            reorderYouTubeSubscriptions(finalOrder);
+            if (finalOrder.slice(0, 24).join(",") !== initialTopSig) {
+              setSubsRefreshTick((t) => t + 1);
+            }
+          }
+        }
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", finish);
+      window.addEventListener("pointercancel", finish);
+    },
+    [data.youtubeSubscriptions, reorderYouTubeSubscriptions]
+  );
 
   const jumpToSecond = useCallback((sec: number) => {
     setSeekRequest({ sec: Math.max(0, Math.floor(sec)), nonce: Date.now() + Math.random() });
@@ -5981,379 +6137,135 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         <section className="flex flex-col gap-5">
           {data.youtubeSubscriptions.length > 0 ? (
             <>
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 flex-1 min-w-0">
-                  {data.youtubeSubscriptions.map((sub) => (
-                    <button
-                      key={sub.channelId}
-                      type="button"
-                      onClick={() => openChannel(sub.channelId, true)}
-                      className={clsx(
-                        "relative flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface border shrink-0 transition",
-                        sub.hasNewContent
-                          ? "border-red-500/60 ring-1 ring-red-500/25 hover:border-red-500"
-                          : sub.pinned
-                          ? "border-[#E5BC5E]/45 hover:border-[#E5BC5E]"
-                          : "border-line hover:border-line-strong"
-                      )}
-                    >
-                      <span className="relative w-6 h-6 rounded-full bg-surface-2 overflow-hidden flex items-center justify-center text-[11px] font-bold">
-                        {sub.avatar ? (
-                          <img src={sub.avatar} alt="" className="w-full h-full object-cover" />
-                        ) : (
-                          sub.name.charAt(0).toUpperCase()
-                        )}
-                      </span>
-                      {sub.pinned && <Pin className="w-3 h-3 text-[#E5BC5E] shrink-0" />}
-                      <span className="text-xs font-bold text-ink-1">{sub.name}</span>
-                      {sub.hasNewContent && (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9.5px] font-bold">
-                          <span>جدید</span>
-                          {sub.newCount && sub.newCount > 1 ? <span>{toFaDigits(sub.newCount)}</span> : null}
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                  {unreadSubsCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={markAllSubscriptionsSeen}
-                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-accent-soft border border-accent-border text-accent hover:bg-accent hover:text-accent-fg text-xs font-bold transition"
-                    >
-                      <CheckCheck className="w-3.5 h-3.5" />
-                      <span>همه دیده شد</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!subsPriorityOpen) {
-                        subsOrderBeforeEditRef.current = data.youtubeSubscriptions.slice(0, 24).map((s) => s.channelId).join(",");
-                        setSubsPrioritySearch("");
-                        setRankDraftMap({});
-                        setSubsPriorityOpen(true);
-                      } else {
-                        setSubsPriorityOpen(false);
-                        const afterSig = data.youtubeSubscriptions.slice(0, 24).map((s) => s.channelId).join(",");
-                        if (subsOrderBeforeEditRef.current && afterSig !== subsOrderBeforeEditRef.current) {
-                          setSubsRefreshTick((t) => t + 1);
-                        }
+              <div className="flex flex-col gap-2.5">
+                <div className="flex items-start justify-between gap-2 flex-wrap">
+                  <div
+                    ref={subsStripRef}
+                    onWheel={(e) => {
+                      if (subsExpanded) return;
+                      const el = subsStripRef.current;
+                      if (!el || el.scrollWidth <= el.clientWidth) return;
+                      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                        e.preventDefault();
+                        el.scrollLeft += e.deltaY;
                       }
                     }}
                     className={clsx(
-                      "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-bold transition",
-                      subsPriorityOpen
-                        ? "bg-accent text-accent-fg border-accent shadow-xs"
-                        : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
+                      "flex items-center gap-2 flex-1 min-w-0 pb-1 select-none",
+                      subsExpanded
+                        ? "flex-wrap max-h-[260px] overflow-y-auto pr-0.5"
+                        : "overflow-x-auto no-scrollbar"
                     )}
                   >
-                    <ArrowUpDown className="w-3.5 h-3.5" />
-                    <span>اولویت‌بندی ({toFaDigits(data.youtubeSubscriptions.length)})</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setHideWatched((v) => !v)}
-                    className={clsx(
-                      "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-bold transition",
-                      hideWatched ? "bg-accent text-accent-fg border-accent" : "bg-surface-2 border-line text-ink-2 hover:text-ink-1"
+                    {displayedSubscriptions.map((sub) => {
+                      const isBeingDragged = draggingSub?.channelId === sub.channelId;
+                      return (
+                        <button
+                          key={sub.channelId}
+                          type="button"
+                          data-sub-cid={sub.channelId}
+                          title="کلیک برای باز کردن کانال · بکشید تا جایگاهش تغییر کند"
+                          onPointerDown={(e) => handleSubChipPointerDown(e, sub)}
+                          onClick={() => {
+                            if (suppressSubClickRef.current) return;
+                            openChannel(sub.channelId, true);
+                          }}
+                          className={clsx(
+                            "relative flex items-center gap-2 px-3 py-1.5 rounded-full border shrink-0 select-none transition-all duration-150",
+                            isBeingDragged
+                              ? "border-dashed border-accent/70 bg-accent-soft/35 opacity-40 scale-[0.97]"
+                              : sub.hasNewContent
+                              ? "bg-surface border-red-500/60 ring-1 ring-red-500/25 hover:border-red-500 cursor-grab active:cursor-grabbing"
+                              : "bg-surface border-line hover:border-line-strong cursor-grab active:cursor-grabbing"
+                          )}
+                        >
+                          <span className="relative w-6 h-6 rounded-full bg-surface-2 overflow-hidden flex items-center justify-center text-[11px] font-bold pointer-events-none">
+                            {sub.avatar ? (
+                              <img src={sub.avatar} alt="" draggable={false} className="w-full h-full object-cover" />
+                            ) : (
+                              sub.name.charAt(0).toUpperCase()
+                            )}
+                          </span>
+                          <span className="text-xs font-bold text-ink-1 pointer-events-none">{sub.name}</span>
+                          {sub.hasNewContent && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9.5px] font-bold pointer-events-none">
+                              <span>جدید</span>
+                              {sub.newCount && sub.newCount > 1 ? <span>{toFaDigits(sub.newCount)}</span> : null}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                    {data.youtubeSubscriptions.length > 6 && (
+                      <button
+                        type="button"
+                        onClick={() => setSubsExpanded((v) => !v)}
+                        title={subsExpanded ? "نمایش یک‌خطی اشتراک‌ها" : "نمایش همه کانال‌ها برای جابه‌جایی راحت‌تر با موس"}
+                        className={clsx(
+                          "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-bold transition",
+                          subsExpanded
+                            ? "bg-accent text-accent-fg border-accent"
+                            : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
+                        )}
+                      >
+                        <LayoutGrid className="w-3.5 h-3.5" />
+                        <span>{subsExpanded ? "جمع‌وجور" : `همه (${toFaDigits(data.youtubeSubscriptions.length)})`}</span>
+                      </button>
                     )}
-                  >
-                    <EyeOff className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">مخفی‌سازی دیده‌شده‌ها</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={loadingSubs}
-                    onClick={() => setSubsRefreshTick((t) => t + 1)}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1"
-                  >
-                    <RefreshCw className={clsx("w-3.5 h-3.5", loadingSubs && "animate-spin")} />
-                    <span>به‌روزرسانی</span>
-                  </button>
+                    {unreadSubsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={markAllSubscriptionsSeen}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-accent-soft border border-accent-border text-accent hover:bg-accent hover:text-accent-fg text-xs font-bold transition"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5" />
+                        <span>همه دیده شد</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setHideWatched((v) => !v)}
+                      className={clsx(
+                        "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-bold transition",
+                        hideWatched ? "bg-accent text-accent-fg border-accent" : "bg-surface-2 border-line text-ink-2 hover:text-ink-1"
+                      )}
+                    >
+                      <EyeOff className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">مخفی‌سازی دیده‌شده‌ها</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loadingSubs}
+                      onClick={() => setSubsRefreshTick((t) => t + 1)}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1"
+                    >
+                      <RefreshCw className={clsx("w-3.5 h-3.5", loadingSubs && "animate-spin")} />
+                      <span>به‌روزرسانی</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              {/* Subscription Priority & Positioning Manager (Drag & Drop + Exact Position # + Pin + Quick Sort!) */}
-              {subsPriorityOpen && (() => {
-                const qLow = subsPrioritySearch.trim().toLowerCase();
-                const indexedSubs = data.youtubeSubscriptions
-                  .map((sub, realIdx) => ({ sub, realIdx }))
-                  .filter(({ sub }) => !qLow || sub.name.toLowerCase().includes(qLow));
-                const totalSubs = data.youtubeSubscriptions.length;
-
-                const commitRankJump = (channelId: string, rawVal: string, currentIdx: number) => {
-                  const norm = rawVal
-                    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
-                    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-                    .replace(/[^0-9]/g, "");
-                  setRankDraftMap((prev) => {
-                    const copy = { ...prev };
-                    delete copy[channelId];
-                    return copy;
-                  });
-                  if (!norm) return;
-                  const targetNum = Math.max(1, Math.min(totalSubs, parseInt(norm, 10) || 1));
-                  if (targetNum - 1 !== currentIdx) {
-                    moveYouTubeSubscription(channelId, targetNum - 1);
-                  }
-                };
-
-                return (
-                  <div className="rounded-2xl surface-card border border-line-strong p-4 flex flex-col gap-3.5 shadow-lg">
-                    <div className="flex items-center justify-between gap-2.5 flex-wrap">
-                      <div className="flex flex-col gap-0.5">
-                        <div className="text-sm font-bold text-ink-1 flex items-center gap-2">
-                          <ArrowUpDown className="w-4 h-4 text-accent" />
-                          <span>اولویت‌بندی و جایگاه اشتراک‌ها ({toFaDigits(totalSubs)} کانال)</span>
-                        </div>
-                        <div className="text-[11px] text-ink-3">
-                          کانال‌ها را بکشید و رها کنید، عدد جایگاه را مستقیم وارد کنید یا به بالای لیست سنجاق کنید. ترتیب ویدیوهای اشتراک‌ها و «برای شما» نیز بر همین اساس اولویت می‌گیرد.
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const sorted = [...data.youtubeSubscriptions]
-                              .sort((a, b) => {
-                                const ap = a.pinned ? 0 : 1;
-                                const bp = b.pinned ? 0 : 1;
-                                if (ap !== bp) return ap - bp;
-                                const an = a.hasNewContent ? 0 : 1;
-                                const bn = b.hasNewContent ? 0 : 1;
-                                if (an !== bn) return an - bn;
-                                return (b.latestPublishedAt || 0) - (a.latestPublishedAt || 0);
-                              })
-                              .map((s) => s.channelId);
-                            reorderYouTubeSubscriptions(sorted);
-                            addToast("کانال‌های دارای ویدیوی جدید به بالای لیست منتقل شدند.");
-                          }}
-                          className="h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1 transition"
-                        >
-                          جدیدترین‌ها اول
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const sorted = [...data.youtubeSubscriptions]
-                              .sort((a, b) => {
-                                const ap = a.pinned ? 0 : 1;
-                                const bp = b.pinned ? 0 : 1;
-                                if (ap !== bp) return ap - bp;
-                                return a.name.localeCompare(b.name, "fa");
-                              })
-                              .map((s) => s.channelId);
-                            reorderYouTubeSubscriptions(sorted);
-                            addToast("لیست اشتراک‌ها به‌صورت الفبایی مرتب شد.");
-                          }}
-                          className="h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1 transition"
-                        >
-                          مرتب‌سازی الفبایی
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSubsPriorityOpen(false);
-                            const afterSig = data.youtubeSubscriptions.slice(0, 24).map((s) => s.channelId).join(",");
-                            if (subsOrderBeforeEditRef.current && afterSig !== subsOrderBeforeEditRef.current) {
-                              setSubsRefreshTick((t) => t + 1);
-                            }
-                          }}
-                          className="h-8 px-3.5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5 transition"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>تایید و بستن</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-ink-3 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={subsPrioritySearch}
-                        onChange={(e) => setSubsPrioritySearch(e.target.value)}
-                        placeholder="جستجوی سریع کانال برای تغییر جایگاه..."
-                        className="sb-field-sm pr-9 pl-8 w-full"
-                      />
-                      {subsPrioritySearch && (
-                        <button
-                          type="button"
-                          onClick={() => setSubsPrioritySearch("")}
-                          className="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3 hover:text-ink-1"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="flex flex-col gap-1.5 max-h-[380px] overflow-y-auto pr-0.5">
-                      {indexedSubs.map(({ sub, realIdx }) => {
-                        const isDragging = draggedSubId === sub.channelId;
-                        const isDragOver = dragOverSubId === sub.channelId && draggedSubId !== sub.channelId;
-                        const draftVal = rankDraftMap[sub.channelId];
-                        return (
-                          <div
-                            key={sub.channelId}
-                            draggable={!qLow}
-                            onDragStart={(e) => {
-                              setDraggedSubId(sub.channelId);
-                              e.dataTransfer.effectAllowed = "move";
-                              try { e.dataTransfer.setData("text/plain", sub.channelId); } catch {}
-                            }}
-                            onDragOver={(e) => {
-                              if (!draggedSubId || draggedSubId === sub.channelId) return;
-                              e.preventDefault();
-                              e.dataTransfer.dropEffect = "move";
-                              if (dragOverSubId !== sub.channelId) setDragOverSubId(sub.channelId);
-                            }}
-                            onDragLeave={() => {
-                              if (dragOverSubId === sub.channelId) setDragOverSubId(null);
-                            }}
-                            onDrop={(e) => {
-                              e.preventDefault();
-                              const srcId = draggedSubId || e.dataTransfer.getData("text/plain");
-                              setDraggedSubId(null);
-                              setDragOverSubId(null);
-                              if (srcId && srcId !== sub.channelId) {
-                                moveYouTubeSubscription(srcId, realIdx);
-                              }
-                            }}
-                            onDragEnd={() => {
-                              setDraggedSubId(null);
-                              setDragOverSubId(null);
-                            }}
-                            className={clsx(
-                              "flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl border transition",
-                              isDragOver
-                                ? "bg-accent-soft/80 border-accent ring-1 ring-accent/40"
-                                : sub.pinned
-                                ? "bg-surface-2/70 border-[#E5BC5E]/35"
-                                : "bg-app/75 border-line hover:border-line-strong",
-                              isDragging && "opacity-45 scale-[0.99]"
-                            )}
-                          >
-                            <div className="flex items-center gap-2 min-w-0 flex-1">
-                              <span
-                                title={qLow ? "برای کشیدن، فیلتر جستجو را پاک کنید" : "بکشید و رها کنید"}
-                                className={clsx(
-                                  "text-ink-3 shrink-0",
-                                  qLow ? "opacity-25" : "cursor-grab active:cursor-grabbing hover:text-ink-1"
-                                )}
-                              >
-                                <GripVertical className="w-4 h-4" />
-                              </span>
-
-                              {/* Editable Exact Rank Input (#1 .. #N) */}
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                dir="ltr"
-                                aria-label={`جایگاه کانال ${sub.name}`}
-                                title="عدد جایگاه جدید را بنویسید و Enter بزنید"
-                                value={draftVal !== undefined ? draftVal : String(realIdx + 1)}
-                                onFocus={(e) => {
-                                  setRankDraftMap((prev) => ({ ...prev, [sub.channelId]: String(realIdx + 1) }));
-                                  e.currentTarget.select();
-                                }}
-                                onChange={(e) => {
-                                  setRankDraftMap((prev) => ({ ...prev, [sub.channelId]: e.target.value }));
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") {
-                                    e.currentTarget.blur();
-                                  } else if (e.key === "Escape") {
-                                    setRankDraftMap((prev) => {
-                                      const copy = { ...prev };
-                                      delete copy[sub.channelId];
-                                      return copy;
-                                    });
-                                    e.currentTarget.blur();
-                                  }
-                                }}
-                                onBlur={(e) => commitRankJump(sub.channelId, e.target.value, realIdx)}
-                                className="w-10 h-7 rounded-lg bg-surface border border-line focus:border-accent text-center text-[11.5px] font-en font-bold tabular-nums text-ink-1 outline-none shrink-0"
-                              />
-
-                              <button
-                                type="button"
-                                onClick={() => openChannel(sub.channelId, true)}
-                                className="flex items-center gap-2 min-w-0 flex-1 text-right group"
-                              >
-                                <span className="w-7 h-7 rounded-full bg-surface-2 overflow-hidden flex items-center justify-center text-[11px] font-bold shrink-0">
-                                  {sub.avatar ? (
-                                    <img src={sub.avatar} alt="" className="w-full h-full object-cover" />
-                                  ) : (
-                                    sub.name.charAt(0).toUpperCase()
-                                  )}
-                                </span>
-                                <span className="text-xs font-bold text-ink-1 group-hover:text-accent truncate transition">
-                                  {sub.name}
-                                </span>
-                                {sub.hasNewContent && (
-                                  <span className="px-1.5 py-0.5 rounded-full bg-red-600/90 text-white text-[9px] font-bold shrink-0">
-                                    جدید
-                                  </span>
-                                )}
-                              </button>
-                            </div>
-
-                            <div className="flex items-center gap-1 shrink-0">
-                              <button
-                                type="button"
-                                title={sub.pinned ? "برداشتن سنجاق" : "سنجاق به بالای لیست"}
-                                onClick={() => toggleYouTubeSubscriptionPin(sub.channelId)}
-                                className={clsx(
-                                  "w-7 h-7 rounded-lg border inline-flex items-center justify-center transition",
-                                  sub.pinned
-                                    ? "bg-[#E5BC5E]/20 border-[#E5BC5E]/50 text-[#E5BC5E]"
-                                    : "bg-surface border-line text-ink-3 hover:text-ink-1 hover:bg-surface-2"
-                                )}
-                              >
-                                <Pin className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                title="انتقال به نفر اول (جایگاه ۱)"
-                                disabled={realIdx === 0}
-                                onClick={() => moveYouTubeSubscription(sub.channelId, 0)}
-                                className="w-7 h-7 rounded-lg bg-surface border border-line text-ink-2 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none transition"
-                              >
-                                <ChevronsUp className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                title="یک رتبه بالاتر"
-                                disabled={realIdx === 0}
-                                onClick={() => moveYouTubeSubscription(sub.channelId, realIdx - 1)}
-                                className="w-7 h-7 rounded-lg bg-surface border border-line text-ink-2 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none transition"
-                              >
-                                <ChevronUp className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                title="یک رتبه پایین‌تر"
-                                disabled={realIdx >= totalSubs - 1}
-                                onClick={() => moveYouTubeSubscription(sub.channelId, realIdx + 1)}
-                                className="w-7 h-7 rounded-lg bg-surface border border-line text-ink-2 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none transition"
-                              >
-                                <ChevronDown className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                      {indexedSubs.length === 0 && (
-                        <div className="py-6 text-center text-xs text-ink-3">کانالی با این نام در اشتراک‌های شما پیدا نشد.</div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })()}
+              {/* Floating 60fps Drag Ghost Pill following exact mouse cursor */}
+              {draggingSub && (
+                <div
+                  ref={dragGhostRef}
+                  style={{ left: 0, top: 0, willChange: "transform" }}
+                  className="fixed z-[90] pointer-events-none flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-elevated/95 backdrop-blur-md border border-accent shadow-[0_14px_34px_rgba(0,0,0,0.55)] ring-2 ring-accent/35"
+                >
+                  <span className="w-6 h-6 rounded-full bg-surface-2 overflow-hidden flex items-center justify-center text-[11px] font-bold">
+                    {draggingSub.avatar ? (
+                      <img src={draggingSub.avatar} alt="" className="w-full h-full object-cover" />
+                    ) : (
+                      draggingSub.name.charAt(0).toUpperCase()
+                    )}
+                  </span>
+                  <span className="text-xs font-bold text-ink-1">{draggingSub.name}</span>
+                </div>
+              )}
 
               {loadingSubs ? (
                 <div className="py-12 flex items-center justify-center gap-2 text-xs text-ink-3">
