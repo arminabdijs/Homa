@@ -4186,9 +4186,9 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           TOP YOUTUBE PRO STUDIO BAR (WITH BACK / FORWARD NAVIGATION!)
          ========================================================= */}
       <div className={clsx("flex flex-col gap-3", !active && "hidden")}>
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 xl:gap-3">
           {/* Right: Back/Forward + Brand + Scrollable Tabs */}
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             {/* Full Browser-Grade Back · Refresh · Forward Controls */}
             <div className="flex items-center gap-0.5 bg-surface border border-line rounded-full p-0.5 shrink-0">
               <button
@@ -4232,7 +4232,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
               <span className="w-8 h-8 rounded-xl bg-red-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition">
                 <Youtube className="w-5 h-5" />
               </span>
-              <span className="text-sm font-bold text-ink-1 tracking-tight hidden xl:inline">YouTube</span>
+              <span className="text-sm font-bold text-ink-1 tracking-tight hidden 2xl:inline">YouTube</span>
             </button>
 
             <nav className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 flex-1 min-w-0">
@@ -4251,7 +4251,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                   type="button"
                   onClick={() => navigateTab(id)}
                   className={clsx(
-                    "relative inline-flex items-center gap-1.5 h-9 px-3 rounded-full text-xs transition font-tnum whitespace-nowrap shrink-0",
+                    "relative inline-flex items-center gap-1.5 h-8.5 px-2.5 rounded-full text-[11.5px] sm:text-xs transition font-tnum whitespace-nowrap shrink-0",
                     page === id
                       ? "bg-surface-2 text-ink-1 font-bold border border-line-strong"
                       : "text-ink-2 hover:bg-surface-2/60 hover:text-ink-1"
@@ -4271,7 +4271,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           </div>
 
           {/* Left: Modern Glass Pill Search Bar (Pins smoothly to top-center on scroll!) */}
-          <div className="w-full lg:max-w-[440px] xl:max-w-[500px] h-11 shrink-0">
+          <div className="w-full xl:w-[290px] 2xl:w-[390px] h-10 sm:h-11 shrink-0">
             <div
               ref={searchBoxRef}
               style={
@@ -4301,7 +4301,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                   runSearch(picked);
                 }}
                 className={clsx(
-                  "group/search relative flex items-center h-11 rounded-full border transition-all duration-200",
+                  "group/search relative flex items-center h-10 sm:h-11 rounded-full border transition-all duration-200",
                   searchPinned && active
                     ? "bg-surface/98 border-line-strong/90 shadow-[0_14px_40px_rgba(0,0,0,0.58)] ring-1 ring-white/5"
                     : "bg-surface border-line hover:border-line-strong shadow-[0_2px_12px_rgba(0,0,0,0.18)]",
@@ -4433,7 +4433,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
            ========================================================= */}
         {page === "home" && (
           <div className="flex flex-col gap-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-surface border border-line">
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2.5 rounded-2xl bg-surface border border-line">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="w-8 h-8 rounded-full bg-accent-soft border border-accent-border text-accent flex items-center justify-center shrink-0">
                   {hasPersonalProfile ? <Sparkles className="w-4 h-4" /> : <Shuffle className="w-4 h-4" />}
@@ -4607,7 +4607,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                   const el = chipsScrollRef.current;
                   if (el) el.scrollBy({ left: Math.max(260, el.clientWidth * 0.65), behavior: "smooth" });
                 }}
-                className="w-8 h-8 rounded-full bg-surface hover:bg-surface-2 border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center shrink-0 transition"
+                className="hidden sm:inline-flex w-8 h-8 rounded-full bg-surface hover:bg-surface-2 border border-line text-ink-2 hover:text-ink-1 items-center justify-center shrink-0 transition"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -4618,7 +4618,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                     e.currentTarget.scrollLeft += e.deltaY;
                   }
                 }}
-                className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto sb-x-scroll scroll-smooth pb-1.5"
+                className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar scroll-smooth py-0.5"
               >
               {hasPersonalProfile ? (
                 <>
@@ -4771,7 +4771,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                   const el = chipsScrollRef.current;
                   if (el) el.scrollBy({ left: -Math.max(260, el.clientWidth * 0.65), behavior: "smooth" });
                 }}
-                className="w-8 h-8 rounded-full bg-surface hover:bg-surface-2 border border-line text-ink-2 hover:text-ink-1 inline-flex items-center justify-center shrink-0 transition"
+                className="hidden sm:inline-flex w-8 h-8 rounded-full bg-surface hover:bg-surface-2 border border-line text-ink-2 hover:text-ink-1 items-center justify-center shrink-0 transition"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -5094,7 +5094,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                 </div>
 
                 {/* Cohesive Single-Row Horizontal Scrollable Action Pill Strip (ZERO 3-Row Clutter, ZERO Orphan Copy Icon!) */}
-                <div className="flex items-center gap-2 overflow-x-auto sb-x-scroll sm:overflow-visible sm:flex-wrap pb-1 sm:pb-0 -mx-0.5 px-0.5">
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar sm:overflow-visible sm:flex-wrap py-0.5 sm:py-0 -mx-0.5 px-0.5">
                   <button
                     type="button"
                     onClick={() => toggleYouTubeLike({ ...watchItem, title: mergedTitle || watchItem.title, channel: mergedChannel })}

@@ -1336,7 +1336,7 @@ export function buildSubtitleFetchUrl(
   try {
     const u = new URL(baseTrackUrl);
     if (u.pathname === "/api/subtitles") {
-      u.searchParams.set("sv", "4");
+      u.searchParams.set("sv", "5");
       if (!forNativeTrack) {
         // Return extracted cues in 0.4-2.5s (NEVER stall 11s translating 10-hour videos synchronously in Worker!)
         // SmartMediaPlayer translates the exact current playback position progressively to fluent Persian in ~0.5s!
@@ -1362,7 +1362,7 @@ export async function fetchYouTubeCaptions(
 ): Promise<YouTubeSubtitleTrack[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
-  const ck = `captions17:${videoId}:${proxy}`;
+  const ck = `captions18:${videoId}:${proxy}`;
   const cached = cacheGet<YouTubeSubtitleTrack[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {
@@ -1452,7 +1452,7 @@ export interface SubtitleFetchResult {
 
 export async function fetchSubtitleCuesWithMeta(vttUrl: string): Promise<SubtitleFetchResult> {
   if (!vttUrl) return { cues: [], status: "empty" };
-  const ck = `vtt18:${vttUrl}`;
+  const ck = `vtt19:${vttUrl}`;
   const cached = cacheGet<SubtitleFetchResult>(ck);
   if (cached && (cached.cues.length > 0 || cached.status === "music-only")) return cached;
   try {
@@ -1492,13 +1492,14 @@ export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> 
 
 export async function fetchDirectFallbackSubtitles(
   videoId: string,
-  translateLang: string,
-  userProxyUrl?: string
+  _translateLang: string,
+  userProxyUrl?: string,
+  fresh = false
 ): Promise<SubtitleCue[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
-  const tlangParam = translateLang && translateLang !== "off" ? `&tlang=${encodeURIComponent(translateLang)}` : "";
-  return await fetchSubtitleCues(`${proxy}/api/subtitles?vid=${encodeURIComponent(videoId)}&sv=4&raw=1`);
+  const freshParam = fresh ? `&fresh=1&r=${Date.now()}` : "";
+  return await fetchSubtitleCues(`${proxy}/api/subtitles?vid=${encodeURIComponent(videoId)}&sv=5&raw=1${freshParam}`);
 }
 
 function normalizeSubMarkerDigits(s: string): string {

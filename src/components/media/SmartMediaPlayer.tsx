@@ -178,14 +178,14 @@ function loadSavedSubBg(): SubtitleBgStyle {
   return "youtube";
 }
 
-const QUALITY_LOCK_KEY = "sb_yt_quality_lock_v1";
+const QUALITY_LOCK_KEY = "sb_yt_quality_lock_v2";
 
 function loadSavedQualityLock(): QualityLockMode {
   try {
     const v = localStorage.getItem(QUALITY_LOCK_KEY);
     if (v === "1080" || v === "720" || v === "480" || v === "360" || v === "auto") return v;
   } catch {}
-  return "1080";
+  return "auto";
 }
 
 const QUALITY_LOCK_OPTIONS: Array<{ mode: QualityLockMode; label: string; shortLabel: string; embedCode: string; height: number }> = [
@@ -301,11 +301,8 @@ function appendHlsQualityParam(rawUrl: string, lockMode: QualityLockMode): strin
     const u = new URL(rawUrl, window.location.origin);
     u.searchParams.delete("targetH");
     u.searchParams.delete("maxH");
-    if (lockMode === "auto") {
-      u.searchParams.set("maxH", "1080");
-    } else {
-      u.searchParams.set("targetH", String(qualityLockToMaxHeight(lockMode)));
-    }
+    // Always keep <=targetH ladder via `maxH` so segment #1 starts in ~0.4s without stalling!
+    u.searchParams.set("maxH", String(qualityLockToMaxHeight(lockMode)));
     return u.toString();
   } catch {
     return rawUrl;
@@ -2172,20 +2169,26 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           return;
         }
 
-        // Fast Browser-IP Fallback across all 13 Invidious/Piped mirrors
-        if (item.videoId) {
+        // Parallel Zero-Intermittent Recovery: race fresh cache-bypassed Worker extraction + Browser-IP mirrors simultaneously!
+        if (item.videoId && !cancelled) {
           let fbCues: SubtitleCue[] = [];
           let fbOrig: SubtitleCue[] = [];
           let fbCode = "";
-          if (!effectiveSubtitleUrl.includes("vid=") && !cancelled) {
-            fbCues = await fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl);
-          }
-          if (!fbCues.length && !cancelled) {
-            const br = await fetchBrowserDirectSubtitles(item.videoId, translateLang, ytProxyUrl);
-            fbCues = br.cues;
-            fbOrig = br.origCues;
-            fbCode = br.code || "";
-          }
+          try {
+            const winFb = await Promise.any([
+              fetchBrowserDirectSubtitles(item.videoId, translateLang, ytProxyUrl).then((br) => {
+                if (!br.cues.length) throw new Error("0 br");
+                return { cues: br.cues, origCues: br.origCues, code: br.code || "" };
+              }),
+              fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl, true).then((wc) => {
+                if (!wc.length) throw new Error("0 fresh worker");
+                return { cues: wc, origCues: [] as SubtitleCue[], code: activeSubtitleTrack?.code || "" };
+              }),
+            ]);
+            fbCues = winFb.cues;
+            fbOrig = winFb.origCues;
+            fbCode = winFb.code;
+          } catch {}
           if (cancelled) return;
           if (fbCues.length > 0) {
             rawLocalSubCuesRef.current = { vid: item.videoId, cues: fbCues, code: fbCode || "auto" };
@@ -2254,7 +2257,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     warmIframeVidRef.current = item.videoId;
     const shouldStartMuted = Boolean(bootInStandby || muted);
     embedStartedMutedRef.current = Boolean(muted);
-    const vqParam = qualityLockRef.current !== "auto" ? qualityLockToEmbedCode(qualityLockRef.current) : undefined;
+    const vqParam = undefined;
     const ccLang = translateLang && translateLang !== "off" ? translateLang : "fa";
     const base = buildDirectEmbedUrl(
       item.videoId,
@@ -2453,7 +2456,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (mpPlaybackRate && mpPlaybackRate !== 1) {
           sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
         }
-        applyEmbedQualityLock();
         // Clean Non-Interruptive Autoplay Nudge:
         // Lets URL `autoplay=1` enter BUFFERING (3) / PLAYING (1) naturally without interrupting DASH seek!
         // Only fires a single nudge if player is still strictly idle (-1 / 5 / 2).
@@ -2531,8 +2533,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           stopBuffering();
           if (bufUnstickTimerRef.current) { window.clearTimeout(bufUnstickTimerRef.current); bufUnstickTimerRef.current = null; }
           killYtNativeCaptions();
-          applyEmbedQualityLock();
-          window.setTimeout(() => { killYtNativeCaptions(); applyEmbedQualityLock(); }, 1200);
+          window.setTimeout(() => { killYtNativeCaptions(); applyEmbedQualityLock(); }, 1600);
           window.setTimeout(killYtNativeCaptions, 3000);
           if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
           if (autoplayMuteDelayRef.current) { window.clearTimeout(autoplayMuteDelayRef.current); autoplayMuteDelayRef.current = null; }
@@ -2619,7 +2620,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             const bufferedSecNowSt = lastLoadedFracLocal > 0 && effMainDurNow > 0 ? lastLoadedFracLocal * effMainDurNow : 0;
             const explicitZeroLoadNow =
               lastLoadedFracLocal >= 0 && lastLoadedFracLocal <= 0.000001 && bufferedSecNowSt < 0.2 && effMainDurNow <= 120;
-            if (confirmedMainVidLocal && curTimeRef.current >= 0.55) {
+            if (confirmedMainVidLocal && curTimeRef.current >= 0.22) {
               markRealVideoStarted();
             } else if (!explicitZeroLoadNow) {
               window.setTimeout(() => {
@@ -2631,7 +2632,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   confirmedMainVidLocal = true;
                   markRealVideoStarted();
                 }
-              }, 480);
+              }, 260);
             }
           }
         } else if (st === 2) {
@@ -3123,7 +3124,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 reportedCur - lastPlayingCurLocal < 3.5;
               lastPlayingCurLocal = reportedCur;
               playingConfirmedTicks++;
-              if ((smoothAdvance && reportedCur >= 0.45) || (validResumePos && reportedCur >= 0.55) || playingConfirmedTicks >= 3) {
+              if ((smoothAdvance && reportedCur >= 0.18) || (validResumePos && reportedCur >= 0.25) || playingConfirmedTicks >= 2) {
                 confirmedMainVidLocal = true;
                 setStalledBlackScreen(false);
                 markRealVideoStarted();
@@ -3270,9 +3271,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (bestIdx >= 0) {
             hls.autoLevelCapping = bestIdx;
             if (curLockMode !== "auto") {
-              hls.currentLevel = bestIdx;
+              // Start immediately on fast ABR segment #1, then lock smoothly to `nextLevel`!
               hls.nextLevel = bestIdx;
-              hls.loadLevel = bestIdx;
             }
             const lv = (data.levels || [])[bestIdx];
             if (lv?.height) setCurrentQualityLabel(`${classifyResolutionTier(lv.width, lv.height)}p`);
