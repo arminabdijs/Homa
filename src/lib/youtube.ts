@@ -24,6 +24,7 @@ export interface YouTubeVideoCard {
   thumbnail: string;
   views?: number;
   uploadedText?: string;
+  publishedAt?: number;
   shortDescription?: string;
 }
 
@@ -649,6 +650,124 @@ export async function fetchYouTubeOAuthPlaylistItems(
     return out;
   }
 }
+
+async function sendYouTubeOAuthAction(
+  accessToken: string,
+  payload: YouTubeWriteActionPayload,
+  userProxyUrl?: string
+): Promise<{ ok: boolean; playlistId?: string }> {
+  try {
+    if (payload.action === "like" || payload.action === "unlike") {
+      const rating = payload.action === "like" ? "like" : "none";
+      await ytOAuthFetch(
+        `videos/rate?id=${encodeURIComponent(payload.videoId)}&rating=${rating}`,
+        accessToken,
+        userProxyUrl,
+        { method: "POST" }
+      );
+      return { ok: true };
+    }
+    if (payload.action === "subscribe") {
+      await ytOAuthFetch("subscriptions?part=snippet", accessToken, userProxyUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          snippet: { resourceId: { kind: "youtube#channel", channelId: payload.channelId } },
+        }),
+      });
+      return { ok: true };
+    }
+    if (payload.action === "unsubscribe") {
+      const list = await ytOAuthFetch<{ items?: Array<{ id?: string }> }>(
+        `subscriptions?part=id&mine=true&forChannelId=${encodeURIComponent(payload.channelId)}`,
+        accessToken,
+        userProxyUrl
+      );
+      const subId = list.items?.[0]?.id;
+      if (subId) {
+        await ytOAuthFetch(`subscriptions?id=${encodeURIComponent(subId)}`, accessToken, userProxyUrl, {
+          method: "DELETE",
+        });
+        return { ok: true };
+      }
+      return { ok: false };
+    }
+    if (payload.action === "playlist_add") {
+      await ytOAuthFetch("playlistItems?part=snippet", accessToken, userProxyUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          snippet: {
+            playlistId: payload.playlistId,
+            resourceId: { kind: "youtube#video", videoId: payload.videoId },
+          },
+        }),
+      });
+      return { ok: true };
+    }
+    if (payload.action === "playlist_create") {
+      const created = await ytOAuthFetch<{ id?: string }>("playlists?part=snippet,status", accessToken, userProxyUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          snippet: { title: payload.title },
+          status: { privacyStatus: (payload.privacy || "PRIVATE").toLowerCase() },
+        }),
+      });
+      const newPid = created.id || "";
+      if (newPid && payload.videoIds?.length) {
+        for (const vid of payload.videoIds.slice(0, 20)) {
+          await ytOAuthFetch("playlistItems?part=snippet", accessToken, userProxyUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              snippet: { playlistId: newPid, resourceId: { kind: "youtube#video", videoId: vid } },
+            }),
+          }).catch(() => {});
+        }
+      }
+      return { ok: Boolean(newPid), playlistId: newPid };
+    }
+  } catch {}
+  return { ok: false };
+}
+
+const inflightJsonMap = new Map<string, Promise<unknown>>();
+
+async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T> {
+  const existing = inflightJsonMap.get(url);
+  if (existing) return existing as Promise<T>;
+
+  const reqPromise = (async () => {
+    const ctrl = new AbortController();
+    const id = window.setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      // Pure header-free GET -> CORS Simple Request (ZERO OPTIONS preflight -> 2x faster TTFB!)
+      const res = await fetch(url, { signal: ctrl.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()) as T;
+    } finally {
+      window.clearTimeout(id);
+      inflightJsonMap.delete(url);
+    }
+  })();
+
+  inflightJsonMap.set(url, reqPromise);
+  return reqPromise;
+}
+
+function extractVideoIdFromPipedUrl(urlPath?: string): string {
+  if (!urlPath) return "";
+  const m = urlPath.match(/[?&]v=([a-zA-Z0-9_-]{11})/) || urlPath.match(/\/([a-zA-Z0-9_-]{11})$/);
+  return m ? m[1] : "";
+}
+
+function extractChannelIdFromUrl(urlPath?: string): string {
+  if (!urlPath) return "";
+  const m = urlPath.match(/\/channel\/([a-zA-Z0-9_-]+)/);
+  return m ? m[1] : "";
+}
+
 
 export function formatVideosCountFa(raw?: string): string {
   const s = String(raw || "").trim();
@@ -1894,7 +2013,7 @@ export async function fetchSubscriptionsBatchFeed(
   try {
     const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[] }>(
       `${proxy}/api/subs-feed?ids=${encodeURIComponent(clean.join(","))}`,
-      5500
+      6500
     );
     const items = Array.isArray(d?.items) ? d.items : [];
     if (items.length > 0) cacheSet(ck, items, 3 * 60 * 1000);
@@ -2344,7 +2463,7 @@ export async function fetchYouTubeChannel(
       }).toString();
       const d = await fetchJsonTimeout<YouTubeChannelPage>(
         `${proxy}/api/channel/${encodeURIComponent(channelId)}?${qs}`,
-        7500
+        9000
       );
       if (d && (d.name || Array.isArray(d.videos) || Array.isArray(d.playlists) || Array.isArray(d.shorts) || Array.isArray(d.live))) {
         const hasAnyContent =
@@ -2431,7 +2550,7 @@ export async function fetchYouTubePlaylistItems(
 
   const now = Date.now();
 
-  // 1. FAST PATH FIRST (~250ms): Cloudflare Worker parallel race + full continuation pagination (100, 200, 500, 1000+ videos!)
+  // 1. FAST PATH FIRST (~250ms): Cloudflare Worker parallel race + full continuation pagination
   if (proxy && !isOAuthCont) {
     try {
       const qsObj = new URLSearchParams();
@@ -2471,7 +2590,7 @@ export async function fetchYouTubePlaylistItems(
     } catch {}
   }
 
-  // 2. Fallback for PRIVATE personal playlists via Official YouTube Data API v3 OAuth (up to 5 pages = 250 per chunk + continuation!)
+  // 2. Fallback for PRIVATE personal playlists via Official YouTube Data API v3 OAuth (250/chunk + continuation!)
   if (!playlistId.startsWith("RD")) {
     try {
       const oauthTok = await getYouTubeAccessToken(false).catch(() => null);

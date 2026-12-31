@@ -102,7 +102,6 @@ export interface YouTubeSubscription {
   newCount?: number;
   lastCheckedAt?: number;
   priorityOrder?: number;
-  pinned?: boolean;
 }
 
 export interface MediaPlaylist {

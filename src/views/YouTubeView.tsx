@@ -38,7 +38,6 @@ import {
   RefreshCw,
   Search,
   Shuffle,
-  SlidersHorizontal,
   Sparkles,
   StickyNote,
   ThumbsUp,
@@ -82,7 +81,6 @@ import {
   searchYouTubeFull,
   videoCardToMediaItem,
   YOUTUBE_CATEGORIES,
-  YOUTUBE_REGIONS,
   type ResolvedYouTubeStream,
   type YouTubeChannelCard,
   type YouTubeChannelPage,
@@ -1301,7 +1299,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const navIdCounterRef = useRef(3);
 
   const [page, setPage] = useState<YtPage>(() => initialHashRef.current?.page || "home");
-  const [region, setRegion] = useState<string>(() => localStorage.getItem("sb_yt_region") || "US");
+  const [region] = useState<string>(() => localStorage.getItem("sb_yt_region") || "US");
   const [activeChipId, setActiveChipId] = useState<string>("auto");
   const [activeFeedMode, setActiveFeedMode] = useState<ActiveFeedMode>({ kind: "for-you" });
   const [feedContinuation, setFeedContinuation] = useState<string>("");
@@ -1361,7 +1359,12 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const [showSearchFilters, setShowSearchFilters] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [activeSugIdx, setActiveSugIdx] = useState(-1);
+  const [searchPinned, setSearchPinned] = useState(false);
+  const [pinnedRect, setPinnedRect] = useState<{ top: number; left: number; width: number }>({ top: 78, left: 0, width: 0 });
   const searchBoxRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const homeMixesScrollRef = useRef<HTMLDivElement>(null);
   const chipsScrollRef = useRef<HTMLDivElement>(null);
 
@@ -1444,6 +1447,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const [channelSearchResults, setChannelSearchResults] = useState<YouTubeVideoCard[] | null>(null);
   const [channelSearchPlaylists, setChannelSearchPlaylists] = useState<YouTubePlaylistCard[]>([]);
   const [channelSearchContinuation, setChannelSearchContinuation] = useState<string>("");
+  const channelReqIdRef = useRef<number>(0);
   const [loadingChannel, setLoadingChannel] = useState(false);
   const [loadingChannelTab, setLoadingChannelTab] = useState(false);
   const [loadingMoreChannel, setLoadingMoreChannel] = useState(false);
@@ -1451,7 +1455,9 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   // Subscriptions Feed + Infinite Scroll Continuations
   const [subsFeed, setSubsFeed] = useState<YouTubeVideoCard[]>([]);
   const [subsContMap, setSubsContMap] = useState<Array<{ channelId: string; token: string }>>([]);
-  const [subsNextOffset, setSubsNextOffset] = useState<number>(0);
+  const [subsVisibleCount, setSubsVisibleCount] = useState<number>(36);
+  const [subsHydratingAll, setSubsHydratingAll] = useState<boolean>(false);
+  const [subsDeepLoaded, setSubsDeepLoaded] = useState<boolean>(false);
   const [subsExpanded, setSubsExpanded] = useState<boolean>(false);
   const [draggingSub, setDraggingSub] = useState<{ channelId: string; name: string; avatar?: string } | null>(null);
   const [liveSubOrder, setLiveSubOrder] = useState<string[] | null>(null);
@@ -1463,11 +1469,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const [loadingMoreSubs, setLoadingMoreSubs] = useState(false);
   const [subsRefreshTick, setSubsRefreshTick] = useState(0);
 
-  // Relay Settings
-  const [showEnginePanel, setShowEnginePanel] = useState(false);
-  const [proxyDraft, setProxyDraft] = useState(() => data.settings.ytProxyUrl || "");
 
-  const effectiveProxy = getEffectiveProxyUrl(data.settings.ytProxyUrl);
   const ytMode: YouTubeEngineMode = data.settings.ytMode || "direct";
   const activeAccountName = universalUser?.displayName || googleProfile?.name || data.settings.displayName || "";
   const watchProgressMap = data.youtubeWatchProgress || {};
@@ -2048,11 +2050,95 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     const onDocClick = (e: MouseEvent) => {
       if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
         setShowSuggestions(false);
+        setActiveSugIdx(-1);
       }
     };
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
   }, []);
+
+  // Pin search box as a sleek floating top bar when user scrolls down inside `#sb-main-scroll`
+  useEffect(() => {
+    if (!active) {
+      setSearchPinned(false);
+      return;
+    }
+    const mainEl = document.getElementById("sb-main-scroll");
+    if (!mainEl) return;
+
+    const syncRect = () => {
+      const r = mainEl.getBoundingClientRect();
+      setPinnedRect((prev) =>
+        Math.abs(prev.top - r.top) > 1 || Math.abs(prev.left - r.left) > 1 || Math.abs(prev.width - r.width) > 1
+          ? { top: r.top, left: r.left, width: r.width }
+          : prev
+      );
+    };
+
+    const syncPin = () => {
+      if (document.fullscreenElement) {
+        setSearchPinned(false);
+        return;
+      }
+      const st = mainEl.scrollTop;
+      setSearchPinned((prev) => {
+        if (!prev && st > 125) {
+          syncRect();
+          return true;
+        }
+        if (prev && st < 85) {
+          return false;
+        }
+        return prev;
+      });
+    };
+
+    syncRect();
+    syncPin();
+
+    let rafId: number | null = null;
+    const onScroll = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        syncPin();
+      });
+    };
+
+    mainEl.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", syncRect);
+    document.addEventListener("fullscreenchange", syncPin);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(syncRect);
+      ro.observe(mainEl);
+    }
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      mainEl.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", syncRect);
+      document.removeEventListener("fullscreenchange", syncPin);
+      ro?.disconnect();
+    };
+  }, [active, page]);
+
+  // Press `/` anywhere in YouTube tab (outside inputs) to jump straight into the search box
+  useEffect(() => {
+    if (!active) return;
+    const onSlashKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      const tag = (t?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || t?.isContentEditable) return;
+      e.preventDefault();
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    };
+    window.addEventListener("keydown", onSlashKey);
+    return () => window.removeEventListener("keydown", onSlashKey);
+  }, [active]);
 
   // Debounced live autocomplete
   useEffect(() => {
@@ -2064,6 +2150,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     const id = window.setTimeout(async () => {
       const list = await fetchSearchSuggestions(trimmed, data.settings.ytProxyUrl);
       setSuggestions(list);
+      setActiveSugIdx(-1);
     }, 180);
     return () => window.clearTimeout(id);
   }, [query, data.settings.ytProxyUrl]);
@@ -2430,27 +2517,101 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     };
   }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, preCommentsToken, loadingWatchMeta, data.settings.ytProxyUrl, watchStartedVid]);
 
-  // Complete Priority-Ordered Subscriptions Feed (streams ALL subscribed channels in 24-channel RSS waves following user's exact priority!)
+  // Complete Global Newest-to-Oldest Subscriptions Feed across ALL subscribed channels!
+  // - Wave 1 (first 24 channels) paints in ~250ms so user sees newest videos immediately
+  // - Remaining batches (all up to 144 subscriptions) stream in background & globally merge-sort by exact `publishedAt` descending!
   useEffect(() => {
     if (page !== "subscriptions" || !data.youtubeSubscriptions.length) return;
     let cancelled = false;
     setLoadingSubs(true);
-    const firstBatchSize = 24;
-    const subIds = data.youtubeSubscriptions.slice(0, firstBatchSize).map((s) => s.channelId);
-    fetchSubscriptionsBatchFeed(subIds, data.settings.ytProxyUrl, subsRefreshTick > 0)
-      .then(async (fastItems) => {
-        if (cancelled) return;
-        if (fastItems.length > 0) {
-          setSubsFeed(fastItems);
-          setSubsNextOffset(Math.min(firstBatchSize, data.youtubeSubscriptions.length));
-          setSubsContMap([]);
-          return;
+    setSubsVisibleCount(36);
+    setSubsDeepLoaded(false);
+    setSubsContMap([]);
+
+    const allSubIds = data.youtubeSubscriptions
+      .map((s) => s.channelId)
+      .filter((c) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(c))
+      .slice(0, 144);
+    const chunks: string[][] = [];
+    for (let i = 0; i < allSubIds.length; i += 24) {
+      chunks.push(allSubIds.slice(i, i + 24));
+    }
+
+    const enrichAndSortSubs = (lists: YouTubeVideoCard[][]): YouTubeVideoCard[] => {
+      const byVid = new Map<string, YouTubeVideoCard>();
+      for (const list of lists) {
+        for (const rawV of list) {
+          if (!rawV?.videoId) continue;
+          const subMeta = rawV.channelId ? subById.get(rawV.channelId) : undefined;
+          const enriched: YouTubeVideoCard = {
+            ...rawV,
+            channelAvatar: rawV.channelAvatar || subMeta?.avatar || "",
+            channelVerified: rawV.channelVerified || Boolean(subMeta?.verified),
+            channel: rawV.channel || subMeta?.name || "",
+          };
+          const prev = byVid.get(rawV.videoId);
+          if (!prev || (enriched.publishedAt || 0) > (prev.publishedAt || 0)) {
+            byVid.set(rawV.videoId, enriched);
+          }
         }
+      }
+      const arr = Array.from(byVid.values());
+      arr.sort((a, b) => {
+        const diff = (Number(b.publishedAt) || 0) - (Number(a.publishedAt) || 0);
+        if (diff !== 0) return diff;
+        return String(b.uploadedText || "").localeCompare(String(a.uploadedText || ""));
+      });
+      return arr;
+    };
+
+    const run = async () => {
+      const forceFresh = subsRefreshTick > 0;
+      const collected: YouTubeVideoCard[][] = [];
+      try {
+        if (chunks.length > 0) {
+          const firstItems = await fetchSubscriptionsBatchFeed(chunks[0], data.settings.ytProxyUrl, forceFresh);
+          if (cancelled) return;
+          if (firstItems.length > 0) {
+            collected.push(firstItems);
+            setSubsFeed(enrichAndSortSubs(collected));
+            setLoadingSubs(false);
+
+            // Stream ALL remaining subscription batches (25..144) in gentle waves of 2 and globally re-sort newest -> oldest!
+            if (chunks.length > 1) {
+              setSubsHydratingAll(true);
+              try {
+                for (let c = 1; c < chunks.length; c += 2) {
+                  if (cancelled) return;
+                  const wave = chunks.slice(c, c + 2);
+                  const resWave = await Promise.all(
+                    wave.map((ids) => fetchSubscriptionsBatchFeed(ids, data.settings.ytProxyUrl, forceFresh).catch(() => []))
+                  );
+                  if (cancelled) return;
+                  let addedAny = false;
+                  for (const list of resWave) {
+                    if (list.length > 0) {
+                      collected.push(list);
+                      addedAny = true;
+                    }
+                  }
+                  if (addedAny) {
+                    setSubsFeed(enrichAndSortSubs(collected));
+                  }
+                }
+              } finally {
+                if (!cancelled) setSubsHydratingAll(false);
+              }
+            }
+            return;
+          }
+        }
+
+        // Fallback if RSS failed completely: InnerTube channel browse across top 10 channels
         const settled = await Promise.allSettled(
           data.youtubeSubscriptions.slice(0, 10).map((sub) =>
             fetchYouTubeChannel(sub.channelId, data.settings.ytProxyUrl, {
               tab: "videos",
-              bypassCache: subsRefreshTick > 0,
+              bypassCache: forceFresh,
             }).then((ch) => ({ channelId: sub.channelId, ch }))
           )
         );
@@ -2478,35 +2639,82 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           }
         }
         setSubsFeed(interleaved);
-        setSubsNextOffset(Math.min(10, data.youtubeSubscriptions.length));
         setSubsContMap(nextConts);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingSubs(false);
-      });
+        setSubsDeepLoaded(true);
+      } finally {
+        if (!cancelled) {
+          setLoadingSubs(false);
+          setSubsHydratingAll(false);
+        }
+      }
+    };
+
+    void run();
     return () => { cancelled = true; };
   }, [page, subIdsSignature, data.settings.ytProxyUrl, subsRefreshTick]);
 
+  // Passive-safe native horizontal mouse-wheel scrolling on 1-row subscriptions strip (ZERO Chrome passive-listener warnings!)
+  useEffect(() => {
+    const el = subsStripRef.current;
+    if (!el || page !== "subscriptions" || subsExpanded) return;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 2) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [page, subsExpanded, data.youtubeSubscriptions.length]);
+
   const loadMoreSubscriptionsFeed = useCallback(async () => {
-    const hasMoreRssChannels = subsNextOffset < data.youtubeSubscriptions.length;
-    if (loadingMoreSubs || (!hasMoreRssChannels && !subsContMap.length)) return;
-    setLoadingMoreSubs(true);
-    try {
-      if (hasMoreRssChannels) {
-        const nextSlice = data.youtubeSubscriptions.slice(subsNextOffset, subsNextOffset + 24);
-        const nextIds = nextSlice.map((s) => s.channelId);
-        const nextEnd = Math.min(subsNextOffset + nextSlice.length, data.youtubeSubscriptions.length);
-        const moreItems = await fetchSubscriptionsBatchFeed(nextIds, data.settings.ytProxyUrl, false);
-        if (moreItems.length > 0) {
+    if (loadingMoreSubs) return;
+    // 1. First reveal more from the already globally-sorted Newest->Oldest RSS feed (0ms instant!)
+    if (subsVisibleCount < subsFeed.length) {
+      setSubsVisibleCount((c) => c + 36);
+      return;
+    }
+    // 2. If all RSS items are shown and deeper channel history hasn't been fetched yet, fetch older videos via InnerTube!
+    if (!subsDeepLoaded && data.youtubeSubscriptions.length > 0) {
+      setLoadingMoreSubs(true);
+      try {
+        const settled = await Promise.allSettled(
+          data.youtubeSubscriptions.slice(0, 8).map((sub) =>
+            fetchYouTubeChannel(sub.channelId, data.settings.ytProxyUrl, { tab: "videos" }).then((ch) => ({
+              channelId: sub.channelId,
+              ch,
+            }))
+          )
+        );
+        const extraVids: YouTubeVideoCard[] = [];
+        const nextConts: Array<{ channelId: string; token: string }> = [];
+        for (const r of settled) {
+          if (r.status === "fulfilled" && r.value.ch?.videos?.length) {
+            extraVids.push(...r.value.ch.videos);
+            if (r.value.ch.videosContinuation) {
+              nextConts.push({ channelId: r.value.channelId, token: r.value.ch.videosContinuation });
+            }
+          }
+        }
+        if (extraVids.length) {
           setSubsFeed((prev) => {
             const seen = new Set(prev.map((x) => x.videoId));
-            return [...prev, ...moreItems.filter((x) => !seen.has(x.videoId))];
+            return [...prev, ...extraVids.filter((x) => !seen.has(x.videoId))];
           });
+          setSubsVisibleCount((c) => c + 36);
         }
-        setSubsNextOffset(nextEnd);
-        return;
+        setSubsContMap(nextConts);
+        setSubsDeepLoaded(true);
+      } finally {
+        setLoadingMoreSubs(false);
       }
-
+      return;
+    }
+    // 3. Continue deeper InnerTube channel pagination
+    if (!subsContMap.length) return;
+    setLoadingMoreSubs(true);
+    try {
       const batch = subsContMap.slice(0, 5);
       const rest = subsContMap.slice(5);
       const settled = await Promise.allSettled(
@@ -2532,12 +2740,13 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           const seen = new Set(prev.map((x) => x.videoId));
           return [...prev, ...newVideos.filter((x) => !seen.has(x.videoId))];
         });
+        setSubsVisibleCount((c) => c + 36);
       }
       setSubsContMap(updatedConts);
     } finally {
       setLoadingMoreSubs(false);
     }
-  }, [loadingMoreSubs, subsNextOffset, data.youtubeSubscriptions, subsContMap, data.settings.ytProxyUrl]);
+  }, [loadingMoreSubs, subsVisibleCount, subsFeed.length, subsDeepLoaded, data.youtubeSubscriptions, subsContMap, data.settings.ytProxyUrl]);
 
   // Ordered subscriptions list (uses live preview order while dragging with mouse!)
   const displayedSubscriptions = useMemo(() => {
@@ -2559,14 +2768,13 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     return out;
   }, [data.youtubeSubscriptions, liveSubOrder]);
 
-  // Direct Mouse Drag-and-Drop on subscription pills (60fps floating ghost + live swap + edge auto-scroll!)
+  // Direct 60fps Mouse Drag-and-Drop on subscription pills (9px crisp click threshold + live swap + horizontal/vertical edge auto-scroll!)
   const handleSubChipPointerDown = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>, sub: { channelId: string; name: string; avatar?: string }) => {
       if (e.button !== 0 || e.pointerType === "touch") return;
       const startX = e.clientX;
       const startY = e.clientY;
       const initialOrder = (data.youtubeSubscriptions || []).map((s) => s.channelId);
-      const initialTopSig = initialOrder.slice(0, 24).join(",");
       let active = false;
       let curX = startX;
       let curY = startY;
@@ -2596,7 +2804,6 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
             targetCid = cid;
             break;
           }
-          // Same-row fallback if pointer is slightly in the gap between chips
           if (y >= r.top - 16 && y <= r.bottom + 16) {
             const cx = (r.left + r.right) / 2;
             const d = Math.abs(x - cx);
@@ -2632,17 +2839,29 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           return;
         }
         const container = subsStripRef.current;
-        if (container && container.scrollWidth > container.clientWidth + 4) {
+        if (container) {
           const r = container.getBoundingClientRect();
-          const edge = 64;
-          if (curX < r.left + edge) {
-            const ratio = Math.min(1, (r.left + edge - curX) / edge);
-            container.scrollLeft -= Math.max(4, Math.round(ratio * 16));
-            hitTestAndReorder(curX, curY);
-          } else if (curX > r.right - edge) {
-            const ratio = Math.min(1, (curX - (r.right - edge)) / edge);
-            container.scrollLeft += Math.max(4, Math.round(ratio * 16));
-            hitTestAndReorder(curX, curY);
+          if (container.scrollWidth > container.clientWidth + 4) {
+            const edge = 64;
+            if (curX < r.left + edge) {
+              const ratio = Math.min(1, (r.left + edge - curX) / edge);
+              container.scrollLeft -= Math.max(4, Math.round(ratio * 16));
+              hitTestAndReorder(curX, curY);
+            } else if (curX > r.right - edge) {
+              const ratio = Math.min(1, (curX - (r.right - edge)) / edge);
+              container.scrollLeft += Math.max(4, Math.round(ratio * 16));
+              hitTestAndReorder(curX, curY);
+            }
+          }
+          if (container.scrollHeight > container.clientHeight + 4) {
+            const vEdge = 42;
+            if (curY < r.top + vEdge) {
+              container.scrollTop -= 8;
+              hitTestAndReorder(curX, curY);
+            } else if (curY > r.bottom - vEdge) {
+              container.scrollTop += 8;
+              hitTestAndReorder(curX, curY);
+            }
           }
         }
         scrollRaf = window.requestAnimationFrame(stepEdgeScroll);
@@ -2652,7 +2871,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         curX = mv.clientX;
         curY = mv.clientY;
         if (!active) {
-          if (Math.hypot(curX - startX, curY - startY) < 6) return;
+          if (Math.hypot(curX - startX, curY - startY) < 9) return;
           active = true;
           liveSubOrderRef.current = initialOrder;
           setLiveSubOrder(initialOrder);
@@ -2684,9 +2903,6 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           setLiveSubOrder(null);
           if (finalOrder && finalOrder.join(",") !== initialOrder.join(",")) {
             reorderYouTubeSubscriptions(finalOrder);
-            if (finalOrder.slice(0, 24).join(",") !== initialTopSig) {
-              setSubsRefreshTick((t) => t + 1);
-            }
           }
         }
       };
@@ -2789,8 +3005,9 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   );
 
   const openChannel = useCallback(
-    async (channelId?: string, pushHistory = true) => {
+    async (channelId?: string, pushHistory = true, bypassCache = false) => {
       if (!channelId) return;
+      const reqId = ++channelReqIdRef.current;
       setPage("channel");
       if (pushHistory) pushNavEntry({ page: "channel", channelId });
       setChannelTab("videos");
@@ -2803,7 +3020,13 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       setChannelData(null);
       scrollMainToTop();
       try {
-        const ch = await fetchYouTubeChannel(channelId, data.settings.ytProxyUrl, { tab: "videos", sort: "latest" });
+        // Fetch COMPLETE channel info (Banner, Avatar, Subscribers, Description, Videos, Playlists & Shorts in parallel!)
+        const ch = await fetchYouTubeChannel(channelId, data.settings.ytProxyUrl, {
+          tab: "all",
+          sort: "latest",
+          bypassCache,
+        });
+        if (channelReqIdRef.current !== reqId) return;
         if (ch) {
           setChannelData(ch);
           syncYouTubeWatchedCards(ch.videos || [], false);
@@ -2813,10 +3036,10 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           addToast("اطلاعات این کانال دریافت نشد.", { type: "warn" });
         }
       } finally {
-        setLoadingChannel(false);
+        if (channelReqIdRef.current === reqId) setLoadingChannel(false);
       }
     },
-    [data.settings.ytProxyUrl, markSubscriptionSeen, addToast, pushNavEntry]
+    [data.settings.ytProxyUrl, markSubscriptionSeen, addToast, pushNavEntry, syncYouTubeWatchedCards]
   );
 
   const switchChannelTab = async (nextTab: ChannelSubTab) => {
@@ -3161,7 +3384,6 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     }
   }, [ytQueue?.playlistId, ytQueue?.continuation, loadingMoreQueue, data.settings.ytProxyUrl]);
 
-  // Automatically fetch next playlist page when user is within the last 10 videos of a large playlist!
   useEffect(() => {
     if (!ytQueue?.continuation || loadingMoreQueue || !watchItem?.videoId) return;
     const idx = ytQueue.items.findIndex((x) => x.videoId === watchItem.videoId);
@@ -3640,12 +3862,13 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         setWatchRefreshNonce((n) => n + 1);
         addToast("پلیر و اطلاعات همین ویدیو رفرش شد.");
       } else if (page === "channel" && channelData?.channelId) {
-        await openChannel(channelData.channelId, false);
+        await openChannel(channelData.channelId, false, true);
       } else if (page === "search" && query.trim()) {
         await runSearch(query, { pushHistory: false });
       } else if (page === "myPlaylists") {
         await Promise.allSettled([refreshAutoYouTubeMixes([], true), refreshSmartPlaylists(true)]);
       } else if (page === "subscriptions" || page === "liked" || page === "watchLater" || page === "history") {
+        if (page === "subscriptions") setSubsRefreshTick((t) => t + 1);
         await runFullYouTubeAccountSync(true);
       } else {
         if (hasPersonalProfile) await loadForYouFeed(region);
@@ -3746,62 +3969,154 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
             </nav>
           </div>
 
-          {/* Left: Pill Search Bar + Region + Settings */}
-          <div className="flex items-center gap-2 w-full lg:max-w-md xl:max-w-lg">
-            <div ref={searchBoxRef} className="relative flex-1 min-w-0">
+          {/* Left: Modern Glass Pill Search Bar (Pins smoothly to top-center on scroll!) */}
+          <div className="w-full lg:max-w-[440px] xl:max-w-[500px] h-11 shrink-0">
+            <div
+              ref={searchBoxRef}
+              style={
+                searchPinned && active && pinnedRect.width > 0
+                  ? {
+                      position: "fixed",
+                      top: `${Math.round(pinnedRect.top + 10)}px`,
+                      left: `${Math.round(pinnedRect.left + pinnedRect.width / 2)}px`,
+                      width: `${Math.max(260, Math.min(580, Math.round(pinnedRect.width - 28)))}px`,
+                      transform: "translate3d(-50%, 0, 0)",
+                    }
+                  : undefined
+              }
+              className={clsx(
+                searchPinned && active
+                  ? "z-40 sb-search-pinned"
+                  : "relative w-full"
+              )}
+            >
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  runSearch(query);
+                  const picked = activeSugIdx >= 0 && suggestions[activeSugIdx] ? suggestions[activeSugIdx] : query;
+                  if (picked !== query) setQuery(picked);
+                  setShowSuggestions(false);
+                  setActiveSugIdx(-1);
+                  runSearch(picked);
                 }}
-                className="flex items-center h-9 rounded-full bg-surface border border-line focus-within:border-accent overflow-hidden transition"
+                className={clsx(
+                  "group/search relative flex items-center h-11 rounded-full border transition-all duration-200",
+                  searchPinned && active
+                    ? "bg-surface/92 backdrop-blur-2xl border-line-strong/90 shadow-[0_14px_40px_rgba(0,0,0,0.58)] ring-1 ring-white/5"
+                    : "bg-surface/90 backdrop-blur-md border-line hover:border-line-strong shadow-[0_2px_12px_rgba(0,0,0,0.18)]",
+                  searchFocused &&
+                    "!border-accent/75 ring-[3px] ring-accent/18 shadow-[0_10px_34px_rgba(0,0,0,0.48)]"
+                )}
               >
+                <span
+                  className={clsx(
+                    "pr-3.5 pl-2 inline-flex items-center justify-center shrink-0 pointer-events-none transition-all duration-200",
+                    searchFocused || query ? "text-accent scale-105" : "text-ink-3 group-hover/search:text-ink-2"
+                  )}
+                >
+                  <Search className="w-4 h-4" />
+                </span>
+
                 <input
+                  ref={searchInputRef}
                   value={query}
-                  onFocus={() => suggestions.length > 0 && setShowSuggestions(true)}
+                  onFocus={() => {
+                    setSearchFocused(true);
+                    if (suggestions.length > 0) setShowSuggestions(true);
+                  }}
+                  onBlur={() => setSearchFocused(false)}
                   onChange={(e) => {
                     setQuery(e.target.value);
+                    setActiveSugIdx(-1);
                     setShowSuggestions(true);
                   }}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowDown" && showSuggestions && suggestions.length > 0) {
+                      e.preventDefault();
+                      setActiveSugIdx((prev) => (prev + 1) % suggestions.length);
+                    } else if (e.key === "ArrowUp" && showSuggestions && suggestions.length > 0) {
+                      e.preventDefault();
+                      setActiveSugIdx((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1));
+                    } else if (e.key === "Escape") {
+                      setShowSuggestions(false);
+                      setActiveSugIdx(-1);
+                      searchInputRef.current?.blur();
+                    }
+                  }}
                   placeholder="جستجوی ویدیو، کانال، پلی‌لیست یا لینک..."
-                  className="flex-1 min-w-0 h-full bg-transparent pr-4 pl-2 text-xs text-ink-1 placeholder:text-ink-3 focus:outline-none"
+                  className="flex-1 min-w-0 h-full bg-transparent pl-2 text-[12.5px] font-medium text-ink-1 placeholder:text-ink-3/85 focus:outline-none"
                 />
+
+                {!query && !searchFocused && (
+                  <kbd
+                    dir="ltr"
+                    title="کلید میانبر جستجو"
+                    className="hidden sm:inline-flex items-center justify-center h-5 min-w-[20px] px-1.5 ml-1.5 rounded-md bg-surface-2/90 border border-line/90 text-[10px] font-en font-bold text-ink-3 pointer-events-none select-none"
+                  >
+                    /
+                  </kbd>
+                )}
+
                 {query && (
                   <button
                     type="button"
+                    aria-label="پاک کردن جستجو"
                     onClick={() => {
                       setQuery("");
                       setSuggestions([]);
+                      setActiveSugIdx(-1);
+                      searchInputRef.current?.focus();
                     }}
-                    className="w-7 h-7 rounded-full text-ink-3 hover:text-ink-1 inline-flex items-center justify-center shrink-0"
+                    className="w-7 h-7 ml-1 rounded-full text-ink-3 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center shrink-0 transition"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 )}
+
                 <button
                   type="submit"
                   aria-label="جستجو"
-                  className="h-full px-3.5 sm:px-4 bg-surface-2 hover:bg-elevated border-r border-line text-ink-1 inline-flex items-center justify-center shrink-0 transition"
+                  className={clsx(
+                    "h-8 px-3 sm:px-3.5 ml-1.5 rounded-full text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 transition-all duration-150 active:scale-95",
+                    query.trim() || searchFocused
+                      ? "bg-accent hover:bg-accent-hover text-accent-fg shadow-sm"
+                      : "bg-surface-2 hover:bg-elevated text-ink-2 hover:text-ink-1 border border-line/70"
+                  )}
                 >
-                  <Search className="w-4 h-4" />
+                  <Search className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">جستجو</span>
                 </button>
               </form>
 
               {showSuggestions && suggestions.length > 0 && (
-                <div className="absolute top-12 inset-x-0 z-50 rounded-2xl elevated-card py-1.5 overflow-hidden animate-fade">
-                  {suggestions.map((sug) => {
+                <div className="absolute top-[calc(100%+8px)] inset-x-0 z-50 rounded-2xl bg-surface/95 backdrop-blur-2xl border border-line-strong/80 shadow-[0_20px_52px_rgba(0,0,0,0.62)] py-1.5 overflow-hidden animate-fade">
+                  {suggestions.map((sug, idx) => {
                     const sb = getBidiTextClasses(sug);
+                    const isHighlighted = idx === activeSugIdx;
                     return (
                       <button
                         key={sug}
                         type="button"
+                        onMouseEnter={() => setActiveSugIdx(idx)}
                         onClick={() => {
                           setQuery(sug);
+                          setShowSuggestions(false);
+                          setActiveSugIdx(-1);
                           runSearch(sug);
                         }}
-                        className="w-full px-4 py-2 text-right text-xs text-ink-1 hover:bg-surface-2 flex items-center gap-2.5 transition"
+                        className={clsx(
+                          "w-full px-3.5 py-2.5 text-right text-xs flex items-center gap-2.5 transition",
+                          isHighlighted ? "bg-accent-soft text-accent font-bold" : "text-ink-1 hover:bg-surface-2"
+                        )}
                       >
-                        <Search className="w-3.5 h-3.5 text-ink-3 shrink-0" />
+                        <span
+                          className={clsx(
+                            "w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 transition",
+                            isHighlighted ? "bg-accent/20 text-accent" : "bg-surface-2 text-ink-3"
+                          )}
+                        >
+                          <Search className="w-3 h-3" />
+                        </span>
                         <span dir={sb.dir} className={clsx("truncate flex-1", sb.className)}>{sug}</span>
                       </button>
                     );
@@ -3809,90 +4124,8 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                 </div>
               )}
             </div>
-
-            <select
-              aria-label="منطقه ترند"
-              value={region}
-              onChange={(e) => {
-                setRegion(e.target.value);
-                localStorage.setItem("sb_yt_region", e.target.value);
-              }}
-              className="hidden sm:block h-10 rounded-full bg-surface border border-line pr-4 pl-9 text-xs text-ink-2 hover:border-line-strong focus:outline-none focus:border-accent shrink-0"
-            >
-              {YOUTUBE_REGIONS.map((r) => (
-                <option key={r.code} value={r.code}>{r.label}</option>
-              ))}
-            </select>
-
-            <button
-              type="button"
-              title="تنظیمات پخش و موتور یوتیوب"
-              onClick={() => setShowEnginePanel((v) => !v)}
-              className={clsx(
-                "relative w-10 h-10 rounded-full border inline-flex items-center justify-center shrink-0 transition",
-                showEnginePanel
-                  ? "bg-accent-soft border-accent-border text-accent"
-                  : "bg-surface border-line text-ink-2 hover:text-ink-1 hover:border-line-strong"
-              )}
-            >
-              <SlidersHorizontal className="w-4 h-4" />
-              <span className={clsx("absolute top-1.5 right-1.5 w-2 h-2 rounded-full", ytMode === "direct" ? "bg-red-500" : "bg-ok")} />
-            </button>
           </div>
         </div>
-
-        {/* Collapsible Engine & Relay Settings */}
-        {showEnginePanel && (
-          <div className="p-4 rounded-2xl surface-card flex flex-col gap-3 animate-fade">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-xs font-bold text-ink-1 flex items-center gap-1.5">
-                <Zap className="w-4 h-4 text-accent" />
-                <span>تنظیمات موتور پخش و ریلی (Cloudflare Worker v7.24.0)</span>
-              </span>
-              <span className="text-[11px] font-bold text-ink-2">
-                {ytMode === "direct"
-                  ? "حالت فعال: پلیر رسمی یوتیوب (ثبت آنی در تاریخچه + CDN مستقیم + 4K)"
-                  : "حالت فعال: ریلی بدون تبلیغ و بدون فیلتر کلودفلر"}
-              </span>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-4">
-                <label className="sb-label">موتور پخش ویدیو</label>
-                <select
-                  value={ytMode}
-                  onChange={(e) => updateSettings({ ytMode: e.target.value as YouTubeEngineMode })}
-                  className="sb-field"
-                >
-                  <option value="direct">پلیر رسمی یوتیوب (ثبت آنی در تاریخچه + 4K + فوق‌سریع)</option>
-                  <option value="auto">ریلی بدون تبلیغ کلودفلر (خودکار)</option>
-                  <option value="proxy">فقط پروکسی بدون فیلتر</option>
-                </select>
-              </div>
-              <div className="md:col-span-6">
-                <label className="sb-label">آدرس Cloudflare Worker اختصاصی</label>
-                <input
-                  dir="ltr"
-                  value={proxyDraft}
-                  onChange={(e) => setProxyDraft(e.target.value)}
-                  placeholder={effectiveProxy || "https://second-brain-yt.arminabdijs.workers.dev"}
-                  className="sb-field font-en"
-                />
-              </div>
-              <div className="md:col-span-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    updateSettings({ ytProxyUrl: proxyDraft.trim() });
-                    addToast("تنظیمات موتور ذخیره شد.");
-                  }}
-                  className="w-full h-10 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold"
-                >
-                  ذخیره
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* =========================================================
             HOME PERSONALIZATION & CHIPS BAR
@@ -6141,15 +6374,6 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                 <div className="flex items-start justify-between gap-2 flex-wrap">
                   <div
                     ref={subsStripRef}
-                    onWheel={(e) => {
-                      if (subsExpanded) return;
-                      const el = subsStripRef.current;
-                      if (!el || el.scrollWidth <= el.clientWidth) return;
-                      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                        e.preventDefault();
-                        el.scrollLeft += e.deltaY;
-                      }
-                    }}
                     className={clsx(
                       "flex items-center gap-2 flex-1 min-w-0 pb-1 select-none",
                       subsExpanded
@@ -6164,7 +6388,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                           key={sub.channelId}
                           type="button"
                           data-sub-cid={sub.channelId}
-                          title="کلیک برای باز کردن کانال · بکشید تا جایگاهش تغییر کند"
+                          title="کلیک برای مشاهده کامل کانال · بکشید تا جایگاهش تغییر کند"
                           onPointerDown={(e) => handleSubChipPointerDown(e, sub)}
                           onClick={() => {
                             if (suppressSubClickRef.current) return;
@@ -6242,11 +6466,18 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                       onClick={() => setSubsRefreshTick((t) => t + 1)}
                       className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1"
                     >
-                      <RefreshCw className={clsx("w-3.5 h-3.5", loadingSubs && "animate-spin")} />
+                      <RefreshCw className={clsx("w-3.5 h-3.5", (loadingSubs || subsHydratingAll) && "animate-spin")} />
                       <span>به‌روزرسانی</span>
                     </button>
                   </div>
                 </div>
+
+                {subsHydratingAll && (
+                  <div className="flex items-center gap-2 text-[11px] text-ink-3 px-1">
+                    <Loader2 className="w-3 h-3 animate-spin text-accent" />
+                    <span>در حال دریافت تازه‌ترین ویدیوهای بقیه اشتراک‌ها و مرتب‌سازی از جدیدترین به قدیمی‌ترین...</span>
+                  </div>
+                )}
               </div>
 
               {/* Floating 60fps Drag Ghost Pill following exact mouse cursor */}
@@ -6275,12 +6506,12 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
               ) : visibleSubsFeed.length > 0 ? (
                 <>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
-                    {visibleSubsFeed.map((v) => renderCard(v))}
+                    {visibleSubsFeed.slice(0, subsVisibleCount).map((v) => renderCard(v))}
                   </div>
                   <InfiniteScrollSentinel
-                    hasMore={subsNextOffset < data.youtubeSubscriptions.length || subsContMap.length > 0}
+                    hasMore={subsVisibleCount < visibleSubsFeed.length || !subsDeepLoaded || subsContMap.length > 0}
                     loading={loadingMoreSubs}
-                    label="بارگذاری ویدیوهای بیشتر اشتراک‌ها"
+                    label="بارگذاری ویدیوهای قدیمی‌تر اشتراک‌ها"
                     onLoadMore={loadMoreSubscriptionsFeed}
                   />
                 </>

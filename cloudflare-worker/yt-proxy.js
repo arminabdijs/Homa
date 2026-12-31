@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.26.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.27.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -949,6 +949,7 @@ async function fetchChannelRssVideos(cid, originBase, chInfo = null) {
       const pub = entry.match(/<published>([^<]+)<\/published>/)?.[1] || "";
       const views = parseInt(entry.match(/views="(\d+)"/)?.[1] || "0", 10) || 0;
       const pubShort = pub ? pub.slice(0, 10) : "";
+      const publishedAt = pub ? Date.parse(pub) || 0 : 0;
       videos.push({
         type: "video",
         videoId: vid,
@@ -962,6 +963,7 @@ async function fetchChannelRssVideos(cid, originBase, chInfo = null) {
         thumbnail: `${originBase}/api/thumb/${vid}`,
         views,
         uploadedText: pubShort,
+        publishedAt,
       });
     }
     return videos;
@@ -1138,7 +1140,7 @@ function extractChannelHeaderInfo(data, cid, originBase) {
     handle,
     avatar: wrapImg(originBase, avatarRaw),
     banner: wrapImg(originBase, bannerRaw),
-    description: meta.description || "",
+    description: meta.description || ph?.description?.descriptionPreviewViewModel?.description?.content || "",
     subscriberCount,
     videosCountText,
     verified,
@@ -3975,8 +3977,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.26.0",
-            engine: "bordar-subs-unstoppable-v7.26.0",
+            version: "7.27.0",
+            engine: "bordar-subs-unstoppable-v7.27.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -5353,7 +5355,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.26.0",
+            workerVersion: "7.27.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,
@@ -5901,12 +5903,16 @@ export default {
           }
           const seen = new Set();
           const deduped = [];
-          allVids.sort((a, b) => String(b.uploadedText || "").localeCompare(String(a.uploadedText || "")));
+          allVids.sort(
+            (a, b) =>
+              (Number(b.publishedAt) || 0) - (Number(a.publishedAt) || 0) ||
+              String(b.uploadedText || "").localeCompare(String(a.uploadedText || ""))
+          );
           for (const v of allVids) {
             if (v?.videoId && !seen.has(v.videoId)) {
               seen.add(v.videoId);
               deduped.push(v);
-              if (deduped.length >= 180) break;
+              if (deduped.length >= 260) break;
             }
           }
           return jsonResponse({ items: deduped, source: "rss-batch" }, request, 200, 180);

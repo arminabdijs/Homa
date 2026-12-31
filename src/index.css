@@ -556,3 +556,17 @@ input[type="range"].sb-range::-webkit-slider-thumb {
     overscroll-behavior-y: contain;
   }
 }
+
+@keyframes sbSearchPinIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, -10px, 0) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+}
+.sb-search-pinned {
+  animation: sbSearchPinIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}

@@ -328,8 +328,6 @@ interface PlannerStore {
   clearYouTubeHistory: () => void;
   toggleYouTubeSubscription: (channel: { channelId: string; name: string; avatar?: string; verified?: boolean }) => void;
   reorderYouTubeSubscriptions: (orderedChannelIds: string[]) => void;
-  moveYouTubeSubscription: (channelId: string, targetIndex: number) => void;
-  toggleYouTubeSubscriptionPin: (channelId: string) => void;
   toggleWatchLater: (item: MediaItem) => void;
   toggleYouTubeLike: (item: MediaItem) => void;
   toggleYouTubeInterest: (topic: string) => void;
@@ -1910,10 +1908,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             subscribedAt: now,
             updatedAt: now,
           };
-          const pinnedCount = d.youtubeSubscriptions.filter((s) => s.pinned).length;
-          const nextArr = [...d.youtubeSubscriptions];
-          nextArr.splice(pinnedCount, 0, entry);
-          d.youtubeSubscriptions = nextArr.map((s, idx) => ({ ...s, priorityOrder: idx }));
+          d.youtubeSubscriptions = [entry, ...d.youtubeSubscriptions].map((s, idx) => ({ ...s, priorityOrder: idx }));
         }
       }, { sync: false, ytVault: true });
       get().addToast(exists ? `عضویت در «${channel.name}» لغو شد و در یوتیوب ثبت گردید.` : `در کانال «${channel.name}» عضو شدید و در یوتیوب ثبت گردید.`);
@@ -1949,61 +1944,6 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           updatedAt: now,
         }));
       }, { sync: true, ytVault: true });
-    },
-
-    moveYouTubeSubscription(channelId, targetIndex) {
-      if (!channelId) return;
-      const curList = get().data.youtubeSubscriptions || [];
-      const fromIdx = curList.findIndex((s) => s.channelId === channelId);
-      if (fromIdx === -1) return;
-      const clampedTo = Math.max(0, Math.min(curList.length - 1, Math.floor(targetIndex)));
-      if (fromIdx === clampedTo) return;
-      const now = Date.now();
-      commit((d) => {
-        const arr = [...d.youtubeSubscriptions];
-        const [moved] = arr.splice(fromIdx, 1);
-        if (!moved) return;
-        // If moved into or out of the pinned zone, align its `pinned` flag automatically so exact targetIndex is respected!
-        const pinnedCount = arr.filter((s) => s.pinned).length;
-        if (moved.pinned && clampedTo > pinnedCount) {
-          moved.pinned = false;
-        } else if (!moved.pinned && clampedTo < pinnedCount) {
-          moved.pinned = true;
-        }
-        arr.splice(clampedTo, 0, moved);
-        d.youtubeSubscriptions = arr.map((s, idx) => ({
-          ...s,
-          priorityOrder: idx,
-          updatedAt: now,
-        }));
-      }, { sync: true, ytVault: true });
-    },
-
-    toggleYouTubeSubscriptionPin(channelId) {
-      if (!channelId) return;
-      const now = Date.now();
-      let nowPinned = false;
-      commit((d) => {
-        const arr = [...d.youtubeSubscriptions];
-        const idx = arr.findIndex((s) => s.channelId === channelId);
-        if (idx === -1) return;
-        const target = { ...arr[idx], pinned: !arr[idx].pinned, updatedAt: now };
-        nowPinned = Boolean(target.pinned);
-        arr.splice(idx, 1);
-        if (nowPinned) {
-          const pinnedCount = arr.filter((s) => s.pinned).length;
-          arr.splice(pinnedCount, 0, target);
-        } else {
-          const pinnedCount = arr.filter((s) => s.pinned).length;
-          arr.splice(pinnedCount, 0, target);
-        }
-        d.youtubeSubscriptions = arr.map((s, i) => ({
-          ...s,
-          priorityOrder: i,
-          updatedAt: i === 0 || s.channelId === channelId ? now : s.updatedAt,
-        }));
-      }, { sync: true, ytVault: true });
-      get().addToast(nowPinned ? "کانال به اولویت بالای لیست سنجاق شد." : "سنجاق اولویت کانال برداشته شد.");
     },
 
     toggleWatchLater(item) {
