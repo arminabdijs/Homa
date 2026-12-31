@@ -2206,7 +2206,9 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       if (cur && Math.abs(cur.progressSec - cleanProg) < 10 && (cur.durationSec || 0) === cleanDur && !completionChanged) return;
 
       const now = Date.now();
-      const shouldScheduleCloud = Boolean(!cur || completionChanged);
+      const crossedWatchMark = cleanProg >= 5 && (cur?.progressSec || 0) < 5;
+      const progressedChunk = Boolean(cur && Math.abs(cleanProg - (cur.progressSec || 0)) >= 30);
+      const shouldScheduleCloud = Boolean(!cur || completionChanged || crossedWatchMark || progressedChunk);
       const nextDeleted =
         prevData.deletedIds?.[`ytw_${videoId}`]
           ? (() => {
@@ -3042,16 +3044,27 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           }
         }
 
+        const nextDeleted =
+          item.videoId && prevData.deletedIds?.[`ytw_${item.videoId}`]
+            ? (() => {
+                const copy = { ...(prevData.deletedIds || {}) };
+                delete copy[`ytw_${item.videoId}`];
+                return copy;
+              })()
+            : prevData.deletedIds;
         const nextData: PlannerState = {
           ...prevData,
+          updatedAt: now,
+          ...(nextDeleted !== prevData.deletedIds ? { deletedIds: nextDeleted } : {}),
           youtubeHistory: nextHistory,
           youtubeWatchProgress: nextProgress,
           youtubeSubscriptions: nextSubs,
         };
         set({ data: nextData });
-        // Save YouTube playback state to durable local IndexedDB vault (ZERO Cloudflare KV writes!)
         persistYouTubeVaultDebounced(nextData, 450);
         persistStateDebounced(nextData, 1000);
+        scheduleUniversalPush();
+        scheduleGooglePush();
       }
     },
 

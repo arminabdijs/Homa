@@ -554,7 +554,7 @@ export function scheduleUniversalPush() {
   }
   const sinceLastPush = lastAutoPushAt > 0 ? Date.now() - lastAutoPushAt : 999999;
   const minGapMs = intervalMin >= 60 ? 60000 : 35000;
-  const delayMs = Math.max(12000, minGapMs - sinceLastPush);
+  const delayMs = Math.max(6000, minGapMs - sinceLastPush);
   pushTimer = window.setTimeout(() => {
     pushTimer = null;
     void pushUniversalCloudNow(false);
@@ -780,7 +780,7 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
     const sess = getUniversalSession();
     if (!sess || sess.user.mode !== "cloud" || !navigator.onLine) return;
     if (Date.now() < kvQuotaBlockedUntil || getCloudSyncIntervalMs() <= 0) return;
-    if (Date.now() - lastAutoPushAt < 15000) return;
+    if (Date.now() - lastAutoPushAt < 8000) return;
     if (pushTimer) {
       window.clearTimeout(pushTimer);
       pushTimer = null;
