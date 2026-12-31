@@ -949,6 +949,41 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const silentAdBypassVidRef = useRef<string>("");
   const silentAdStreamRef = useRef<ResolvedYouTubeStream | null>(null);
   const [pipOffset, setPipOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [pipWidth, setPipWidth] = useState<number>(() => {
+    try {
+      const saved = parseInt(localStorage.getItem("homa_inapp_pip_w_v1") || "412", 10);
+      return Number.isFinite(saved) && saved >= 280 && saved <= 740 ? saved : 412;
+    } catch {
+      return 412;
+    }
+  });
+  const handlePipResizeStart = (e: React.PointerEvent) => {
+    if (!floatingPip || effectiveFullscreen) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = pipWidth;
+    const onMove = (mv: PointerEvent) => {
+      const dx = mv.clientX - startX;
+      const maxW = Math.min(740, window.innerWidth - 24);
+      const nextW = Math.max(280, Math.min(maxW, Math.round(startW + dx)));
+      setPipWidth(nextW);
+    };
+    const onUp = () => {
+      suppressStageClickRef.current = true;
+      window.setTimeout(() => { suppressStageClickRef.current = false; }, 120);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      setPipWidth((cur) => {
+        try { localStorage.setItem("homa_inapp_pip_w_v1", String(cur)); } catch {}
+        return cur;
+      });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
   const pipDragRef = useRef<{ active: boolean; sx: number; sy: number; ox: number; oy: number; moved: boolean }>({
     active: false,
     sx: 0,
@@ -2540,6 +2575,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       };
 
       if (standbyRef.current) {
+        lastLoadedFracLocal = -1;
+        lastSeenCurLocal = -1;
+        confirmedMainVidLocal = false;
+        zeroLoadedAdTicks = 0;
         if (msg.event === "onStateChange" && msg.info === 1) {
           sendYtCommand("pauseVideo");
           sendYtCommand("mute");
@@ -2622,7 +2661,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           reportedDur > 0 &&
             reportedDur <= 120 &&
             (reportedCur < 0 || reportedCur <= Math.max(65, reportedDur + 2)) &&
-            ((knownMainDur > 85 && Math.abs(reportedDur - knownMainDur) > 20) ||
+            ((knownMainDur > 45 && Math.abs(reportedDur - knownMainDur) > 15) ||
               (!hasRealVideoStartedRef.current && knownMainDur <= 0 && reportedDur <= 65 && info.videoData?.isAd !== false))
         );
 
@@ -2631,18 +2670,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           reportedCur >= 0 && lastSeenCurLocal >= 0 && reportedCur > lastSeenCurLocal + 0.04 && reportedCur - lastSeenCurLocal < 4.5
         );
         // CRITICAL DISTINCTION:
-        // - `loadedFrac < 0` (`-1`): YouTube has NOT sent `videoLoadedFraction` yet (very common on VEVO/music videos!) -> NOT an ad!
+        // - `loadedFrac < 0` (`-1`): YouTube has NOT sent `videoLoadedFraction` yet -> NOT an ad by itself when `pState === 1`
         // - `hasExplicitZeroLoad` (`0 <= loadedFrac <= 0.001`): YouTube EXPLICITLY reported `0` while playing -> IMA Ad!
         const hasExplicitZeroLoad = loadedFrac >= 0 && loadedFrac <= 0.001;
         const hasBufferOrUnreported = loadedFrac < 0 || loadedFrac > 0.001;
 
+        // Pre-roll Ad #1 -> Ad #2 reset (`0:15 -> 0:00`) works regardless of whether Ad #1 buffered (`loadedFrac > 0`)!
         const isPreRollPodReset = Boolean(
           !hasRealVideoStartedRef.current &&
             lastSeenCurLocal >= 2.0 &&
             reportedCur >= 0 &&
             reportedCur < 2.0 &&
-            reportedCur < lastSeenCurLocal - 1.5 &&
-            loadedFrac <= 0.002
+            reportedCur < lastSeenCurLocal - 1.5
         );
         if (curMovedForward || (reportedCur > 0.25 && lastSeenCurLocal < 0)) {
           lastMediaProgressAtRef.current = Date.now();
@@ -2652,8 +2691,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
 
         // 3. Zero-Dead-Zone Pre-Roll IMA Ad Signatures:
-        //    Mode A: YouTube ticks `currentTime` while keeping `playerState === -1` / `3` and EXPLICIT `videoLoadedFraction === 0`
-        //    Mode B: YouTube emits `playerState === 1` + EXPLICIT `videoLoadedFraction === 0` while `currentTime` advances
+        //    Mode A (THE AD #1 FIX): A real main video NEVER ticks `currentTime` forward while `playerState` is
+        //           `-1` (Unstarted), `3` (Buffering), or `5` (Cued)! On Ad #1, YouTube often buffers the ad's own
+        //           15s MP4 (`videoLoadedFraction` = 0.2..1.0), so NEVER gate Mode A on `loadedFrac <= 0.002`!
+        //    Mode B: YouTube emits `playerState === 1` + EXPLICIT `videoLoadedFraction === 0` while `currentTime` advances.
         const isMainLongVideo = Boolean(
           reportedDur > 65 && (knownMainDur <= 0 || Math.abs(reportedDur - knownMainDur) <= Math.max(25, knownMainDur * 0.2))
         );
@@ -2662,20 +2703,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         );
         const isLiveStream = Boolean(item.isLive || itemDurationRef.current === -1);
         const isResumingMainPos = Boolean(
-          resumeStartRef.current > 5 && Math.abs(reportedCur - resumeStartRef.current) <= 4
+          resumeStartRef.current > 5 && Math.abs(reportedCur - resumeStartRef.current) <= 5
         );
-        // A real main video NEVER ticks `currentTime` forward while `playerState === -1` (unstarted) or `3` (buffering)!
-        // Catch this IMMEDIATELY even if YouTube hasn't emitted `videoLoadedFraction` yet (`loadedFrac === -1`)!
         const isUnstartedSlotAd = Boolean(
           !isLiveStream &&
             !hasRealVideoStartedRef.current &&
             !isResumingMainPos &&
             pState !== 1 &&
             pState !== 2 &&
-            reportedCur > 0.2 &&
+            reportedCur > 0.15 &&
             reportedCur < 120 &&
-            curMovedForward &&
-            loadedFrac <= 0.002
+            curMovedForward
         );
         const isZeroLoadedPreRollAd = Boolean(
           !isLiveStream &&
@@ -2719,21 +2757,24 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           const adAgeMs = adEnteredAtLocal > 0 ? nowMs - adEnteredAtLocal : 0;
           const mainHasBuffer = loadedFrac > 0.005;
           const explicitAdEnded = info.videoData?.isAd === false || info.adState === 0;
-          const playingBufferedMain = Boolean(mainHasBuffer && pState === 1 && adAgeMs >= 650);
+          const playingBufferedMain = Boolean(pState === 1 && mainHasBuffer && adAgeMs >= 650 && !isShortAdDuration);
           const durBackToMain = Boolean(
-            mainHasBuffer &&
+            pState === 1 &&
+              mainHasBuffer &&
               adAgeMs >= 900 &&
               (reportedDur > 120 ||
                 (reportedDur > 65 && (knownMainDur <= 0 || Math.abs(reportedDur - knownMainDur) <= Math.max(25, knownMainDur * 0.18))) ||
                 (knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 2))
           );
           const curBackToMain = Boolean(
-            (mainHasBuffer || reportedCur > 65) &&
+            pState === 1 &&
+              (mainHasBuffer || reportedCur > 65) &&
               (reportedCur > Math.max(adKnownDurLocal + 2, 65) ||
                 (lastMainTimeRef.current > 12 && reportedCur >= lastMainTimeRef.current - 3))
           );
           const preRollSkippedToStart = Boolean(
-            mainHasBuffer &&
+            pState === 1 &&
+              mainHasBuffer &&
               adPeakCurLocal >= 1.5 &&
               reportedCur >= 0 &&
               reportedCur < 2.5 &&
@@ -2967,7 +3008,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             }
 
             const intSec = Math.floor(reportedCur);
-            if (intSec !== lastUiTickSecRef.current) {
+            if ((hasRealVideoStartedRef.current || pState === 1) && intSec !== lastUiTickSecRef.current) {
               lastUiTickSecRef.current = intSec;
               setMediaProgress(reportedCur, durRef.current || itemDurationRef.current || 0);
             }
@@ -3592,18 +3633,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
 
   // =========================================================================
-  // MODERN BORDERLESS HOMA FLOATING POPUP (Rounded 16px, Hover Close ×, Prev/Next, Zero YouTube UI!)
+  // TRUE OS-LEVEL ALWAYS-ON-TOP RESIZABLE HOMA PiP (floats over ALL browser tabs & ALL desktop programs!)
+  // Priority 1: Native OS `<video>` PiP when our 0-ad native `<video>` player is active (ZERO top bar, freely resizable, always-on-top over every app!)
+  // Priority 2: Document Picture-in-Picture (`window.documentPictureInPicture`) for Embed (ALWAYS-ON-TOP over every app & tab, natively resizable + `+`/`−` buttons!)
+  // Priority 3: Resizable & Draggable In-App Floating Homa PiP fallback on Firefox / Safari / Mobile!
   const handleInstantPiP = async () => {
-    // Primary: True Borderless In-App Floating Homa PiP (ZERO browser origin top bar, crisp 16px border-radius,
-    // ZERO iframe reload, ZERO extra YouTube ad, works across ALL Homa tabs!)
-    if (onToggleFloatingPip) {
-      if (effectiveFullscreen) {
-        await toggleContainerFullscreen();
-      }
-      onToggleFloatingPip();
-      return;
-    }
-
+    // Toggle off if OS Document PiP is currently open
     if (pipWindowRef.current && !pipWindowRef.current.closed) {
       pipWindowRef.current.close();
       pipWindowRef.current = null;
@@ -3611,21 +3646,85 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
 
+    // Toggle off if Native OS Video PiP is currently open
+    if (document.pictureInPictureElement) {
+      try {
+        await document.exitPictureInPicture();
+      } catch {}
+      setPipActive(false);
+      return;
+    }
+
+    // Priority 1: Native OS Picture-in-Picture on `<video>` (0-ad, ZERO origin bar, freely resizable, always-on-top over ALL apps!)
+    if (videoRef.current && document.pictureInPictureEnabled && !useOfficialEmbed) {
+      try {
+        if ("mediaSession" in navigator) {
+          try {
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: item.title || "هَما",
+              artist: item.channel || "هَما",
+              artwork: posterThumb ? [{ src: posterThumb, sizes: "480x360", type: "image/jpeg" }] : [],
+            });
+            navigator.mediaSession.setActionHandler("previoustrack", () => {
+              if (onPrevRef.current) onPrevRef.current();
+              else playPrevMedia();
+            });
+            navigator.mediaSession.setActionHandler("nexttrack", () => {
+              if (onNextRef.current) onNextRef.current();
+              else playNextMedia();
+            });
+            navigator.mediaSession.setActionHandler("play", () => {
+              videoRef.current?.play().catch(() => {});
+            });
+            navigator.mediaSession.setActionHandler("pause", () => {
+              videoRef.current?.pause();
+            });
+          } catch {}
+        }
+        await videoRef.current.requestPictureInPicture();
+        setPipActive(true);
+        videoRef.current.addEventListener("leavepictureinpicture", () => setPipActive(false), { once: true });
+        return;
+      } catch {}
+    }
+
     const startSec = Math.floor(getCurrentSec());
     const startDur = getDurationSec();
 
-    // Primary: Modern Document Picture-in-Picture (420x236 borderless rounded Homa Cinema Player with Prev/Next/Close!)
+    // Priority 2: OS-Level Always-on-Top Resizable Document Picture-in-Picture (floats over ALL other apps & tabs!)
     if (window.documentPictureInPicture?.requestWindow && item.videoId) {
       try {
+        if (effectiveFullscreen) {
+          await toggleContainerFullscreen();
+        }
+        if (floatingPip) {
+          onCloseFloatingPip?.();
+        }
+
+        const SIZE_PRESETS: Array<[number, number]> = [
+          [320, 180],
+          [440, 248],
+          [600, 338],
+          [768, 432],
+        ];
+        let savedW = 440;
+        let savedH = 248;
+        try {
+          const raw = JSON.parse(localStorage.getItem("homa_pip_size_v1") || "null") as { w?: number; h?: number } | null;
+          if (raw?.w && raw?.h && raw.w >= 260 && raw.w <= 960 && raw.h >= 150 && raw.h <= 560) {
+            savedW = Math.round(raw.w);
+            savedH = Math.round(raw.h);
+          }
+        } catch {}
+
         const pipWin = await window.documentPictureInPicture.requestWindow({
-          width: 420,
-          height: 236,
+          width: savedW,
+          height: savedH,
           disallowReturnToOpener: true,
         });
         pipWindowRef.current = pipWin;
         resumeStartRef.current = startSec;
         setPipActive(true);
-        // Pause main stage cleanly while Popup takes over
         if (videoRef.current && !videoRef.current.paused) {
           try { videoRef.current.pause(); } catch {}
         } else {
@@ -3634,15 +3733,25 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         const doc = pipWin.document;
         doc.title = `${item.title || "پخش شناور"} · هَما`;
-        doc.documentElement.style.cssText = "margin:0;padding:0;width:100%;height:100%;background:#07080c;overflow:hidden;";
-        doc.body.style.cssText = "margin:0;padding:0;width:100vw;height:100vh;background:#07080c;overflow:hidden;border-radius:16px;";
+        doc.documentElement.style.cssText = "margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;";
+        doc.body.style.cssText = "margin:0;padding:0;width:100vw;height:100vh;background:#000;overflow:hidden;";
 
         let lastPipSec = startSec;
         let lastPipDur = startDur;
         let lastPipSave = 0;
 
+        // Persist user's manually dragged PiP window size!
+        const onPipResize = () => {
+          const w = Math.round(pipWin.innerWidth || 0);
+          const h = Math.round(pipWin.innerHeight || 0);
+          if (w >= 260 && h >= 150) {
+            try { localStorage.setItem("homa_pip_size_v1", JSON.stringify({ w, h })); } catch {}
+          }
+        };
+        pipWin.addEventListener("resize", onPipResize);
+
         const onPipMsg = (ev: MessageEvent) => {
-          const d = ev.data as { type?: string; videoId?: string; currentTime?: number; duration?: number } | null;
+          const d = ev.data as { type?: string; videoId?: string; currentTime?: number; duration?: number; delta?: number } | null;
           if (!d || typeof d !== "object") return;
           if (d.type === "sb-pip-progress" && d.videoId) {
             if (typeof d.duration === "number" && d.duration > 0) {
@@ -3658,6 +3767,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 recordVideoWatchProgress(d.videoId, d.currentTime, lastPipDur || item.durationSec || 0);
               }
             }
+          } else if (d.type === "sb-pip-resize" && typeof d.delta === "number") {
+            const curW = pipWin.innerWidth || savedW;
+            let bestIdx = 1;
+            let minDiff = 99999;
+            SIZE_PRESETS.forEach(([pw], i) => {
+              const diff = Math.abs(pw - curW);
+              if (diff < minDiff) { minDiff = diff; bestIdx = i; }
+            });
+            const nextIdx = Math.max(0, Math.min(SIZE_PRESETS.length - 1, bestIdx + (d.delta > 0 ? 1 : -1)));
+            const [tw, th] = SIZE_PRESETS[nextIdx];
+            const chromeW = Math.max(0, (pipWin.outerWidth || tw) - (pipWin.innerWidth || tw));
+            const chromeH = Math.max(0, (pipWin.outerHeight || th) - (pipWin.innerHeight || th));
+            try {
+              pipWin.resizeTo(tw + chromeW, th + chromeH);
+              localStorage.setItem("homa_pip_size_v1", JSON.stringify({ w: tw, h: th }));
+            } catch {}
           } else if (d.type === "sb-pip-next") {
             if (onNextRef.current) onNextRef.current();
             else playNextMedia();
@@ -3687,10 +3812,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         iframe.src = buildSameOriginPipUrl(item.videoId, item.playlistId, startSec, item.title || "");
         iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
         iframe.referrerPolicy = "strict-origin-when-cross-origin";
-        iframe.style.cssText = "width:100%;height:100%;border:0;display:block;border-radius:16px;overflow:hidden;";
+        iframe.style.cssText = "width:100%;height:100%;border:0;display:block;overflow:hidden;";
         doc.body.appendChild(iframe);
 
         pipWin.addEventListener("pagehide", () => {
+          pipWin.removeEventListener("resize", onPipResize);
           pipWin.removeEventListener("message", onPipMsg);
           pipWindowRef.current = null;
           resumeStartRef.current = Math.floor(lastPipSec);
@@ -3705,52 +3831,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     }
 
-    // Secondary: Native OS Picture-in-Picture for local/native `<video>` when Document PiP is unavailable
-    if (videoRef.current && document.pictureInPictureEnabled) {
-      try {
-        if (document.pictureInPictureElement) {
-          await document.exitPictureInPicture();
-          setPipActive(false);
-        } else {
-          await videoRef.current.requestPictureInPicture();
-          setPipActive(true);
-          videoRef.current.addEventListener("leavepictureinpicture", () => setPipActive(false), { once: true });
-        }
-        return;
-      } catch {}
+    // Priority 3 (Fallback on Firefox / Safari / Mobile): Resizable & Draggable In-App Floating Homa PiP
+    if (onToggleFloatingPip) {
+      if (effectiveFullscreen) {
+        await toggleContainerFullscreen();
+      }
+      onToggleFloatingPip();
+      return;
     }
 
-    // Fallback: Clean minimal popup window (also supports Prev/Next/Close via `window.opener.postMessage`!)
     if (item.videoId) {
       sendYtCommand("pauseVideo");
-      const pop = window.open(
+      window.open(
         buildSameOriginPipUrl(item.videoId, item.playlistId, startSec, item.title || ""),
         "homa_yt_pip",
-        "popup=yes,width=420,height=236,resizable=yes"
+        "popup=yes,width=440,height=248,resizable=yes"
       );
-      if (pop) {
-        const onOpenerMsg = (ev: MessageEvent) => {
-          if (ev.source !== pop) return;
-          const d = ev.data as { type?: string } | null;
-          if (!d || typeof d !== "object") return;
-          if (d.type === "sb-pip-next") {
-            if (onNextRef.current) onNextRef.current();
-            else playNextMedia();
-          } else if (d.type === "sb-pip-prev") {
-            if (onPrevRef.current) onPrevRef.current();
-            else playPrevMedia();
-          } else if (d.type === "sb-pip-restore") {
-            try { window.focus(); } catch {}
-          }
-        };
-        window.addEventListener("message", onOpenerMsg);
-        const pollClose = window.setInterval(() => {
-          if (pop.closed) {
-            window.clearInterval(pollClose);
-            window.removeEventListener("message", onOpenerMsg);
-          }
-        }, 1000);
-      }
     }
   };
 
@@ -4188,6 +4284,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       style={
         floatingPip && !effectiveFullscreen
           ? {
+              width: `min(${pipWidth}px, calc(100vw - 24px))`,
               transform: `translate3d(${pipOffset.x}px, ${pipOffset.y}px, 0)`,
               isolation: "isolate",
             }
@@ -4196,7 +4293,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       className={clsx(
         "sb-player-shell group/pip select-none bg-black overflow-hidden",
         floatingPip && !effectiveFullscreen
-          ? "fixed bottom-5 left-5 z-[75] w-[min(412px,calc(100vw-24px))] aspect-video rounded-[16px] ring-1 ring-white/15 shadow-[0_22px_60px_rgba(0,0,0,0.82)] cursor-grab active:cursor-grabbing"
+          ? "fixed bottom-5 left-5 z-[75] aspect-video rounded-[16px] ring-1 ring-white/15 shadow-[0_22px_60px_rgba(0,0,0,0.82)] cursor-grab active:cursor-grabbing"
           : clsx(
               "relative rounded-2xl border border-line shadow-xl",
               forceLandscapeCss
@@ -4563,8 +4660,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
             <video
               ref={videoRef}
-              key={useHlsPlayback ? `hls:${ytStream?.hlsUrl}` : nativeSrc}
-              src={useHlsPlayback ? undefined : nativeSrc}
+              src={useHlsPlayback ? undefined : nativeSrc || undefined}
               poster={posterThumb}
               crossOrigin="anonymous"
               autoPlay={mpPlaying}
@@ -5688,6 +5784,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
          ========================================================= */}
       {floatingPip && !effectiveFullscreen && !adPassThrough && !embedErrorCode && !errorMsg && (
         <>
+          {/* Corner Drag-Resize Handle for In-App Floating PiP */}
+          <div
+            onPointerDown={handlePipResizeStart}
+            title="تغییر اندازه پنجره"
+            className="absolute top-0 right-0 z-40 w-4 h-4 cursor-nesw-resize"
+          />
           {/* Subtle dim mask when paused inside floating PiP so YouTube pause shelf stays 100% hidden */}
           {useOfficialEmbed && hasRealVideoStarted && (!mpPlaying || ytPlayerState === 0) && (
             <div className="pointer-events-none absolute inset-0 z-25 bg-[#07080c]/72 backdrop-blur-[4px] transition-opacity" />
