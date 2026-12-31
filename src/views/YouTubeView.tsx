@@ -2549,7 +2549,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     if (watchMetaFetchedKeyRef.current === reqKey) return;
     let cancelled = false;
     const metaAlreadyWarm = hasCachedWatchDetails(vid, data.settings.ytProxyUrl);
-    const delayMs = metaAlreadyWarm || watchStartedVid === vid ? 0 : 850;
+    const delayMs = metaAlreadyWarm || watchStartedVid === vid ? 0 : 1200;
     const metaDelayId = window.setTimeout(() => {
       if (cancelled) return;
       watchMetaFetchedKeyRef.current = reqKey;
@@ -2601,7 +2601,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         .finally(() => {
           if (!cancelled) setLoadingComments(false);
         });
-    }, 900);
+    }, 1500);
 
     return () => {
       cancelled = true;

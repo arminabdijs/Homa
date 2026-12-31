@@ -99,7 +99,7 @@ function buildSameOriginPipUrl(videoId: string, playlistId?: string, startSec = 
 }
 
 type SettingsPanel = "root" | "quality" | "speed" | "subtitles" | "subtitle-translate";
-type QualityLockMode = "1080" | "720" | "480" | "360" | "auto";
+type QualityLockMode = "720" | "480" | "360" | "auto";
 type SubtitleSize = "sm" | "md" | "lg";
 type SubtitleBgStyle = "youtube" | "solid" | "outline";
 type SubtitleColor = "white" | "yellow" | "cyan" | "lime" | "amber" | "pink";
@@ -178,22 +178,21 @@ function loadSavedSubBg(): SubtitleBgStyle {
   return "youtube";
 }
 
-const QUALITY_LOCK_KEY = "sb_yt_quality_lock_v3";
+const QUALITY_LOCK_KEY = "sb_yt_quality_lock_v4";
 
 function loadSavedQualityLock(): QualityLockMode {
   try {
     const v = localStorage.getItem(QUALITY_LOCK_KEY);
-    if (v === "1080" || v === "720" || v === "480" || v === "360" || v === "auto") return v;
+    if (v === "720" || v === "480" || v === "360" || v === "auto") return v;
   } catch {}
-  return "1080";
+  return "720";
 }
 
 const QUALITY_LOCK_OPTIONS: Array<{ mode: QualityLockMode; label: string; shortLabel: string; embedCode: string; height: number }> = [
-  { mode: "1080", label: "قفل 1080p (Full HD)", shortLabel: "قفل 1080p", embedCode: "hd1080", height: 1080 },
-  { mode: "720", label: "قفل 720p (HD)", shortLabel: "قفل 720p", embedCode: "hd720", height: 720 },
+  { mode: "720", label: "قفل 720p (HD · سریع و باکیفیت)", shortLabel: "قفل 720p", embedCode: "hd720", height: 720 },
   { mode: "480", label: "قفل 480p (اقتصادی)", shortLabel: "قفل 480p", embedCode: "large", height: 480 },
   { mode: "360", label: "قفل 360p (اینترنت ضعیف)", shortLabel: "قفل 360p", embedCode: "medium", height: 360 },
-  { mode: "auto", label: "خودکار (هوشمند تا 1080p)", shortLabel: "خودکار", embedCode: "default", height: 1080 },
+  { mode: "auto", label: "خودکار (هوشمند تا 720p)", shortLabel: "خودکار", embedCode: "default", height: 720 },
 ];
 
 const EMBED_QUALITY_LABELS: Record<string, string> = {
@@ -208,23 +207,21 @@ const EMBED_QUALITY_LABELS: Record<string, string> = {
   tiny: "144p",
 };
 
-// Strict Step-Down Quality Lock: target -> next highest existing tier <= target (NEVER jumps above target, NEVER drops below!)
-const QUALITY_CASCADE_CODES = ["hd1080", "hd720", "large", "medium", "small", "tiny"] as const;
-const QUALITY_LADDER_TIERS = [1080, 720, 480, 360, 240, 144] as const;
+// Strict Step-Down Quality Lock (1080p removed for blazing speed!): 720p -> 480p -> 360p -> 240p -> 144p
+const QUALITY_CASCADE_CODES = ["hd720", "large", "medium", "small", "tiny"] as const;
+const QUALITY_LADDER_TIERS = [720, 480, 360, 240, 144] as const;
 
 function qualityLockToMaxHeight(mode: QualityLockMode): number {
-  if (mode === "720") return 720;
   if (mode === "480") return 480;
   if (mode === "360") return 360;
-  return 1080;
+  return 720;
 }
 
 function qualityLockToEmbedCode(mode: QualityLockMode): string {
-  if (mode === "720") return "hd720";
   if (mode === "480") return "large";
   if (mode === "360") return "medium";
   if (mode === "auto") return "default";
-  return "hd1080";
+  return "hd720";
 }
 
 function classifyResolutionTier(width?: number, height?: number): number {
@@ -241,7 +238,7 @@ function classifyResolutionTier(width?: number, height?: number): number {
   return shortSide > 0 ? 144 : 0;
 }
 
-function pickCascadeEmbedQuality(available: string[], lockMode: QualityLockMode = "1080"): string {
+function pickCascadeEmbedQuality(available: string[], lockMode: QualityLockMode = "720"): string {
   if (lockMode === "auto") return "";
   const startCode = qualityLockToEmbedCode(lockMode);
   const startIdx = Math.max(0, QUALITY_CASCADE_CODES.indexOf(startCode as (typeof QUALITY_CASCADE_CODES)[number]));
@@ -255,7 +252,7 @@ function pickCascadeEmbedQuality(available: string[], lockMode: QualityLockMode 
 
 function pickBestHlsLevelForTarget(
   levels: Array<{ width?: number; height?: number; bitrate?: number }>,
-  targetH = 1080
+  targetH = 720
 ): number {
   if (!levels.length) return -1;
   const parsed = levels
@@ -278,7 +275,7 @@ function pickBestHlsLevelForTarget(
 
 function pickBestQualityForTarget(
   qualities: Array<{ label: string; height?: number; url: string; hasAudio: boolean }>,
-  targetH = 1080
+  targetH = 720
 ): { label: string; height?: number; url: string; hasAudio: boolean } | null {
   if (!qualities.length) return null;
   const parsed = qualities.map((q) => ({
@@ -302,7 +299,7 @@ function appendHlsQualityParam(rawUrl: string, lockMode: QualityLockMode): strin
     u.searchParams.delete("targetH");
     u.searchParams.delete("maxH");
     if (lockMode === "auto") {
-      u.searchParams.set("maxH", "1080");
+      u.searchParams.set("maxH", "720");
     } else {
       // Strict step-down cascade lock in Worker: 1080 -> 720 -> 480 -> 360 -> 240 -> 144 (independent of bandwidth!)
       u.searchParams.set("targetH", String(qualityLockToMaxHeight(lockMode)));
@@ -647,7 +644,7 @@ const BilingualSubtitleOverlay: React.FC<{
       ? "bg-black/92 px-3.5 py-1 rounded-xl font-medium shadow-[0_2px_10px_rgba(0,0,0,0.65)]"
       : bgStyle === "outline"
       ? "bg-transparent px-1.5 py-0.5 font-bold [text-shadow:0_1px_2px_rgba(0,0,0,0.98),0_2px_8px_rgba(0,0,0,0.85),0_0_2px_rgba(0,0,0,0.95)]"
-      : "bg-black/76 backdrop-blur-[2px] px-3.5 py-1 rounded-xl font-medium border border-white/[0.06] shadow-[0_2px_10px_rgba(0,0,0,0.45)]";
+      : "bg-black/76  px-3.5 py-1 rounded-xl font-medium border border-white/[0.06] shadow-[0_2px_10px_rgba(0,0,0,0.45)]";
 
   return (
     <div
@@ -1359,7 +1356,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const opt = QUALITY_LOCK_OPTIONS.find((o) => o.mode === next);
     if (useOfficialEmbed && ytBridgeReadyRef.current) {
       if (next === "auto") {
-        sendYtCommand("setPlaybackQualityRange", ["tiny", "hd1080"]);
+        sendYtCommand("setPlaybackQualityRange", ["tiny", "hd720"]);
         sendYtCommand("setPlaybackQuality", ["default"]);
       } else {
         qualityEnforceCountRef.current = 0;
@@ -1782,10 +1779,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
       if (canWarmSwitch) {
         pendingActiveLoadRef.current = null;
-        // Always restore full sound before starting (never silently muted!)
-        embedStartedMutedRef.current = Boolean(muted);
-        if (muted) {
+        const keepMobileMuteOnSwitch = Boolean(isMobileTouchDevice && !userUnlockedAudioRef.current);
+        embedStartedMutedRef.current = Boolean(muted || keepMobileMuteOnSwitch);
+        if (muted || keepMobileMuteOnSwitch) {
           sendYtCommand("mute");
+          if (!muted && keepMobileMuteOnSwitch) {
+            autoplayMutedFallbackRef.current = true;
+            setAutoplayMutedFallback(true);
+          }
         } else {
           sendYtCommand("unMute");
           sendYtCommand("setVolume", [Math.round((mpVolume || 0.85) * 100)]);
@@ -2288,7 +2289,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     warmIframeVidRef.current = item.videoId;
     const shouldStartMuted = Boolean(bootInStandby || muted || startEmbedMuted);
     embedStartedMutedRef.current = Boolean(muted || startEmbedMuted);
-    const vqParam = qualityLockRef.current !== "auto" ? qualityLockToEmbedCode(qualityLockRef.current) : undefined;
+    const vqParam = !isMobileTouchDevice && qualityLockRef.current !== "auto" ? qualityLockToEmbedCode(qualityLockRef.current) : undefined;
     const ccLang = translateLang && translateLang !== "off" ? translateLang : "fa";
     const base = buildDirectEmbedUrl(
       item.videoId,
@@ -2606,7 +2607,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           return;
         }
         if (st === 3) {
-          // Real YouTube BUFFERING -> show sleek ring loader + 6.5s mobile DASH unstick nudge (max 2x per video)
+          // Real YouTube BUFFERING -> clear tap prompt immediately & show sleek ring loader
+          setStartupNeedsTap(false);
           if (!adActiveRef.current) {
             startBuffering(15000, 250);
             if (hasRealVideoStartedRef.current && bufUnstickCountRef.current < 2) {
@@ -3477,12 +3479,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
 
     if (!ytBridgeReady) {
+      // On mobile, if cross-origin iframe deferred postMessage until first tap, unlock direct-tap after 4s!
+      const mobileTapId = isMobileTouchDevice
+        ? window.setTimeout(() => {
+            if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1) {
+              setStartupNeedsTap(true);
+            }
+          }, 4000)
+        : null;
       stallTimerRef.current = window.setTimeout(() => {
-        if (!hasRealVideoStartedRef.current && !adActiveRef.current && !ytBridgeReadyRef.current && stateRef.current !== 1) {
+        if (!hasRealVideoStartedRef.current && !adActiveRef.current && !ytBridgeReadyRef.current && !startupNeedsTapRef.current && stateRef.current !== 1) {
           setStalledBlackScreen(true);
         }
       }, 15000);
       return () => {
+        if (mobileTapId) window.clearTimeout(mobileTapId);
         if (stallTimerRef.current) {
           window.clearTimeout(stallTimerRef.current);
           stallTimerRef.current = null;
@@ -3497,7 +3508,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         triggerStaggeredMutedAutoplay();
 
         // Only reveal 1-tap Play (with sound!) if YouTube explicitly stayed CUED (5) or strictly idle (-1/2) with zero progress
-        const waitMs = isMobileTouchDevice ? 2200 : stateRef.current === 5 ? 2000 : 8500;
+        const waitMs = isMobileTouchDevice ? 1400 : stateRef.current === 5 ? 1600 : 7500;
         if (startupTapTimerRef.current) window.clearTimeout(startupTapTimerRef.current);
         startupTapTimerRef.current = window.setTimeout(() => {
           startupTapTimerRef.current = null;
@@ -4801,14 +4812,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setAltEmbedMirrorIdx((i) => (i + 1) % mirrors.length)}
-                    className="h-7 px-2.5 rounded-full bg-black/80 hover:bg-black border border-white/20 text-white text-[11px] font-bold backdrop-blur-md transition"
+                    className="h-7 px-2.5 rounded-full bg-black/80 hover:bg-black border border-white/20 text-white text-[11px] font-bold  transition"
                   >
                     تعویض سرور ({curM.name})
                   </button>
                   <button
                     type="button"
                     onClick={() => setAltEmbedMirrorIdx(-1)}
-                    className="h-7 px-2.5 rounded-full bg-black/80 hover:bg-black border border-white/20 text-white/90 text-[11px] font-bold backdrop-blur-md transition"
+                    className="h-7 px-2.5 rounded-full bg-black/80 hover:bg-black border border-white/20 text-white/90 text-[11px] font-bold  transition"
                   >
                     بستن
                   </button>
@@ -5153,7 +5164,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         width: "100%",
                         top: "-220px",
                         height: "calc(100% + 440px)",
-                        pointerEvents: "none",
+                        pointerEvents:
+                          showStartupCurtain && startupNeedsTap && !stalledBlackScreen && !relayBypassing && !loading
+                            ? "auto"
+                            : "none",
                         opacity: showEmbedPauseShield || autoNextCountdown !== null || (isAdPaused && isAdPlaying) ? 0 : 1,
                       }
                 }
@@ -5166,7 +5180,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             {showStartupCurtain && (
               <div
                 dir="rtl"
-                className="absolute inset-0 z-[25] bg-[#0a0b0e] flex flex-col items-center justify-center overflow-hidden"
+                className={clsx(
+                  "absolute inset-0 z-[25] bg-[#0a0b0e] flex flex-col items-center justify-center overflow-hidden",
+                  startupNeedsTap && !stalledBlackScreen && !relayBypassing && !loading && "pointer-events-none"
+                )}
               >
                 {posterThumb && (
                   <img
@@ -5213,7 +5230,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => recoverFromPausedAd(true)}
-                        className="h-8 px-3 rounded-full bg-white/14 hover:bg-white/22 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 backdrop-blur-md transition"
+                        className="h-8 px-3 rounded-full bg-white/14 hover:bg-white/22 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5  transition"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         <span>تلاش مجدد</span>
@@ -5232,7 +5249,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => setAltEmbedMirrorIdx(0)}
-                          className="h-8 px-3 rounded-full bg-ok/20 hover:bg-ok/30 border border-ok/45 text-white text-xs font-bold inline-flex items-center gap-1.5 backdrop-blur-md transition"
+                          className="h-8 px-3 rounded-full bg-ok/20 hover:bg-ok/30 border border-ok/45 text-white text-xs font-bold inline-flex items-center gap-1.5  transition"
                         >
                           <Play className="w-3.5 h-3.5" />
                           <span>پلیر جایگزین</span>
@@ -5241,45 +5258,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     </div>
                   </div>
                 ) : startupNeedsTap ? (
-                  <button
-                    type="button"
-                    aria-label="شروع پخش ویدیو"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      userExplicitlyPausedRef.current = false;
-                      setStartupNeedsTap(false);
-                      userUnlockedAudioRef.current = true; _sessionUserUnlockedAudio = true; iframeAudioUnlockedRef.current = true;
-                      setAutoplayMutedFallback(false);
-                      setMuted(false);
-                      sendYtCommand("unMute");
-                      sendYtCommand("setVolume", [Math.round((mpVolume || 0.85) * 100)]);
-                      sendYtCommand("playVideo");
-                      setMediaPlaying(true);
-                      if (startupTapTimerRef.current) window.clearTimeout(startupTapTimerRef.current);
-                      startupTapTimerRef.current = window.setTimeout(() => {
-                        startupTapTimerRef.current = null;
-                        if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
-                          // Stage 1: Retry playVideo cleanly (muted if browser blocks audio), NEVER drop Homa's curtain to show raw YouTube UI!
-                          sendYtCommand("mute");
-                          sendYtCommand("playVideo");
-                          setAutoplayMutedFallback(true);
-                          startupTapTimerRef.current = window.setTimeout(() => {
-                            startupTapTimerRef.current = null;
-                            if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
-                              if (item.videoId) {
-                                triggerRelayBypass("در حال انتقال به پخش مستقل هَما...");
-                              } else {
-                                setStalledBlackScreen(true);
-                              }
-                            }
-                          }, 1600);
-                        }
-                      }, 1100);
-                    }}
-                    className="relative z-10 w-16 h-16 rounded-full bg-[#0e1015]/92 hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_10px_34px_rgba(0,0,0,0.75)] transition-all duration-150 hover:scale-105 active:scale-95 animate-pop"
-                  >
-                    <Play className="w-7 h-7 fill-current ml-0.5" />
-                  </button>
+                  <div className="pointer-events-none relative z-10 flex flex-col items-center gap-2.5 px-4 text-center animate-pop">
+                    <div
+                      aria-label="برای شروع پخش لمس کنید"
+                      className="w-16 h-16 rounded-full bg-[#0e1015]/92 border border-white/25 text-white flex items-center justify-center shadow-[0_10px_34px_rgba(0,0,0,0.75)]"
+                    >
+                      <Play className="w-7 h-7 fill-current ml-0.5" />
+                    </div>
+                    <span className="px-3 py-1 rounded-full bg-black/75 border border-white/15 text-[11px] font-bold text-white/90">
+                      برای شروع پخش لمس کنید
+                    </span>
+                  </div>
                 ) : (
                   <div className="relative z-10 flex items-center justify-center">
                     <svg
@@ -5304,7 +5293,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             {isAdPaused && isAdPlaying && (
               <div
                 dir="rtl"
-                className="absolute inset-0 z-30 bg-[#0a0b0e]/94 backdrop-blur-md flex flex-col items-center justify-center gap-3 p-4"
+                className="absolute inset-0 z-30 bg-[#0a0b0e]/94  flex flex-col items-center justify-center gap-3 p-4"
               >
                 <div className="flex items-center gap-2 flex-wrap justify-center">
                   <button
@@ -5341,7 +5330,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => triggerRelayBypass("در حال انتقال به پخش بدون تبلیغ...")}
-                        className="h-7.5 px-2.5 rounded-full bg-white/12 hover:bg-accent hover:text-accent-fg backdrop-blur-md border border-white/20 text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
+                        className="h-7.5 px-2.5 rounded-full bg-white/12 hover:bg-accent hover:text-accent-fg  border border-white/20 text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
                       >
                         <ShieldCheck className="w-3 h-3" />
                         <span>پخش بدون تبلیغ</span>
@@ -5357,7 +5346,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         setIsAdPaused(false);
                         setHasRealVideoStarted(true);
                       }}
-                      className="h-7.5 px-2.5 rounded-full bg-white/12 hover:bg-white/22 backdrop-blur-md border border-white/20 text-white text-[10.5px] font-bold shadow-lg transition"
+                      className="h-7.5 px-2.5 rounded-full bg-white/12 hover:bg-white/22  border border-white/20 text-white text-[10.5px] font-bold shadow-lg transition"
                     >
                       بازگشت به پلیر
                     </button>
@@ -5377,7 +5366,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                           return next;
                         });
                       }}
-                      className="w-8 h-8 rounded-full bg-white/12 hover:bg-white/22 backdrop-blur-md border border-white/20 text-white inline-flex items-center justify-center shadow-lg transition"
+                      className="w-8 h-8 rounded-full bg-white/12 hover:bg-white/22  border border-white/20 text-white inline-flex items-center justify-center shadow-lg transition"
                     >
                       {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
                     </button>
@@ -5386,7 +5375,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       title={effectiveFullscreen ? "خروج از تمام‌صفحه" : "تمام‌صفحه"}
                       aria-label={effectiveFullscreen ? "خروج از تمام‌صفحه" : "تمام‌صفحه"}
                       onClick={toggleContainerFullscreen}
-                      className="w-8 h-8 rounded-full bg-white/12 hover:bg-white/22 backdrop-blur-md border border-white/20 text-white inline-flex items-center justify-center shadow-lg transition"
+                      className="w-8 h-8 rounded-full bg-white/12 hover:bg-white/22  border border-white/20 text-white inline-flex items-center justify-center shadow-lg transition"
                     >
                       {effectiveFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
                     </button>
@@ -5579,7 +5568,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }}
           className={
             isCompactViewport && !effectiveFullscreen
-              ? "fixed inset-0 z-[90] bg-black/65 backdrop-blur-[2px] flex items-end justify-center p-2.5 animate-fade"
+              ? "fixed inset-0 z-[90] bg-black/65  flex items-end justify-center p-2.5 animate-fade"
               : "contents"
           }
         >
@@ -5590,7 +5579,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             "text-white shadow-[0_18px_52px_rgba(0,0,0,0.78)] overflow-y-auto border border-white/14",
             isCompactViewport && !effectiveFullscreen
               ? "w-full max-w-md max-h-[76vh] rounded-3xl bg-[#14161c] pb-3 pt-1.5 animate-pop"
-              : "absolute bottom-[64px] right-3 sm:right-4 z-50 w-[276px] max-h-[min(355px,calc(100%-72px))] rounded-2xl bg-[#14161c]/98 backdrop-blur-xl py-2 animate-pop"
+              : "absolute bottom-[64px] right-3 sm:right-4 z-50 w-[276px] max-h-[min(355px,calc(100%-72px))] rounded-2xl bg-[#14161c]/98  py-2 animate-pop"
           )}
         >
           {isCompactViewport && !effectiveFullscreen && (
@@ -5622,7 +5611,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   </span>
                   <span className="inline-flex items-center gap-1 text-[11px] text-white/75">
                     <span>
-                      {QUALITY_LOCK_OPTIONS.find((o) => o.mode === qualityLock)?.shortLabel || "قفل 1080p"}
+                      {QUALITY_LOCK_OPTIONS.find((o) => o.mode === qualityLock)?.shortLabel || "قفل 720p"}
                       {currentQualityLabel ? ` · ${currentQualityLabel}` : ""}
                     </span>
                     <ChevronLeft className="w-3.5 h-3.5" />
@@ -5808,7 +5797,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <span>قفل کیفیت ویدیو</span>
               </button>
               <div className="px-3.5 py-1.5 text-[10.5px] text-white/60 border-b border-white/10 leading-5">
-                قفل کیفیت مستقل از سرعت اینترنت، دقیقاً بالاترین کیفیت موجود تا سقف انتخابی را قفل می‌کند (اول 1080p، اگر نبود 720p، بعد 480p، 360p و...).
+                قفل کیفیت مستقل از سرعت اینترنت، دقیقاً بالاترین کیفیت موجود تا سقف انتخابی را قفل می‌کند (اول 720p، اگر نبود 480p، بعد 360p و...).
               </div>
               {QUALITY_LOCK_OPTIONS.map((opt) => {
                 const isAct = qualityLock === opt.mode;
@@ -6178,7 +6167,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           >
             {/* Top Row: Clean Truncated Title + Resize (− / +) + OS Popout + Expand (⤢) + Close (×) directly on video */}
             <div dir="rtl" className="flex items-center justify-between gap-1.5 min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0 flex-1 max-w-[52%] px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/12 pointer-events-auto overflow-hidden">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1 max-w-[52%] px-2.5 py-1 rounded-full bg-black/65  border border-white/12 pointer-events-auto overflow-hidden">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#E5BC5E] shrink-0" />
                 <span className="text-[11px] font-bold text-white/95 truncate">{item.title || "پخش شناور هَما"}</span>
               </div>
@@ -6191,7 +6180,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     e.stopPropagation();
                     stepInAppPipSize(-1);
                   }}
-                  className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center backdrop-blur-md transition active:scale-95"
+                  className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center  transition active:scale-95"
                 >
                   <Minus className="w-3 h-3" />
                 </button>
@@ -6202,7 +6191,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     e.stopPropagation();
                     stepInAppPipSize(1);
                   }}
-                  className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center backdrop-blur-md transition active:scale-95"
+                  className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center  transition active:scale-95"
                 >
                   <Plus className="w-3 h-3" />
                 </button>
@@ -6215,7 +6204,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       e.stopPropagation();
                       void openOsDocumentPip();
                     }}
-                    className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center backdrop-blur-md transition active:scale-95"
+                    className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center  transition active:scale-95"
                   >
                     <ExternalLink className="w-3 h-3" />
                   </button>
@@ -6227,7 +6216,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     e.stopPropagation();
                     onExpandFromPip?.();
                   }}
-                  className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center backdrop-blur-md transition active:scale-95"
+                  className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center  transition active:scale-95"
                 >
                   <Maximize2 className="w-3 h-3" />
                 </button>
@@ -6238,7 +6227,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     e.stopPropagation();
                     onCloseFloatingPip?.();
                   }}
-                  className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-red-500 border border-white/18 hover:border-red-400 text-white inline-flex items-center justify-center backdrop-blur-md transition active:scale-95"
+                  className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-red-500 border border-white/18 hover:border-red-400 text-white inline-flex items-center justify-center  transition active:scale-95"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -6255,7 +6244,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   if (onPrevRef.current) onPrevRef.current();
                   else playPrevMedia();
                 }}
-                className="pointer-events-auto w-9 h-9 rounded-full bg-black/72 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center backdrop-blur-md shadow-lg transition hover:scale-105 active:scale-95"
+                className="pointer-events-auto w-9 h-9 rounded-full bg-black/72 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center  shadow-lg transition hover:scale-105 active:scale-95"
               >
                 <SkipBack className="w-4 h-4 fill-current" />
               </button>
@@ -6267,7 +6256,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   e.stopPropagation();
                   togglePlay();
                 }}
-                className="pointer-events-auto w-11 h-11 rounded-full bg-[#0e1015]/88 hover:bg-[#E5BC5E] hover:text-[#0b0d11] border border-[#E5BC5E]/45 text-white inline-flex items-center justify-center backdrop-blur-md shadow-xl transition hover:scale-105 active:scale-95"
+                className="pointer-events-auto w-11 h-11 rounded-full bg-[#0e1015]/88 hover:bg-[#E5BC5E] hover:text-[#0b0d11] border border-[#E5BC5E]/45 text-white inline-flex items-center justify-center  shadow-xl transition hover:scale-105 active:scale-95"
               >
                 {mpPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
               </button>
@@ -6280,7 +6269,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   if (onNextRef.current) onNextRef.current();
                   else playNextMedia();
                 }}
-                className="pointer-events-auto w-9 h-9 rounded-full bg-black/72 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center backdrop-blur-md shadow-lg transition hover:scale-105 active:scale-95"
+                className="pointer-events-auto w-9 h-9 rounded-full bg-black/72 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center  shadow-lg transition hover:scale-105 active:scale-95"
               >
                 <SkipForward className="w-4 h-4 fill-current" />
               </button>
