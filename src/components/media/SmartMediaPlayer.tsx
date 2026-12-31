@@ -38,7 +38,6 @@ import {
   VolumeX,
   WifiOff,
   X,
-  Youtube,
 } from "lucide-react";
 import clsx from "clsx";
 import type { MediaItem, YouTubeEngineMode } from "../../types/planner";
@@ -597,8 +596,7 @@ const BilingualSubtitleOverlay: React.FC<{
       setSecondaryText((prev) => (prev === nextSec ? prev : nextSec));
     };
     sample();
-    if (!playing) return;
-    const tid = window.setInterval(sample, 150);
+    const tid = window.setInterval(sample, playing ? 150 : 350);
     return () => window.clearInterval(tid);
   }, [enabled, cues, secondaryCues, playing, playbackRate, offsetSec, curTimeRef, curTimeUpdatedAtRef, videoRef, audioRef]);
 
@@ -1369,36 +1367,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (opt) addToast(`کیفیت پخش روی «${opt.shortLabel}» تنظیم شد.`);
   };
 
-  // 100% Guaranteed Residential-IP Native Caption Fallback:
-  // If YouTube's datacenter POT blocks all external APIs for this video, seamlessly activate YouTube's own built-in captions
-  // using BOTH live `setOption` AND official `cc_load_policy=1&cc_lang_pref=...` embed reload at the EXACT current second!
-  const activateNativeYtCaptionFallback = (srcCode = "", targetLang = "fa") => {
-    if (!useOfficialEmbed) return false;
-    const alreadyActive = nativeCaptionFallbackRef.current;
-    nativeCaptionFallbackRef.current = true;
-    setNativeCaptionFallback(true);
-    const tl = (targetLang || "").trim().toLowerCase();
-    const cleanSrc = srcCode && srcCode !== "auto" && srcCode !== "local" ? srcCode : "";
-    const applyTrack = () => {
-      sendYtCommand("loadModule", ["captions"]);
-      const primaryCode = cleanSrc || (tl && tl !== "off" ? tl : "en");
-      const trackOpt: Record<string, unknown> = { languageCode: primaryCode };
-      if (tl && tl !== "off" && !primaryCode.toLowerCase().startsWith(tl)) {
-        trackOpt.translationLanguage = { languageCode: tl };
-      }
-      sendYtCommand("setOption", ["captions", "track", trackOpt]);
-      sendYtCommand("setOption", ["captions", "fontSize", 0]);
-    };
-    applyTrack();
-    if (!alreadyActive && !forceNativeCaptions) {
-      // Save exact current second so `cc_load_policy=1` reload resumes seamlessly with 100% guaranteed YouTube captions!
-      const safeSec = Math.max(0, Math.floor(lastMainTimeRef.current || curTimeRef.current || resumeStartRef.current || 0));
-      resumeStartRef.current = safeSec;
-      setForceNativeCaptions(true);
-    } else {
-      window.setTimeout(() => { if (nativeCaptionFallbackRef.current) applyTrack(); }, 450);
-    }
-    return true;
+  // Homa strictly renders 100% custom subtitles inside BilingualSubtitleOverlay (NEVER exposes YouTube's raw player chrome!)
+  const activateNativeYtCaptionFallback = (_srcCode = "", _targetLang = "fa") => {
+    return false;
   };
 
   // Unmuted Autoplay Nudge (NEVER mutes the user's video!):
@@ -2310,37 +2281,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   //    - If no pre-roll occurred, keeps the stream warm in RAM to kill any future mid-roll ad at 0ms!
   // 2. Stagger-warms the next 3 upcoming tracks in Mix/Queue/Related so subsequent tracks launch at 0ms with 0 ads!
   // 3. Loads verified SponsorBlock `"sponsor"` segments non-blockingly so in-video sponsor reads skip automatically!
+  // Reuse already-warm ad-free stream from RAM if present (ZERO idle background network fetches on normal playback!)
   useEffect(() => {
     if (standby || !useOfficialEmbed || relayFirstMode || !item.videoId) return;
     const vid = item.videoId;
-    const existing = getCachedAdFreeStream(vid, ytProxyUrl) || (_adFreeStreamCache.get(vid)?.exp || 0) > Date.now() ? (_adFreeStreamCache.get(vid)?.stream || getCachedAdFreeStream(vid, ytProxyUrl)) : null;
+    const existing =
+      (_adFreeStreamCache.get(vid)?.exp || 0) > Date.now()
+        ? _adFreeStreamCache.get(vid)?.stream || null
+        : getCachedAdFreeStream(vid, ytProxyUrl);
     if (existing && (existing.hlsUrl || existing.videoUrl)) {
       silentAdStreamRef.current = existing;
-      return;
     }
-    const tid = window.setTimeout(() => {
-      if (standbyRef.current || warmIframeVidRef.current !== vid) return;
-      prefetchAdFreeStream(vid, ytProxyUrl, item.playlistId)
-        .then((resolved) => {
-          if (!resolved || !(resolved.hlsUrl || resolved.videoUrl)) return;
-          _adFreeStreamCache.set(vid, { stream: resolved, exp: Date.now() + 5 * 60 * 1000 });
-          if (standbyRef.current || warmIframeVidRef.current !== vid) return;
-          silentAdStreamRef.current = resolved;
-          if (adActiveRef.current) {
-            const safeSec = Math.max(0, Math.floor(lastMainTimeRef.current || resumeStartRef.current || 0));
-            resumeStartRef.current = safeSec;
-            adActiveRef.current = false;
-            setIsAdPlaying(false);
-            setIsAdPaused(false);
-            setStalledBlackScreen(false);
-            setStartupNeedsTap(false);
-            setMediaPlaying(true);
-            setForceRelayForVid(vid);
-          }
-        })
-        .catch(() => {});
-    }, 4500);
-    return () => window.clearTimeout(tid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [standby, useOfficialEmbed, relayFirstMode, item.videoId, ytProxyUrl]);
 
@@ -2658,7 +2609,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             // - Distinguish `lastLoadedFracLocal === -1` (unreported by YouTube -> NOT an ad!) from explicit `0` (IMA ad)!
             // - Confirm at 0ms if buffered/verified; if unreported (`-1`), confirm after 150ms unless an explicit ad signal arrives!
             const explicitZeroLoadNow = lastLoadedFracLocal >= 0 && lastLoadedFracLocal <= 0.001;
-            if (confirmedMainVidLocal && curTimeRef.current >= 0.35) {
+            if (confirmedMainVidLocal && curTimeRef.current >= 0.55) {
               markRealVideoStarted();
             } else if (!explicitZeroLoadNow) {
               window.setTimeout(() => {
@@ -2667,7 +2618,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   confirmedMainVidLocal = true;
                   markRealVideoStarted();
                 }
-              }, 380);
+              }, 480);
             }
           }
         } else if (st === 2) {
@@ -3154,7 +3105,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 reportedCur - lastPlayingCurLocal < 3.5;
               lastPlayingCurLocal = reportedCur;
               playingConfirmedTicks++;
-              if (smoothAdvance || (validResumePos && reportedCur >= 0.35) || playingConfirmedTicks >= 2) {
+              if ((smoothAdvance && reportedCur >= 0.45) || (validResumePos && reportedCur >= 0.55) || playingConfirmedTicks >= 3) {
                 confirmedMainVidLocal = true;
                 setStalledBlackScreen(false);
                 markRealVideoStarted();
@@ -4576,14 +4527,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         {/* Ultra-Clean Floating Ring Loader (Mid-playback buffering ONLY — startup curtain has its own single loader!) */}
         {showMidBufferingRing && (
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center animate-fade">
-            <svg
-              className="sb-ring-svg w-11 h-11 sm:w-12 sm:h-12 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]"
-              viewBox="0 0 50 50"
-              aria-label="در حال بارگذاری"
-            >
-              <circle cx="25" cy="25" r="20" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="3.2" />
-              <circle className="sb-ring-circle" cx="25" cy="25" r="20" fill="none" stroke="#ffffff" strokeWidth="3.2" />
-            </svg>
+            <div className="w-16 h-16 rounded-full bg-[#0a0b0e]/95 border border-white/15 flex items-center justify-center shadow-[0_8px_28px_rgba(0,0,0,0.85)]">
+              <svg
+                className="sb-ring-svg w-10 h-10"
+                viewBox="0 0 50 50"
+                aria-label="در حال بارگذاری"
+              >
+                <circle cx="25" cy="25" r="20" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="3.2" />
+                <circle className="sb-ring-circle" cx="25" cy="25" r="20" fill="none" stroke="#ffffff" strokeWidth="3.2" />
+              </svg>
+            </div>
           </div>
         )}
 
@@ -4647,7 +4600,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2 text-[11.5px]">
                 {[
                   ["Space / K", "پخش یا توقف"],
-                  ["نگه داشتن Space / کلیک", "سرعت موقت 2x (مثل یوتیوب)"],
+                  ["نگه داشتن Space / کلیک", "سرعت موقت 2x"],
                   ["J / L", "۱۰ ثانیه عقب / جلو"],
                   ["← / →", "۵ ثانیه عقب / جلو"],
                   ["↑ / ↓", "کم و زیاد کردن صدا (۵٪)"],
@@ -4674,7 +4627,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         {/* Auto-Next Countdown Overlay */}
         {autoNextCountdown !== null && (
-          <div className="absolute inset-0 z-40 bg-black/82 flex flex-col items-center justify-center p-5 text-center gap-3 animate-fade">
+          <div className="absolute inset-0 z-40 bg-[#0a0b0e] flex flex-col items-center justify-center p-5 text-center gap-3 animate-fade">
             <div className="text-[11px] font-bold text-accent">پخش خودکار ویدیوی بعدی</div>
             <div className="text-sm sm:text-base font-bold text-white max-w-md line-clamp-2">
               {nextItemTitle || "ویدیوی بعدی"}
@@ -4767,7 +4720,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </span>
               </div>
               <p className="text-xs text-ink-2 leading-6">
-                برای تماشای این ویدیو بدون خروج از هَما و بدون نیاز به ورود در یوتیوب، یکی از حالت‌های پخش مستقل زیر را بزنید:
+                برای تماشای این ویدیو داخل هَما، یکی از حالت‌های پخش مستقل زیر را انتخاب کنید:
               </p>
             </div>
             <div className="relative z-10 flex items-center flex-wrap justify-center gap-2 pt-1">
@@ -4823,7 +4776,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   }}
                   className="h-9 px-4 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-ink-1 text-xs font-bold inline-flex items-center gap-1.5 transition"
                 >
-                  <Youtube className="w-3.5 h-3.5 text-red-500" />
+                  <ExternalLink className="w-3.5 h-3.5 text-accent" />
                   <span>پخش در پنجره پاپ‌آپ</span>
                 </button>
               )}
@@ -5075,15 +5028,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         width: "100%",
                         height: "100%",
                         pointerEvents: "auto",
-                        opacity: showStartupCurtain || showEmbedPauseShield || autoNextCountdown !== null || (isAdPaused && isAdPlaying) ? 0 : 1,
-                      }
-                    : nativeCaptionFallback && subtitlesEnabled && hasRealVideoStarted && !adPassThrough
-                    ? {
-                        position: "absolute",
-                        inset: 0,
-                        width: "100%",
-                        height: "100%",
-                        pointerEvents: "none",
                         opacity: showStartupCurtain || showEmbedPauseShield || autoNextCountdown !== null || (isAdPaused && isAdPlaying) ? 0 : 1,
                       }
                     : {
@@ -5944,7 +5888,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   <div className="flex items-center gap-1">
                     {(
                       [
-                        ["youtube", "یوتیوب"],
+                        ["youtube", "سینمایی"],
                         ["solid", "تیره"],
                         ["outline", "ساده"],
                       ] as Array<[SubtitleBgStyle, string]>

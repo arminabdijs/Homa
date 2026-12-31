@@ -33,13 +33,7 @@ export const App: React.FC = () => {
     if (route === "youtube" && !ytMounted) setYtMounted(true);
   }, [route, ytMounted]);
 
-  // Preload YouTubeView JS chunk silently when browser is idle so opening YouTube tab takes 0ms
-  useEffect(() => {
-    const tid = window.setTimeout(() => {
-      import("./views/YouTubeView").catch(() => {});
-    }, 1800);
-    return () => window.clearTimeout(tid);
-  }, []);
+  // YouTubeView chunk loads cleanly on-demand when user opens the tab (zero boot CPU/RAM overhead!)
   const selectedDate = usePlannerStore((s) => s.data.selectedDate);
   const setCmdOpen = usePlannerStore((s) => s.setCmdOpen);
   const setAuthModalOpen = usePlannerStore((s) => s.setAuthModalOpen);

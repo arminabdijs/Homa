@@ -1,5 +1,5 @@
-// Homa Ultra-Fast PWA Service Worker (v14.64.0)
-const CACHE_NAME = "homa-shell-v14-64";
+// Homa Ultra-Fast PWA Service Worker (v14.65.0)
+const CACHE_NAME = "homa-shell-v14-65";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
