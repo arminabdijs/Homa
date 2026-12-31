@@ -53,7 +53,7 @@ import { connectYouTubeAccount, getStoredProfile, getYouTubeAccessToken, hasYouT
 import { getUniversalUser, initUniversalAuth, loginUniversalAccount, logoutUniversalAccount, registerUniversalAccount, scheduleUniversalPush } from "../lib/universalAuth";
 import { playAlarmLoop, stopAlarm } from "../lib/audio";
 import { deleteLocalMediaFile } from "../lib/mediaVault";
-import { fetchYouTubeOAuthSync, sendYouTubeAccountAction, videoCardToMediaItem, type FullYouTubeAccountSyncResult } from "../lib/youtube";
+import { clearYouTubeClientCache, fetchYouTubeOAuthSync, sendYouTubeAccountAction, videoCardToMediaItem, type FullYouTubeAccountSyncResult } from "../lib/youtube";
 import { decryptPayload, isEncryptedEnvelope, safeJsonParse } from "../lib/security";
 
 const TIMER_STORAGE_KEY = "sb_os_v2_timer";
@@ -361,7 +361,16 @@ interface PlannerStore {
     }>,
     appendToHistory?: boolean
   ) => number;
-  mergeFullYouTubeAccountSync: (res: FullYouTubeAccountSyncResult) => { addedSubs: number; addedPlaylists: number; addedHistory: number };
+  mergeFullYouTubeAccountSync: (res: FullYouTubeAccountSyncResult) => {
+    addedSubs: number;
+    removedSubs: number;
+    addedPlaylists: number;
+    removedPlaylists: number;
+    addedLikes: number;
+    removedLikes: number;
+    addedHistory: number;
+  };
+  syncYouTubeAccountNow: (opts?: { interactive?: boolean; showToast?: boolean }) => Promise<boolean>;
   addVideoToYouTubePlaylist: (playlistId: string, videoId: string, playlistTitle?: string) => Promise<boolean>;
   removeVideoFromYouTubePlaylist: (playlistId: string, videoId: string, playlistTitle?: string) => Promise<boolean>;
   createYouTubePlaylistOnAccount: (
@@ -640,16 +649,18 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           const cur = get().data;
           const curProgCount = Object.keys(cur.youtubeWatchProgress || {}).length;
           const idbProgCount = Object.keys(idbVault.youtubeWatchProgress || {}).length;
-          if (!hasAnyYouTubeData(cur) || idbProgCount > curProgCount || (Number(idbVault.updatedAt) || 0) > (Number(cur.updatedAt) || 0)) {
+          const vaultStrictlyNewer = (Number(idbVault.updatedAt) || 0) > (Number(cur.updatedAt) || 0) + 1500;
+          if (!hasAnyYouTubeData(cur) || idbProgCount > curProgCount || vaultStrictlyNewer) {
             const mergedProg = { ...(idbVault.youtubeWatchProgress || {}), ...(cur.youtubeWatchProgress || {}) };
+            const adoptLists = !hasAnyYouTubeData(cur) || vaultStrictlyNewer;
             const nextState: PlannerState = {
               ...cur,
-              youtubeHistory: cur.youtubeHistory.length >= (idbVault.youtubeHistory?.length || 0) ? cur.youtubeHistory : idbVault.youtubeHistory || cur.youtubeHistory,
-              youtubeWatchLater: cur.youtubeWatchLater.length >= (idbVault.youtubeWatchLater?.length || 0) ? cur.youtubeWatchLater : idbVault.youtubeWatchLater || cur.youtubeWatchLater,
-              youtubeSubscriptions: cur.youtubeSubscriptions.length >= (idbVault.youtubeSubscriptions?.length || 0) ? cur.youtubeSubscriptions : idbVault.youtubeSubscriptions || cur.youtubeSubscriptions,
-              youtubeLikedVideos: cur.youtubeLikedVideos.length >= (idbVault.youtubeLikedVideos?.length || 0) ? cur.youtubeLikedVideos : idbVault.youtubeLikedVideos || cur.youtubeLikedVideos,
-              youtubeInterests: cur.youtubeInterests.length >= (idbVault.youtubeInterests?.length || 0) ? cur.youtubeInterests : idbVault.youtubeInterests || cur.youtubeInterests,
-              youtubeSavedPlaylists: cur.youtubeSavedPlaylists.length >= (idbVault.youtubeSavedPlaylists?.length || 0) ? cur.youtubeSavedPlaylists : idbVault.youtubeSavedPlaylists || cur.youtubeSavedPlaylists,
+              youtubeHistory: adoptLists && (idbVault.youtubeHistory?.length || 0) > 0 ? idbVault.youtubeHistory! : cur.youtubeHistory,
+              youtubeWatchLater: adoptLists && (idbVault.youtubeWatchLater?.length || 0) > 0 ? idbVault.youtubeWatchLater! : cur.youtubeWatchLater,
+              youtubeSubscriptions: adoptLists ? (idbVault.youtubeSubscriptions || cur.youtubeSubscriptions) : cur.youtubeSubscriptions,
+              youtubeLikedVideos: adoptLists ? (idbVault.youtubeLikedVideos || cur.youtubeLikedVideos) : cur.youtubeLikedVideos,
+              youtubeInterests: adoptLists && (idbVault.youtubeInterests?.length || 0) > 0 ? idbVault.youtubeInterests! : cur.youtubeInterests,
+              youtubeSavedPlaylists: adoptLists ? (idbVault.youtubeSavedPlaylists || cur.youtubeSavedPlaylists) : cur.youtubeSavedPlaylists,
               youtubeWatchProgress: mergedProg,
               youtubeVideoNotes: Object.keys(cur.youtubeVideoNotes || {}).length >= Object.keys(idbVault.youtubeVideoNotes || {}).length ? cur.youtubeVideoNotes : idbVault.youtubeVideoNotes || cur.youtubeVideoNotes,
             };
@@ -2019,6 +2030,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             channel: pl.channel,
             thumbnail: pl.thumbnail,
             videosCount: pl.videosCount,
+            manualBookmark: true,
             addedAt: now,
             updatedAt: now,
           };
@@ -2386,61 +2398,187 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     },
 
     mergeFullYouTubeAccountSync(res) {
-      if (!res?.ok) return { addedSubs: 0, addedPlaylists: 0, addedHistory: 0 };
+      if (!res?.ok) {
+        return { addedSubs: 0, removedSubs: 0, addedPlaylists: 0, removedPlaylists: 0, addedLikes: 0, removedLikes: 0, addedHistory: 0 };
+      }
       const proxy = get().data.settings.ytProxyUrl;
       const now = Date.now();
       let addedSubs = 0;
+      let removedSubs = 0;
       let addedPlaylists = 0;
+      let removedPlaylists = 0;
+      let addedLikes = 0;
+      let removedLikes = 0;
 
       commit((d) => {
-        const subMap = new Map(d.youtubeSubscriptions.map((s) => [s.channelId, s]));
-        for (const ch of res.subscriptions || []) {
-          if (!ch.channelId) continue;
-          const prev = subMap.get(ch.channelId);
-          if (!prev) {
-            subMap.set(ch.channelId, {
-              id: ch.channelId,
-              channelId: ch.channelId,
-              name: ch.name || "کانال یوتیوب",
-              avatar: ch.avatar,
-              verified: ch.verified,
-              subscribedAt: now,
-              updatedAt: now,
-            });
-            addedSubs++;
-          } else if (ch.avatar && !prev.avatar) {
-            subMap.set(ch.channelId, { ...prev, avatar: ch.avatar, name: ch.name || prev.name });
-          }
-        }
-        d.youtubeSubscriptions = Array.from(subMap.values()).map((s, idx) => ({ ...s, priorityOrder: typeof s.priorityOrder === "number" ? s.priorityOrder : idx }));
+        const nextDeleted: Record<string, number> = { ...(d.deletedIds || {}) };
 
-        const plMap = new Map(d.youtubeSavedPlaylists.map((p) => [p.playlistId, p]));
-        for (const pl of res.playlists || []) {
-          if (!pl.playlistId) continue;
-          const prev = plMap.get(pl.playlistId);
-          if (!prev) {
-            plMap.set(pl.playlistId, {
-              id: `ytpl_${pl.playlistId}`,
-              playlistId: pl.playlistId,
-              title: pl.title || "پلی‌لیست یوتیوب",
-              channel: pl.channel,
-              thumbnail: pl.thumbnail,
-              videosCount: pl.videosCount,
-              addedAt: now,
-              updatedAt: now,
-            });
-            addedPlaylists++;
-          } else {
-            plMap.set(pl.playlistId, {
-              ...prev,
-              title: pl.title || prev.title,
-              thumbnail: pl.thumbnail || prev.thumbnail,
-              videosCount: pl.videosCount || prev.videosCount,
-            });
-          }
-        }
-        d.youtubeSavedPlaylists = Array.from(plMap.values());
+        // 1. SUBSCRIPTIONS — Full authoritative reconcile when YouTube returned all pages (removes unsubscribed channels!)
+        const prevSubs = d.youtubeSubscriptions || [];
+        const prevSubMap = new Map(prevSubs.map((s) => [s.channelId, s]));
+        if (res.subscriptionsComplete) {
+          const remoteSubs = res.subscriptions || [];
+          const remoteIdSet = new Set<string>();
+          const kept: YouTubeSubscription[] = [];
+          const newlyAdded: YouTubeSubscription[] = [];
 
+          for (const ch of remoteSubs) {
+            if (!ch.channelId || remoteIdSet.has(ch.channelId)) continue;
+            remoteIdSet.add(ch.channelId);
+            delete nextDeleted[ch.channelId];
+            const prev = prevSubMap.get(ch.channelId);
+            if (prev) {
+              kept.push({
+                ...prev,
+                name: ch.name || prev.name,
+                avatar: ch.avatar || prev.avatar,
+                verified: ch.verified ?? prev.verified,
+                updatedAt: now,
+              });
+            } else {
+              newlyAdded.push({
+                id: ch.channelId,
+                channelId: ch.channelId,
+                name: ch.name || "کانال یوتیوب",
+                avatar: ch.avatar,
+                verified: ch.verified,
+                subscribedAt: now,
+                updatedAt: now,
+              });
+              addedSubs++;
+            }
+          }
+
+          // Preserve user's custom drag-and-drop order among existing subscriptions
+          kept.sort((a, b) => {
+            const ao = typeof a.priorityOrder === "number" ? a.priorityOrder : 999999;
+            const bo = typeof b.priorityOrder === "number" ? b.priorityOrder : 999999;
+            if (ao !== bo) return ao - bo;
+            return (b.subscribedAt || 0) - (a.subscribedAt || 0);
+          });
+
+          for (const oldSub of prevSubs) {
+            if (!remoteIdSet.has(oldSub.channelId)) {
+              removedSubs++;
+              nextDeleted[oldSub.channelId] = now;
+            }
+          }
+
+          d.youtubeSubscriptions = [...kept, ...newlyAdded].map((s, idx) => ({
+            ...s,
+            priorityOrder: idx,
+          }));
+        } else {
+          // Partial/fallback additive merge (safe against network hiccups)
+          const subMap = new Map(prevSubMap);
+          for (const ch of res.subscriptions || []) {
+            if (!ch.channelId) continue;
+            delete nextDeleted[ch.channelId];
+            const prev = subMap.get(ch.channelId);
+            if (!prev) {
+              subMap.set(ch.channelId, {
+                id: ch.channelId,
+                channelId: ch.channelId,
+                name: ch.name || "کانال یوتیوب",
+                avatar: ch.avatar,
+                verified: ch.verified,
+                subscribedAt: now,
+                updatedAt: now,
+              });
+              addedSubs++;
+            } else {
+              subMap.set(ch.channelId, {
+                ...prev,
+                avatar: ch.avatar || prev.avatar,
+                name: ch.name || prev.name,
+                verified: ch.verified ?? prev.verified,
+              });
+            }
+          }
+          d.youtubeSubscriptions = Array.from(subMap.values()).map((s, idx) => ({
+            ...s,
+            priorityOrder: typeof s.priorityOrder === "number" ? s.priorityOrder : idx,
+          }));
+        }
+
+        // 2. PLAYLISTS — Full authoritative reconcile for account playlists (preserves manual third-party bookmarks!)
+        const prevPls = d.youtubeSavedPlaylists || [];
+        const prevPlMap = new Map(prevPls.map((p) => [p.playlistId, p]));
+        if (res.playlistsComplete) {
+          const remotePlIds = new Set<string>();
+          const nextPls: SavedYouTubePlaylist[] = [];
+          for (const pl of res.playlists || []) {
+            if (!pl.playlistId || remotePlIds.has(pl.playlistId)) continue;
+            remotePlIds.add(pl.playlistId);
+            const entryId = `ytpl_${pl.playlistId}`;
+            delete nextDeleted[entryId];
+            const prev = prevPlMap.get(pl.playlistId);
+            if (prev) {
+              nextPls.push({
+                ...prev,
+                title: pl.title || prev.title,
+                channel: pl.channel || prev.channel,
+                thumbnail: pl.thumbnail || prev.thumbnail,
+                videosCount: typeof pl.videosCount === "number" ? pl.videosCount : prev.videosCount,
+                manualBookmark: false,
+                updatedAt: now,
+              });
+            } else {
+              nextPls.push({
+                id: entryId,
+                playlistId: pl.playlistId,
+                title: pl.title || "پلی‌لیست یوتیوب",
+                channel: pl.channel,
+                thumbnail: pl.thumbnail,
+                videosCount: pl.videosCount,
+                manualBookmark: false,
+                addedAt: now,
+                updatedAt: now,
+              });
+              addedPlaylists++;
+            }
+          }
+          for (const oldPl of prevPls) {
+            if (remotePlIds.has(oldPl.playlistId)) continue;
+            if (oldPl.manualBookmark) {
+              nextPls.push(oldPl);
+            } else {
+              removedPlaylists++;
+              nextDeleted[oldPl.id] = now;
+            }
+          }
+          d.youtubeSavedPlaylists = nextPls;
+        } else {
+          const plMap = new Map(prevPlMap);
+          for (const pl of res.playlists || []) {
+            if (!pl.playlistId) continue;
+            const prev = plMap.get(pl.playlistId);
+            if (!prev) {
+              plMap.set(pl.playlistId, {
+                id: `ytpl_${pl.playlistId}`,
+                playlistId: pl.playlistId,
+                title: pl.title || "پلی‌لیست یوتیوب",
+                channel: pl.channel,
+                thumbnail: pl.thumbnail,
+                videosCount: pl.videosCount,
+                manualBookmark: false,
+                addedAt: now,
+                updatedAt: now,
+              });
+              addedPlaylists++;
+            } else {
+              plMap.set(pl.playlistId, {
+                ...prev,
+                title: pl.title || prev.title,
+                thumbnail: pl.thumbnail || prev.thumbnail,
+                videosCount: typeof pl.videosCount === "number" ? pl.videosCount : prev.videosCount,
+              });
+            }
+          }
+          d.youtubeSavedPlaylists = Array.from(plMap.values());
+        }
+
+        // 3. WATCH LATER (if provided)
         const wlIds = new Set(d.youtubeWatchLater.map((x) => x.videoId || x.id));
         const newWl: MediaItem[] = [];
         for (const v of res.watchLater || []) {
@@ -2449,24 +2587,118 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             newWl.push(videoCardToMediaItem(v, proxy));
           }
         }
-        if (newWl.length) d.youtubeWatchLater = [...d.youtubeWatchLater, ...newWl].slice(0, 150);
+        if (newWl.length) d.youtubeWatchLater = [...newWl, ...d.youtubeWatchLater].slice(0, 250);
 
-        const lkIds = new Set(d.youtubeLikedVideos.map((x) => x.videoId || x.id));
-        const newLk: MediaItem[] = [];
-        for (const v of res.likedVideos || []) {
-          if (v.videoId && !lkIds.has(v.videoId)) {
-            lkIds.add(v.videoId);
-            newLk.push(videoCardToMediaItem(v, proxy));
+        // 4. LIKED VIDEOS — Full authoritative reconcile in YouTube's newest-first order (up to 500!)
+        const prevLikes = d.youtubeLikedVideos || [];
+        const prevLikeMap = new Map(prevLikes.map((x) => [x.videoId || x.id, x]));
+        if (res.likedComplete) {
+          const remoteLikeIds = new Set<string>();
+          const nextLikes: MediaItem[] = [];
+          for (const v of res.likedVideos || []) {
+            if (!v.videoId || remoteLikeIds.has(v.videoId)) continue;
+            remoteLikeIds.add(v.videoId);
+            const prev = prevLikeMap.get(v.videoId);
+            const item = videoCardToMediaItem(v, proxy);
+            if (prev) {
+              delete nextDeleted[prev.id];
+              nextLikes.push({ ...item, id: prev.id, addedAt: prev.addedAt, updatedAt: now });
+            } else {
+              nextLikes.push(item);
+              addedLikes++;
+            }
           }
+          for (const oldLike of prevLikes) {
+            const key = oldLike.videoId || oldLike.id;
+            if (!remoteLikeIds.has(key)) {
+              removedLikes++;
+              nextDeleted[oldLike.id] = now;
+            }
+          }
+          d.youtubeLikedVideos = nextLikes.slice(0, 500);
+        } else {
+          const newLk: MediaItem[] = [];
+          for (const v of res.likedVideos || []) {
+            if (v.videoId && !prevLikeMap.has(v.videoId)) {
+              prevLikeMap.set(v.videoId, videoCardToMediaItem(v, proxy));
+              newLk.push(videoCardToMediaItem(v, proxy));
+              addedLikes++;
+            }
+          }
+          if (newLk.length) d.youtubeLikedVideos = [...newLk, ...prevLikes].slice(0, 500);
         }
-        if (newLk.length) d.youtubeLikedVideos = [...d.youtubeLikedVideos, ...newLk].slice(0, 150);
+
+        d.deletedIds = nextDeleted;
       }, { sync: false, ytVault: true });
+
+      // Flush updated YouTube vault IMMEDIATELY to localStorage & IndexedDB so removed items can NEVER resurrect on reload!
+      saveYouTubeVaultLocally(get().data);
 
       const addedHistory = get().syncYouTubeWatchedCards(
         [...(res.history || []), ...(res.homeVideos || []), ...(res.watchLater || []), ...(res.likedVideos || [])],
         true
       );
-      return { addedSubs, addedPlaylists, addedHistory };
+
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("homa:yt-account-synced", {
+            detail: {
+              addedSubs,
+              removedSubs,
+              addedPlaylists,
+              removedPlaylists,
+              addedLikes,
+              removedLikes,
+              freshSeeds: (res.likedVideos || []).slice(0, 6).map((v) => v.videoId).filter(Boolean),
+            },
+          })
+        );
+      }
+
+      return { addedSubs, removedSubs, addedPlaylists, removedPlaylists, addedLikes, removedLikes, addedHistory };
+    },
+
+    async syncYouTubeAccountNow(opts = {}) {
+      const interactive = Boolean(opts.interactive);
+      const showToast = Boolean(opts.showToast);
+      try {
+        let tok = await getYouTubeAccessToken(false).catch(() => null);
+        if (!tok && interactive) {
+          tok = await getYouTubeAccessToken(true).catch(() => null);
+        }
+        if (!tok) {
+          if (showToast) {
+            get().addToast("برای تازه‌سازی مستقیم از یوتیوب، ابتدا با حساب گوگل وارد شوید.", { type: "warn" });
+          }
+          return false;
+        }
+        set({ youtubeConnected: true });
+        clearYouTubeClientCache();
+        const synced = await fetchYouTubeOAuthSync(tok, get().data.settings.ytProxyUrl);
+        if (synced?.ok) {
+          const stRes = get().mergeFullYouTubeAccountSync(synced);
+          if (showToast) {
+            const diffNotes: string[] = [];
+            if (stRes.removedSubs > 0) diffNotes.push(`${toFaDigits(stRes.removedSubs)} اشتراک حذف‌شده پاک شد`);
+            if (stRes.addedSubs > 0) diffNotes.push(`${toFaDigits(stRes.addedSubs)} اشتراک جدید`);
+            if (stRes.removedPlaylists > 0) diffNotes.push(`${toFaDigits(stRes.removedPlaylists)} پلی‌لیست حذف شد`);
+            const suffix = diffNotes.length ? ` (${diffNotes.join(" · ")})` : "";
+            get().addToast(
+              `همگام‌سازی کامل یوتیوب انجام شد: ${toFaDigits(synced.subscriptions.length)} اشتراک · ${toFaDigits(synced.playlists.length)} پلی‌لیست · ${toFaDigits(synced.likedVideos.length)} لایک${suffix}`
+            );
+          }
+          return true;
+        }
+        if (showToast) {
+          get().addToast(synced?.reason || "همگام‌سازی یوتیوب انجام نشد.", { type: "warn" });
+        }
+      } catch (err) {
+        if (showToast) {
+          const msg = err instanceof Error ? err.message : "خطا در همگام‌سازی یوتیوب";
+          get().addToast(msg, { type: "warn" });
+        }
+      }
+      return false;
     },
 
     async addVideoToYouTubePlaylist(playlistId, videoId, playlistTitle) {

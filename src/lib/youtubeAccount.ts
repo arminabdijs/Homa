@@ -7,6 +7,7 @@ import {
   videoCardToMediaItem,
   fetchYouTubeChannel,
   searchYouTubeFull,
+  sortVideosNewestFirst,
   type YouTubePlaylistCard,
   type YouTubeVideoCard,
 } from "./youtube";
@@ -196,7 +197,7 @@ export async function buildUniversalForYouFeed(
     region,
     userProxyUrl
   );
-  if (turboRes.items.length >= 12) return turboRes.items;
+  if (turboRes.items.length >= 12) return sortVideosNewestFirst(turboRes.items);
 
   const buckets: YouTubeVideoCard[][] = turboRes.items.length ? [turboRes.items] : [];
 
@@ -209,7 +210,7 @@ export async function buildUniversalForYouFeed(
 
   const queryProbes = queries.map((q) =>
     searchYouTubeFull(q.query, "videos", userProxyUrl)
-      .then((r) => shuffleArray(r.items.slice(0, 12)).slice(0, 8))
+      .then((r) => sortVideosNewestFirst(r.items).slice(0, 10))
       .catch(() => [] as YouTubeVideoCard[])
   );
 
@@ -246,7 +247,7 @@ export async function buildUniversalForYouFeed(
     }
   }
 
-  return combined.slice(0, 36);
+  return sortVideosNewestFirst(combined).slice(0, 36);
 }
 
 /**
@@ -285,7 +286,7 @@ export async function buildRandomDiscoveryFeed(
   }
 
   return {
-    items: shuffleArray(mixed.slice(0, 32)),
+    items: sortVideosNewestFirst(mixed).slice(0, 32),
     pickedTopics: chosen.map((c) => c.label),
   };
 }
@@ -321,7 +322,7 @@ export async function fetchMoreForYouVideos(
   if (subs.length > 0) {
     const sub = subs[pageIndex % subs.length];
     tasks.push(
-      fetchYouTubeChannel(sub.channelId, userProxyUrl, { tab: "videos", sort: pageIndex % 2 === 0 ? "popular" : "latest" })
+      fetchYouTubeChannel(sub.channelId, userProxyUrl, { tab: "videos", sort: "latest" })
         .then((ch) => ch?.videos || [])
         .catch(() => [] as YouTubeVideoCard[])
     );
@@ -339,7 +340,7 @@ export async function fetchMoreForYouVideos(
       if (v && v.videoId && !localSeen.has(v.videoId)) {
         localSeen.add(v.videoId);
         out.push(v);
-        if (out.length >= 24) return out;
+        if (out.length >= 24) return sortVideosNewestFirst(out);
       }
     }
   }
@@ -353,7 +354,7 @@ export async function fetchMoreForYouVideos(
       }
     }
   }
-  return out;
+  return sortVideosNewestFirst(out);
 }
 
 export async function fetchMoreRandomVideos(
@@ -376,11 +377,11 @@ export async function fetchMoreRandomVideos(
       if (v && v.videoId && !seen.has(v.videoId)) {
         seen.add(v.videoId);
         out.push(v);
-        if (out.length >= 24) return shuffleArray(out);
+        if (out.length >= 24) return sortVideosNewestFirst(out);
       }
     }
   }
-  return shuffleArray(out);
+  return sortVideosNewestFirst(out);
 }
 
 
@@ -400,7 +401,7 @@ export async function buildUniversalForYouWithMixes(
     .sort();
 
   const turboRes = await fetchTurboHomeFeed(subIds, queryStrings, region, userProxyUrl);
-  if (turboRes.items.length >= 8) return turboRes;
+  if (turboRes.items.length >= 8) return { ...turboRes, items: sortVideosNewestFirst(turboRes.items) };
 
   const tr = await fetchTrendingVideos(region, userProxyUrl).catch(() => ({ items: [] as YouTubeVideoCard[] }));
   const seen = new Set(turboRes.items.map((x) => x.videoId));
@@ -411,7 +412,7 @@ export async function buildUniversalForYouWithMixes(
       merged.push(v);
     }
   }
-  return { items: merged.slice(0, 36), mixes: turboRes.mixes };
+  return { items: sortVideosNewestFirst(merged).slice(0, 36), mixes: turboRes.mixes };
 }
 
 

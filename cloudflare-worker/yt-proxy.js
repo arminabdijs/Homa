@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.28.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.29.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -228,6 +228,70 @@ function parseCompactNum(txt) {
   return Math.round(val);
 }
 
+function parsePublishedAtMs(rawText, isLive = false, explicitMs = 0) {
+  if (isLive) return Date.now() + 60000;
+  if (typeof explicitMs === "number" && Number.isFinite(explicitMs) && explicitMs > 1000000000000) {
+    return explicitMs;
+  }
+  const s = String(rawText || "").trim();
+  if (!s) return 0;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+    const t = Date.parse(s);
+    if (Number.isFinite(t) && t > 0) return t;
+  }
+  const now = Date.now();
+  if (/^(?:just\s+now|now|moments?\s+ago|live|لحظاتی\s+پیش|الان|زنده)$/i.test(s)) return now;
+  if (/^(?:today|امروز)$/i.test(s)) return now - 6 * 3600000;
+  if (/^(?:yesterday|دیروز)$/i.test(s)) return now - 24 * 3600000;
+
+  const norm = s
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+
+  const en = norm.match(/(\d+)\s*(second|sec|minute|min|hour|hr|day|week|wk|month|mo|year|yr)s?\s*ago/i);
+  if (en) {
+    const n = parseInt(en[1], 10) || 1;
+    const u = en[2].toLowerCase();
+    const mult =
+      u.startsWith("sec") ? 1000 :
+      u.startsWith("min") ? 60000 :
+      u.startsWith("h") ? 3600000 :
+      u.startsWith("d") ? 86400000 :
+      u.startsWith("w") ? 7 * 86400000 :
+      u.startsWith("mo") ? 30 * 86400000 :
+      365 * 86400000;
+    return Math.max(1, now - n * mult);
+  }
+  const fa = norm.match(/(\d+)\s*(ثانیه|دقیقه|ساعت|روز|هفته|ماه|سال)\s*(?:پیش|قبل)/);
+  if (fa) {
+    const n = parseInt(fa[1], 10) || 1;
+    const u = fa[2];
+    const mult =
+      u === "ثانیه" ? 1000 :
+      u === "دقیقه" ? 60000 :
+      u === "ساعت" ? 3600000 :
+      u === "روز" ? 86400000 :
+      u === "هفته" ? 7 * 86400000 :
+      u === "ماه" ? 30 * 86400000 :
+      365 * 86400000;
+    return Math.max(1, now - n * mult);
+  }
+  const parsed = Date.parse(norm);
+  return Number.isFinite(parsed) && parsed > 946684800000 ? parsed : 0;
+}
+
+function sortVideosNewestFirst(list) {
+  if (!Array.isArray(list) || list.length < 2) return Array.isArray(list) ? list : [];
+  return list
+    .map((v, idx) => ({
+      v,
+      idx,
+      ts: parsePublishedAtMs(v?.uploadedText, Boolean(v?.isLive || v?.durationSec === -1), Number(v?.publishedAt) || 0),
+    }))
+    .sort((a, b) => (b.ts - a.ts) || (a.idx - b.idx))
+    .map((x) => (x.ts > 0 && !x.v.publishedAt ? { ...x.v, publishedAt: x.ts } : x.v));
+}
+
 function wrapImg(originBase, rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return "";
   if (rawUrl.startsWith("//")) rawUrl = "https:" + rawUrl;
@@ -389,6 +453,7 @@ function mapInnerTubeVideo(originBase, v) {
     thumbnail: `${originBase}/api/thumb/${vid}`,
     views,
     uploadedText,
+    publishedAt: parsePublishedAtMs(uploadedText, isLive, 0),
     ...(watchedPercent > 0 ? { watchedPercent, watchedSec } : {}),
   };
 }
@@ -805,6 +870,7 @@ function mapLockupVideo(originBase, vm, fallbackCh = null) {
     thumbnail: `${originBase}/api/thumb/${vid}`,
     views,
     uploadedText,
+    publishedAt: parsePublishedAtMs(uploadedText, isLive, 0),
     ...(watchedPercent > 0 ? { watchedPercent, watchedSec } : {}),
   };
 }
@@ -4036,8 +4102,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.28.0",
-            engine: "bordar-subs-unstoppable-v7.28.0",
+            version: "7.29.0",
+            engine: "bordar-subs-unstoppable-v7.29.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -4977,20 +5043,17 @@ export default {
             .filter((r) => r.status === "fulfilled" && Array.isArray(r.value) && r.value.length > 0)
             .map((r) => r.value);
 
-          const items = [];
+          const allCollected = [];
           const seen = new Set();
-          const maxLen = Math.max(0, ...buckets.map((b) => b.length));
-          for (let i = 0; i < maxLen; i++) {
-            for (const b of buckets) {
-              const v = b[i];
+          for (const b of buckets) {
+            for (const v of b) {
               if (v && v.videoId && !seen.has(v.videoId)) {
                 seen.add(v.videoId);
-                items.push(v);
-                if (items.length >= 36) break;
+                allCollected.push(v);
               }
             }
-            if (items.length >= 36) break;
           }
+          const items = sortVideosNewestFirst(allCollected).slice(0, 36);
 
           return jsonResponse({ items, mixes: realHomeMixes, source: "turbo-home" }, request, 200, 300);
         });
@@ -5065,7 +5128,7 @@ export default {
               items = extractVideosFromBrowse(data, originBase, null, 60);
               nextCont = extractContinuationToken(data);
             } catch {}
-            return jsonResponse({ items, continuation: nextCont, source: "innertube" }, request, 200, 300);
+            return jsonResponse({ items: sortVideosNewestFirst(items), continuation: nextCont, source: "innertube" }, request, 200, 300);
           }
           for (const browseId of ["FEtrending", "FEexplore"]) {
             try {
@@ -5082,7 +5145,7 @@ export default {
               nextCont = extractContinuationToken(sData);
             } catch {}
           }
-          return jsonResponse({ items, continuation: nextCont, source: "innertube" }, request, 200, 300);
+          return jsonResponse({ items: sortVideosNewestFirst(items), continuation: nextCont, source: "innertube" }, request, 200, 300);
         });
       }
 
@@ -5137,9 +5200,10 @@ export default {
             }
           }
           const nextToken = extractContinuationToken(data);
+          const sortedItems = sort === "views" || sort === "rating" ? items : sortVideosNewestFirst(items);
           return jsonResponse(
             {
-              items: items.slice(0, 80),
+              items: sortedItems.slice(0, 80),
               channels: channels.slice(0, 60),
               playlists: playlists.slice(0, 60),
               continuation: nextToken,
@@ -5414,7 +5478,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.28.0",
+            workerVersion: "7.29.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,
@@ -5797,7 +5861,7 @@ export default {
             return jsonResponse(
               {
                 ...chInfo,
-                videos: extractVideosFromBrowse(data, originBase, chInfo, 120),
+                videos: sortVideosNewestFirst(extractVideosFromBrowse(data, originBase, chInfo, 120)),
                 playlists: extractPlaylistsFromBrowse(data, originBase, chInfo, 120),
                 shorts: [],
                 live: [],

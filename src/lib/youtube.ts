@@ -52,6 +52,77 @@ export function filterOutShorts<
   return list.filter((item) => !isShortVideoItem(item));
 }
 
+export function parseVideoPublishedMs(
+  v?: {
+    publishedAt?: number;
+    uploadedText?: string;
+    isLive?: boolean;
+    durationSec?: number;
+  } | null
+): number {
+  if (!v) return 0;
+  if (v.isLive || v.durationSec === -1) return Date.now() + 60_000;
+  if (typeof v.publishedAt === "number" && Number.isFinite(v.publishedAt) && v.publishedAt > 1_000_000_000_000) {
+    return v.publishedAt;
+  }
+  const s = String(v.uploadedText || "").trim();
+  if (!s) return 0;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+    const t = Date.parse(s);
+    if (Number.isFinite(t) && t > 0) return t;
+  }
+  const now = Date.now();
+  if (/^(?:just\s+now|now|moments?\s+ago|live|لحظاتی\s+پیش|الان|زنده)$/i.test(s)) return now;
+  if (/^(?:today|امروز)$/i.test(s)) return now - 6 * 3_600_000;
+  if (/^(?:yesterday|دیروز)$/i.test(s)) return now - 24 * 3_600_000;
+
+  const norm = s
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+
+  const en = norm.match(/(\d+)\s*(second|sec|minute|min|hour|hr|day|week|wk|month|mo|year|yr)s?\s*ago/i);
+  if (en) {
+    const n = parseInt(en[1], 10) || 1;
+    const u = en[2].toLowerCase();
+    const mult =
+      u.startsWith("sec") ? 1_000 :
+      u.startsWith("min") ? 60_000 :
+      u.startsWith("h") ? 3_600_000 :
+      u.startsWith("d") ? 86_400_000 :
+      u.startsWith("w") ? 7 * 86_400_000 :
+      u.startsWith("mo") ? 30 * 86_400_000 :
+      365 * 86_400_000;
+    return Math.max(1, now - n * mult);
+  }
+  const fa = norm.match(/(\d+)\s*(ثانیه|دقیقه|ساعت|روز|هفته|ماه|سال)\s*(?:پیش|قبل)/);
+  if (fa) {
+    const n = parseInt(fa[1], 10) || 1;
+    const u = fa[2];
+    const mult =
+      u === "ثانیه" ? 1_000 :
+      u === "دقیقه" ? 60_000 :
+      u === "ساعت" ? 3_600_000 :
+      u === "روز" ? 86_400_000 :
+      u === "هفته" ? 7 * 86_400_000 :
+      u === "ماه" ? 30 * 86_400_000 :
+      365 * 86_400_000;
+    return Math.max(1, now - n * mult);
+  }
+  const parsed = Date.parse(norm);
+  return Number.isFinite(parsed) && parsed > 946_684_800_000 ? parsed : 0;
+}
+
+export function sortVideosNewestFirst<
+  T extends { publishedAt?: number; uploadedText?: string; isLive?: boolean; durationSec?: number }
+>(list: T[] | undefined | null): T[] {
+  if (!Array.isArray(list) || list.length === 0) return [];
+  if (list.length === 1) return [...list];
+  return list
+    .map((v, idx) => ({ v, idx, ts: parseVideoPublishedMs(v) }))
+    .sort((a, b) => (b.ts - a.ts) || (a.idx - b.idx))
+    .map((x) => (x.ts > 0 && !x.v.publishedAt ? { ...x.v, publishedAt: x.ts } : x.v));
+}
+
 export type YouTubeSearchResult = YouTubeVideoCard;
 
 export interface YouTubeChannelCard {
@@ -362,9 +433,8 @@ export function formatDuration(sec?: number): string {
 }
 
 
-export function formatRelativeTimeFa(raw?: string): string {
+export function formatRelativeTimeFa(raw?: string, publishedAt?: number): string {
   const s = String(raw || "").trim();
-  if (!s) return "";
   const m = s.match(/(\d+)\s+(year|month|week|day|hour|minute|second)s?\s+ago/i);
   if (m) {
     const n = toFaDigits(m[1]);
@@ -379,6 +449,24 @@ export function formatRelativeTimeFa(raw?: string): string {
       second: "ثانیه پیش",
     };
     return `${n} ${map[unit] || ""}`.trim();
+  }
+  const ts =
+    typeof publishedAt === "number" && Number.isFinite(publishedAt) && publishedAt > 1_000_000_000_000
+      ? publishedAt
+      : /^\d{4}-\d{2}-\d{2}/.test(s)
+      ? Date.parse(s) || 0
+      : 0;
+  if (ts > 0) {
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 90) return "لحظاتی پیش";
+    if (diffSec < 3600) return `${toFaDigits(Math.floor(diffSec / 60))} دقیقه پیش`;
+    if (diffSec < 86400) return `${toFaDigits(Math.floor(diffSec / 3600))} ساعت پیش`;
+    const days = Math.floor(diffSec / 86400);
+    if (days === 1) return "دیروز";
+    if (days < 7) return `${toFaDigits(days)} روز پیش`;
+    if (days < 30) return `${toFaDigits(Math.floor(days / 7))} هفته پیش`;
+    if (days < 365) return `${toFaDigits(Math.floor(days / 30))} ماه پیش`;
+    return `${toFaDigits(Math.floor(days / 365))} سال پیش`;
   }
   return s;
 }
@@ -416,6 +504,7 @@ async function ytOAuthFetch<T>(
     const tid = window.setTimeout(() => ctrl.abort(), 8000);
     try {
       const res = await fetch(targetUrl, {
+        cache: "no-store",
         ...init,
         headers: {
           Accept: "application/json",
@@ -450,14 +539,21 @@ export async function fetchYouTubeOAuthSync(
 ): Promise<FullYouTubeAccountSyncResult> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const subscriptions: YouTubeChannelCard[] = [];
+  const seenSubs = new Set<string>();
   const playlists: YouTubePlaylistCard[] = [];
+  const seenPls = new Set<string>();
   const likedVideos: YouTubeVideoCard[] = [];
+  const seenLikes = new Set<string>();
   let apiError = "";
+  let subscriptionsComplete = false;
+  let playlistsComplete = false;
+  let likedComplete = false;
 
-  // 1. Fetch ALL Subscriptions (up to 12 pages = 600 channels)
+  // 1. Fetch ALL Subscriptions (up to 20 pages = 1000 channels)
   try {
     let pageToken = "";
-    for (let page = 0; page < 12; page++) {
+    let finishedAllPages = false;
+    for (let page = 0; page < 20; page++) {
       const qs = new URLSearchParams({
         part: "snippet",
         mine: "true",
@@ -479,7 +575,8 @@ export async function fetchYouTubeOAuthSync(
 
       for (const it of d.items || []) {
         const cid = it.snippet?.resourceId?.channelId;
-        if (!cid) continue;
+        if (!cid || seenSubs.has(cid)) continue;
+        seenSubs.add(cid);
         const rawAvatar =
           it.snippet?.thumbnails?.medium?.url ||
           it.snippet?.thumbnails?.high?.url ||
@@ -492,15 +589,20 @@ export async function fetchYouTubeOAuthSync(
           description: it.snippet?.description || "",
         });
       }
-      if (!d.nextPageToken) break;
+      if (!d.nextPageToken) {
+        finishedAllPages = true;
+        break;
+      }
       pageToken = d.nextPageToken;
     }
+    subscriptionsComplete = finishedAllPages;
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
-  // 2. Fetch ALL User Playlists (public, unlisted & private — up to 10 pages = 500 playlists!)
+  // 2. Fetch ALL User Playlists (public, unlisted & private — up to 12 pages = 600 playlists!)
   try {
     let pageToken = "";
-    for (let page = 0; page < 10; page++) {
+    let finishedAllPages = false;
+    for (let page = 0; page < 12; page++) {
       const qs = new URLSearchParams({
         part: "snippet,contentDetails",
         mine: "true",
@@ -521,7 +623,8 @@ export async function fetchYouTubeOAuthSync(
       }>(`playlists?${qs.toString()}`, accessToken, userProxyUrl);
 
       for (const it of d.items || []) {
-        if (!it.id) continue;
+        if (!it.id || seenPls.has(it.id)) continue;
+        seenPls.add(it.id);
         const rawThumb =
           it.snippet?.thumbnails?.medium?.url ||
           it.snippet?.thumbnails?.high?.url ||
@@ -535,15 +638,20 @@ export async function fetchYouTubeOAuthSync(
           thumbnail: rawThumb && proxy ? `${proxy}/api/img?url=${encodeURIComponent(rawThumb)}` : rawThumb,
         });
       }
-      if (!d.nextPageToken) break;
+      if (!d.nextPageToken) {
+        finishedAllPages = true;
+        break;
+      }
       pageToken = d.nextPageToken;
     }
+    playlistsComplete = finishedAllPages;
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
-  // 3. Fetch User's Liked Videos (up to 10 pages = 500 videos, marked as watched since user liked them on YouTube!)
+  // 3. Fetch User's Liked Videos (up to 12 pages = 600 videos, newest-first, Shorts excluded!)
   try {
     let pageToken = "";
-    for (let page = 0; page < 10; page++) {
+    let finishedAllPages = false;
+    for (let page = 0; page < 12; page++) {
       const qs = new URLSearchParams({
         part: "snippet,contentDetails,statistics",
         myRating: "like",
@@ -566,30 +674,42 @@ export async function fetchYouTubeOAuthSync(
       }>(`videos?${qs.toString()}`, accessToken, userProxyUrl);
 
       for (const it of d.items || []) {
-        if (!it.id || it.id.length !== 11) continue;
+        if (!it.id || it.id.length !== 11 || seenLikes.has(it.id)) continue;
         const titleTxt = it.snippet?.title || "ویدیو";
         if (isShortVideoItem({ title: titleTxt })) continue;
+        seenLikes.add(it.id);
         const durSec = parseIsoDurationSec(it.contentDetails?.duration);
         likedVideos.push({
           type: "video",
           videoId: it.id,
-          title: it.snippet?.title || "ویدیو",
+          title: titleTxt,
           channel: it.snippet?.channelTitle || "",
           channelId: it.snippet?.channelId || "",
           durationSec: durSec,
           thumbnail: getThumbnailUrl(it.id, proxy, false),
           views: parseInt(it.statistics?.viewCount || "0", 10) || 0,
           uploadedText: it.snippet?.publishedAt ? it.snippet.publishedAt.slice(0, 10) : "",
+          publishedAt: it.snippet?.publishedAt ? Date.parse(it.snippet.publishedAt) || 0 : 0,
           watchedPercent: 100,
           watchedSec: durSec,
         });
       }
-      if (!d.nextPageToken) break;
+      if (!d.nextPageToken) {
+        finishedAllPages = true;
+        break;
+      }
       pageToken = d.nextPageToken;
     }
+    likedComplete = finishedAllPages;
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
-  const ok = !apiError || subscriptions.length > 0 || playlists.length > 0 || likedVideos.length > 0;
+  const ok =
+    subscriptionsComplete ||
+    playlistsComplete ||
+    likedComplete ||
+    subscriptions.length > 0 ||
+    playlists.length > 0 ||
+    likedVideos.length > 0;
   return {
     ok,
     error: apiError || undefined,
@@ -598,6 +718,9 @@ export async function fetchYouTubeOAuthSync(
       : apiError || undefined,
     hasCookie: false,
     loggedIn: true,
+    subscriptionsComplete,
+    playlistsComplete,
+    likedComplete,
     syncedAt: Date.now(),
     subscriptions,
     playlists,
@@ -835,7 +958,7 @@ export async function fetchTrendingVideos(
 ): Promise<{ items: YouTubeVideoCard[]; continuation?: string; via: "worker" | "public" | "none" }> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const cont = (continuation || "").trim();
-  const ck = `trending_ns:${region}:${cont.slice(-16)}:${proxy}`;
+  const ck = `trending_n2o:${region}:${cont.slice(-16)}:${proxy}`;
   const cached = cacheGet<{ items: YouTubeVideoCard[]; continuation?: string; via: "worker" | "public" | "none" }>(ck);
   if (cached) return cached;
 
@@ -847,7 +970,7 @@ export async function fetchTrendingVideos(
         5500
       );
       if (Array.isArray(d?.items) && d.items.length > 0) {
-        const out = { items: filterOutShorts(d.items), continuation: d.continuation || "", via: "worker" as const };
+        const out = { items: sortVideosNewestFirst(filterOutShorts(d.items)), continuation: d.continuation || "", via: "worker" as const };
         cacheSet(ck, out, 5 * 60 * 1000);
         return out;
       }
@@ -928,7 +1051,7 @@ export async function fetchTrendingVideos(
 
   try {
     const items = await Promise.any(probes);
-    const out = { items: filterOutShorts(items).slice(0, 32), via: "public" as const };
+    const out = { items: sortVideosNewestFirst(filterOutShorts(items)).slice(0, 32), via: "public" as const };
     cacheSet(ck, out, 5 * 60 * 1000);
     return out;
   } catch {
@@ -1008,7 +1131,7 @@ export async function searchYouTubeFull(
   const duration = opts?.duration || "any";
   const upload = opts?.upload || "any";
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const ck = `search_ns:${filter}:${sort}:${duration}:${upload}:${q.toLowerCase()}:${continuation.slice(-16)}:${proxy}`;
+  const ck = `search_n2o:${filter}:${sort}:${duration}:${upload}:${q.toLowerCase()}:${continuation.slice(-16)}:${proxy}`;
   const cached = cacheGet<{
     items: YouTubeVideoCard[];
     channels: YouTubeChannelCard[];
@@ -1039,10 +1162,13 @@ export async function searchYouTubeFull(
         (Array.isArray(d?.playlists) && d.playlists.length > 0)
       ) {
         const out = {
-          items: filterOutShorts(d.items).map((it) => ({
-            ...it,
-            thumbnail: it.thumbnail || getThumbnailUrl(it.videoId, proxy),
-          })),
+          items: (() => {
+            const cleaned = filterOutShorts(d.items).map((it) => ({
+              ...it,
+              thumbnail: it.thumbnail || getThumbnailUrl(it.videoId, proxy),
+            }));
+            return sort === "views" || sort === "rating" ? cleaned : sortVideosNewestFirst(cleaned);
+          })(),
           channels: d.channels || [],
           playlists: d.playlists || [],
           continuation: d.continuation || "",
@@ -1134,7 +1260,7 @@ export async function searchYouTubeFull(
 
   try {
     const res = await Promise.any(probes);
-    const out = { ...res, via: "public" as const };
+    const out = { ...res, items: sort === "views" || sort === "rating" ? res.items : sortVideosNewestFirst(res.items), via: "public" as const };
     cacheSet(ck, out, 3 * 60 * 1000);
     return out;
   } catch {
@@ -2035,7 +2161,7 @@ export async function fetchSubscriptionsBatchFeed(
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const clean = Array.from(new Set(channelIds.filter((c) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(c)))).sort().slice(0, 24);
   if (!proxy || !clean.length) return [];
-  const ck = `subsfeed_ns:${clean.join(",")}:${proxy}`;
+  const ck = `subsfeed_n2o:${clean.join(",")}:${proxy}`;
   if (!bypassCache) {
     const cached = cacheGet<YouTubeVideoCard[]>(ck);
     if (cached && cached.length > 0) return cached;
@@ -2045,7 +2171,7 @@ export async function fetchSubscriptionsBatchFeed(
       `${proxy}/api/subs-feed?ids=${encodeURIComponent(clean.join(","))}`,
       6500
     );
-    const items = filterOutShorts(d?.items);
+    const items = sortVideosNewestFirst(filterOutShorts(d?.items));
     if (items.length > 0) cacheSet(ck, items, 3 * 60 * 1000);
     return items;
   } catch {
@@ -2108,7 +2234,7 @@ export async function fetchTurboHomeFeed(
   if (!proxy) return { items: [], mixes: [] };
   const subs = [...subChannelIds].slice(0, 3).sort().join(",");
   const qsStr = [...queries].slice(0, 2).sort().join("|");
-  const ck = `turbohome_ns:${region}:${subs}:${qsStr.toLowerCase()}:${proxy}`;
+  const ck = `turbohome_n2o:${region}:${subs}:${qsStr.toLowerCase()}:${proxy}`;
   const cached = cacheGet<{ items: YouTubeVideoCard[]; mixes: YouTubePlaylistCard[] }>(ck);
   if (cached && cached.items.length > 0) return cached;
 
@@ -2121,7 +2247,7 @@ export async function fetchTurboHomeFeed(
       6500
     );
     if (Array.isArray(d?.items) && d.items.length > 0) {
-      const out = { items: filterOutShorts(d.items), mixes: Array.isArray(d.mixes) ? d.mixes : [] };
+      const out = { items: sortVideosNewestFirst(filterOutShorts(d.items)), mixes: Array.isArray(d.mixes) ? d.mixes : [] };
       cacheSet(ck, out, 3 * 60 * 1000);
       return out;
     }
@@ -2174,6 +2300,9 @@ export interface FullYouTubeAccountSyncResult {
   hasSapisid?: boolean;
   loggedIn?: boolean;
   hasBrandAccount?: boolean;
+  subscriptionsComplete?: boolean;
+  playlistsComplete?: boolean;
+  likedComplete?: boolean;
   reason?: string;
   syncedAt?: number;
   subscriptions: YouTubeChannelCard[];

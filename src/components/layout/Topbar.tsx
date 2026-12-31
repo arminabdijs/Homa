@@ -49,6 +49,8 @@ export const Topbar: React.FC = () => {
   const syncMessage = usePlannerStore((s) => s.syncMessage);
   const googleProfile = usePlannerStore((s) => s.googleProfile);
   const universalUser = usePlannerStore((s) => s.universalUser);
+  const youtubeConnected = usePlannerStore((s) => s.youtubeConnected);
+  const syncYouTubeAccountNow = usePlannerStore((s) => s.syncYouTubeAccountNow);
 
   const [clockInfo, setClockInfo] = useState(() => getClockState());
   const [clock, setClock] = useState(() => {
@@ -142,8 +144,11 @@ export const Topbar: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                if (universalUser?.mode === "cloud") pullUniversalCloud(false, true);
-                else if (googleProfile) pullAndReconcile(false, true);
+                if (universalUser?.mode === "cloud") void pullUniversalCloud(false, true);
+                else if (googleProfile) void pullAndReconcile(false, true);
+                if (googleProfile || youtubeConnected) {
+                  void syncYouTubeAccountNow({ interactive: true, showToast: true });
+                }
               }}
               title={`${syncMessage} — همگام‌سازی فوری`}
               className="h-full px-2.5 inline-flex items-center gap-1.5 text-ink-2 hover:text-ink-1 hover:bg-surface-2 transition"

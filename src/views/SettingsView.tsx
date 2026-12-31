@@ -87,6 +87,8 @@ export const SettingsView: React.FC = () => {
   const syncMessage = usePlannerStore((s) => s.syncMessage);
   const googleProfile = usePlannerStore((s) => s.googleProfile);
   const universalUser = usePlannerStore((s) => s.universalUser);
+  const youtubeConnected = usePlannerStore((s) => s.youtubeConnected);
+  const syncYouTubeAccountNow = usePlannerStore((s) => s.syncYouTubeAccountNow);
   const logoutUniversal = usePlannerStore((s) => s.logoutUniversal);
   const checkDayAndClock = usePlannerStore((s) => s.checkDayAndClock);
 
@@ -203,7 +205,7 @@ export const SettingsView: React.FC = () => {
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
               <ShieldCheck className="w-5 h-5 text-ok shrink-0" />
               <span>حساب کاربری و همگام‌سازی ابری</span>
-              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.53</span>
+              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.55</span>
             </h2>
             <span
               className={clsx(
@@ -265,8 +267,11 @@ export const SettingsView: React.FC = () => {
                   type="button"
                   disabled={syncStatus === "syncing"}
                   onClick={() => {
-                    if (universalUser?.mode === "cloud") pullUniversalCloud(false, true);
-                    else if (googleProfile) pullAndReconcile(false, true);
+                    if (universalUser?.mode === "cloud") void pullUniversalCloud(false, true);
+                    else if (googleProfile) void pullAndReconcile(false, true);
+                    if (googleProfile || youtubeConnected) {
+                      void syncYouTubeAccountNow({ interactive: true, showToast: true });
+                    }
                   }}
                   className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition disabled:opacity-65"
                 >
