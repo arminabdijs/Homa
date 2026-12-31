@@ -1413,7 +1413,12 @@ export function persistStateDebounced(state: PlannerState, delayMs = 450) {
   if (_persistTimer) window.clearTimeout(_persistTimer);
   _persistTimer = window.setTimeout(() => {
     _persistTimer = null;
-    flushPendingLocalPersist();
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback;
+    if (typeof ric === "function") {
+      ric(() => flushPendingLocalPersist(), { timeout: 2000 });
+    } else {
+      flushPendingLocalPersist();
+    }
   }, delayMs);
 }
 

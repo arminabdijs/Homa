@@ -554,7 +554,7 @@ export function scheduleUniversalPush() {
   }
   const sinceLastPush = lastAutoPushAt > 0 ? Date.now() - lastAutoPushAt : 999999;
   const minGapMs = intervalMin >= 60 ? 60000 : 35000;
-  const delayMs = Math.max(6000, minGapMs - sinceLastPush);
+  const delayMs = Math.max(18000, minGapMs - sinceLastPush);
   pushTimer = window.setTimeout(() => {
     pushTimer = null;
     void pushUniversalCloudNow(false);

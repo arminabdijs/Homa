@@ -926,6 +926,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const availableEmbedQualitiesRef = useRef<string[]>([]);
   const lastQualityEnforceAtRef = useRef<number>(0);
   const qualityEnforceCountRef = useRef<number>(0);
+  const prevReloadTickRef = useRef<number>(0);
   const [forceNativeCaptions, setForceNativeCaptions] = useState<boolean>(false);
   const [preferHls, setPreferHls] = useState<boolean>(false);
   const [fallbackIdx, setFallbackIdx] = useState<number>(0);
@@ -1335,13 +1336,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     sendYtCommand("setOption", ["cc", "track", {}]);
   };
 
-  // Strict Step-Down Quality Lock on YouTube Embed: 1080p -> 720p -> 480p -> 360p -> 240p -> 144p
-  // Enforces the highest available tier <= target regardless of internet speed (up to 4 guarded auto-locks per video).
+  // Clean Single-Shot Step-Down Quality Lock: 1080p -> 720p -> 480p -> 360p -> 240p -> 144p
+  // Applies ONCE when `availableQualityLevels` is known (prevents multi-flush DASH stalls!) and immediately on manual change.
   const applyEmbedQualityLock = (availOverride?: string[], manual = false) => {
     const mode = qualityLockRef.current;
     if (mode === "auto") return;
-    if (!manual && qualityEnforceCountRef.current >= 4) return;
+    if (!manual && qualityEnforceCountRef.current >= 1) return;
     const avail = availOverride && availOverride.length ? availOverride : availableEmbedQualitiesRef.current;
+    if (!manual && !avail.length) return;
     const targetCode = pickCascadeEmbedQuality(avail, mode);
     if (!targetCode) return;
     if (!manual) qualityEnforceCountRef.current++;
@@ -1648,6 +1650,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setLoopA(null);
     setLoopB(null);
 
+    const reloadTickChanged = prevReloadTickRef.current !== reloadTick;
+    prevReloadTickRef.current = reloadTick;
+
     const canWarmSwitch = Boolean(
       item.kind === "youtube" &&
         item.videoId &&
@@ -1655,7 +1660,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         !keepNativeAudioOrRelay &&
         !wantRelayStream &&
         embedErrorCode === null &&
-        reloadTick === 0 &&
+        !reloadTickChanged &&
         ytBridgeReadyRef.current &&
         ytIframeRef.current?.contentWindow &&
         (warmIframeVidRef.current !== item.videoId || wasStandby)
@@ -2079,7 +2084,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (!cancelled) setLoadingSubCues(false);
         }
       });
-    }, 80);
+    }, 550);
     return () => {
       cancelled = true;
       window.clearTimeout(delayId);
@@ -2414,15 +2419,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       } catch {}
     };
 
+    let hsTries = 0;
     sendHandshake();
     const handshakeTimer = window.setInterval(() => {
-      if (gotFirstMessage) {
+      if (gotFirstMessage || ++hsTries > 40) {
         window.clearInterval(handshakeTimer);
-      if (adPauseDebounceRef.current) { window.clearTimeout(adPauseDebounceRef.current); adPauseDebounceRef.current = null; }
         return;
       }
       sendHandshake();
-    }, 50);
+    }, 250);
 
     const onMessage = (ev: MessageEvent) => {
       if (!ev.origin || (!ev.origin.includes("youtube.com") && !ev.origin.includes("youtube-nocookie.com"))) return;
@@ -2487,7 +2492,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (mpPlaybackRate && mpPlaybackRate !== 1) {
           sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
         }
-        applyEmbedQualityLock();
         // Clean Non-Interruptive Autoplay Nudge:
         // Lets URL `autoplay=1` enter BUFFERING (3) / PLAYING (1) naturally without interrupting DASH seek!
         // Only fires a single nudge if player is still strictly idle (-1 / 5 / 2).
@@ -2574,7 +2578,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           stopBuffering();
           if (bufUnstickTimerRef.current) { window.clearTimeout(bufUnstickTimerRef.current); bufUnstickTimerRef.current = null; }
           killYtNativeCaptions();
-          window.setTimeout(() => { killYtNativeCaptions(); applyEmbedQualityLock(); }, 1600);
+          window.setTimeout(killYtNativeCaptions, 1600);
           window.setTimeout(killYtNativeCaptions, 3000);
           if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
           if (autoplayMuteDelayRef.current) { window.clearTimeout(autoplayMuteDelayRef.current); autoplayMuteDelayRef.current = null; }
@@ -2768,14 +2772,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
       if (msg.event === "onPlaybackQualityChange" && typeof msg.info === "string" && !adActiveRef.current) {
         const qCode = msg.info;
-        setCurrentQualityLabel(EMBED_QUALITY_LABELS[qCode] || qCode);
-        const mode = qualityLockRef.current;
-        if (mode !== "auto") {
-          const wanted = pickCascadeEmbedQuality(availableEmbedQualitiesRef.current, mode);
-          if (wanted && qCode !== wanted && Date.now() - lastQualityEnforceAtRef.current > 2200) {
-            applyEmbedQualityLock();
-          }
-        }
+        const lbl = EMBED_QUALITY_LABELS[qCode] || qCode;
+        setCurrentQualityLabel((prev) => (prev === lbl ? prev : lbl));
         return;
       }
 
@@ -2793,7 +2791,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           videoData?: { video_id?: string; isAd?: boolean; isPlayable?: boolean };
         };
 
-        if (typeof info.playerState === "number") {
+        if (typeof info.playerState === "number" && info.playerState !== stateRef.current) {
           stateRef.current = info.playerState;
           setYtPlayerState(info.playerState);
         }
@@ -2804,7 +2802,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             const bestCode = pickCascadeEmbedQuality(info.availableQualityLevels, mode);
             if (bestCode && bestCode !== bestCascadeCodeLocal) {
               bestCascadeCodeLocal = bestCode;
-              applyEmbedQualityLock(info.availableQualityLevels);
+              if (info.playbackQuality !== bestCode) {
+                applyEmbedQualityLock(info.availableQualityLevels);
+              }
             }
           }
         }
@@ -2812,18 +2812,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           const qCode = info.playbackQuality;
           const lbl = EMBED_QUALITY_LABELS[qCode] || "";
           if (lbl) setCurrentQualityLabel((prev) => (prev === lbl ? prev : lbl));
-          const mode = qualityLockRef.current;
-          if (
-            mode !== "auto" &&
-            hasRealVideoStartedRef.current &&
-            availableEmbedQualitiesRef.current.length > 0 &&
-            qualityEnforceCountRef.current < 4
-          ) {
-            const wanted = pickCascadeEmbedQuality(availableEmbedQualitiesRef.current, mode);
-            if (wanted && qCode !== wanted && Date.now() - lastQualityEnforceAtRef.current > 2500) {
-              applyEmbedQualityLock();
-            }
-          }
         }
 
         // ZERO-POISONING AD DETECTOR:
@@ -3256,7 +3244,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             if (hasRealVideoStartedRef.current && item.videoId && reportedCur >= 4.5 && lastSaveTs === 0) {
               lastSaveTs = now;
               recordVideoWatchProgress(item.videoId, reportedCur, d);
-            } else if (hasRealVideoStartedRef.current && item.videoId && reportedCur > 1.5 && now - lastSaveTs > 12000) {
+            } else if (hasRealVideoStartedRef.current && item.videoId && reportedCur > 1.5 && now - lastSaveTs > 45000) {
               lastSaveTs = now;
               recordVideoWatchProgress(item.videoId, reportedCur, d);
             }

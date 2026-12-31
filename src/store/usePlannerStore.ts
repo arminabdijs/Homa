@@ -2207,8 +2207,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
       const now = Date.now();
       const crossedWatchMark = cleanProg >= 5 && (cur?.progressSec || 0) < 5;
-      const progressedChunk = Boolean(cur && Math.abs(cleanProg - (cur.progressSec || 0)) >= 30);
-      const shouldScheduleCloud = Boolean(!cur || completionChanged || crossedWatchMark || progressedChunk);
+      const shouldScheduleCloud = Boolean(!cur || completionChanged || crossedWatchMark);
       const nextDeleted =
         prevData.deletedIds?.[`ytw_${videoId}`]
           ? (() => {
@@ -2235,8 +2234,8 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         },
       };
       set({ data: next });
-      persistYouTubeVaultDebounced(next, completionChanged ? 180 : 800);
-      persistStateDebounced(next, 1500);
+      persistYouTubeVaultDebounced(next, completionChanged ? 300 : 2500);
+      persistStateDebounced(next, 4000);
       if (shouldScheduleCloud) {
         scheduleUniversalPush();
         scheduleGooglePush();
@@ -3061,8 +3060,8 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           youtubeSubscriptions: nextSubs,
         };
         set({ data: nextData });
-        persistYouTubeVaultDebounced(nextData, 450);
-        persistStateDebounced(nextData, 1000);
+        persistYouTubeVaultDebounced(nextData, 1200);
+        persistStateDebounced(nextData, 3000);
         scheduleUniversalPush();
         scheduleGooglePush();
       }
