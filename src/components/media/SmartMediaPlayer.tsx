@@ -821,6 +821,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const lastSeekAtRef = useRef<number>(0);
   const resumeWatchdogRef = useRef<number | null>(null);
   const adActiveRef = useRef<boolean>(false);
+  const manualAdDismissUntilRef = useRef<number>(0);
   const lastMainTimeRef = useRef<number>(0);
   const adRecoveryTimerRef = useRef<number | null>(null);
   const stateRef = useRef<number>(-1);
@@ -1662,6 +1663,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     hasRealVideoStartedRef.current = false;
     setHasRealVideoStarted(false);
     adActiveRef.current = false;
+    manualAdDismissUntilRef.current = 0;
     lastMainTimeRef.current = resumeStartRef.current;
     if (adRecoveryTimerRef.current) { window.clearTimeout(adRecoveryTimerRef.current); adRecoveryTimerRef.current = null; }
     setIsAdPlaying(false);
@@ -2608,12 +2610,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             // ZERO-DEAD-ZONE REAL VIDEO CONFIRMATION:
             // - Distinguish `lastLoadedFracLocal === -1` (unreported by YouTube -> NOT an ad!) from explicit `0` (IMA ad)!
             // - Confirm at 0ms if buffered/verified; if unreported (`-1`), confirm after 150ms unless an explicit ad signal arrives!
-            const explicitZeroLoadNow = lastLoadedFracLocal >= 0 && lastLoadedFracLocal <= 0.001;
+            const effMainDurNow = durRef.current || itemDurationRef.current || 0;
+            const bufferedSecNowSt = lastLoadedFracLocal > 0 && effMainDurNow > 0 ? lastLoadedFracLocal * effMainDurNow : 0;
+            const explicitZeroLoadNow =
+              lastLoadedFracLocal >= 0 && lastLoadedFracLocal <= 0.000001 && bufferedSecNowSt < 0.2 && effMainDurNow <= 120;
             if (confirmedMainVidLocal && curTimeRef.current >= 0.55) {
               markRealVideoStarted();
             } else if (!explicitZeroLoadNow) {
               window.setTimeout(() => {
-                const stillExplicitZero = lastLoadedFracLocal >= 0 && lastLoadedFracLocal <= 0.001;
+                const curEffDur = durRef.current || itemDurationRef.current || 0;
+                const curBufSec = lastLoadedFracLocal > 0 && curEffDur > 0 ? lastLoadedFracLocal * curEffDur : 0;
+                const stillExplicitZero =
+                  lastLoadedFracLocal >= 0 && lastLoadedFracLocal <= 0.000001 && curBufSec < 0.2 && curEffDur <= 120;
                 if (stateRef.current === 1 && !adActiveRef.current && !hasRealVideoStartedRef.current && !stillExplicitZero) {
                   confirmedMainVidLocal = true;
                   markRealVideoStarted();
@@ -2824,15 +2832,28 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         const curMovedForward = Boolean(
           reportedCur >= 0 && lastSeenCurLocal >= 0 && reportedCur > lastSeenCurLocal + 0.04 && reportedCur - lastSeenCurLocal < 4.5
         );
-        // CRITICAL DISTINCTION:
-        // - `loadedFrac < 0` (`-1`): YouTube has NOT sent `videoLoadedFraction` yet -> NOT an ad by itself when `pState === 1`
-        // - `hasExplicitZeroLoad` (`0 <= loadedFrac <= 0.001`): YouTube EXPLICITLY reported `0` while playing -> IMA Ad!
-        const hasExplicitZeroLoad = loadedFrac >= 0 && loadedFrac <= 0.001;
-        const hasBufferOrUnreported = loadedFrac < 0 || loadedFrac > 0.001;
+        // LONG-VIDEO SAFE BUFFER MATH (fixes false Ad Mode on 1-hour to 12-hour courses where 20s/36000s = 0.00055!):
+        const effMainDur = reportedDur || knownMainDur || durRef.current || 0;
+        const bufferedSecNow = loadedFrac > 0 && effMainDur > 0 ? loadedFrac * effMainDur : 0;
+        // Truly ZERO buffer ONLY when `loadedFrac <= 0.000001` (literally 0 bytes) — NEVER when 15-30s of a long course are buffered!
+        const hasExplicitZeroLoad = loadedFrac >= 0 && loadedFrac <= 0.000001 && bufferedSecNow < 0.2;
+        const hasBufferOrUnreported = loadedFrac < 0 || loadedFrac > 0.000001 || bufferedSecNow >= 0.2;
+        const deliveredMatchesMain = Boolean(
+          deliveredVid && item.videoId && deliveredVid === item.videoId && info.videoData?.isAd !== true
+        );
 
-        // Pre-roll Ad #1 -> Ad #2 reset (`0:15 -> 0:00`) works regardless of whether Ad #1 buffered (`loadedFrac > 0`)!
+        // Pre-roll Ad #1 -> Ad #2 reset (`0:15 -> 0:00`) works ONLY while duration is short/unknown (never on a confirmed long main video!)
+        const isMainLongVideo = Boolean(
+          reportedDur > 120 ||
+            (reportedDur > 65 && (knownMainDur <= 0 || Math.abs(reportedDur - knownMainDur) <= Math.max(25, knownMainDur * 0.2)))
+        );
+        const isKnownShortMainVideo = Boolean(
+          knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 3
+        );
         const isPreRollPodReset = Boolean(
           !hasRealVideoStartedRef.current &&
+            !isMainLongVideo &&
+            !isKnownShortMainVideo &&
             lastSeenCurLocal >= 2.0 &&
             reportedCur >= 0 &&
             reportedCur < 2.0 &&
@@ -2845,17 +2866,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           lastSeenCurLocal = reportedCur;
         }
 
-        // 3. Zero-Dead-Zone Pre-Roll IMA Ad Signatures:
-        //    Mode A (THE AD #1 FIX): A real main video NEVER ticks `currentTime` forward while `playerState` is
-        //           `-1` (Unstarted), `3` (Buffering), or `5` (Cued)! On Ad #1, YouTube often buffers the ad's own
-        //           15s MP4 (`videoLoadedFraction` = 0.2..1.0), so NEVER gate Mode A on `loadedFrac <= 0.002`!
-        //    Mode B: YouTube emits `playerState === 1` + EXPLICIT `videoLoadedFraction === 0` while `currentTime` advances.
-        const isMainLongVideo = Boolean(
-          reportedDur > 65 && (knownMainDur <= 0 || Math.abs(reportedDur - knownMainDur) <= Math.max(25, knownMainDur * 0.2))
-        );
-        const isKnownShortMainVideo = Boolean(
-          knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 3
-        );
+        // 3. Zero-Dead-Zone Pre-Roll IMA Ad Signatures (STRICTLY guarded against long courses & verified main video IDs!):
         const isLiveStream = Boolean(item.isLive || itemDurationRef.current === -1);
         const isResumingMainPos = Boolean(
           resumeStartRef.current > 5 && Math.abs(reportedCur - resumeStartRef.current) <= 5
@@ -2864,6 +2875,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           !isLiveStream &&
             !hasRealVideoStartedRef.current &&
             !isResumingMainPos &&
+            !isMainLongVideo &&
+            !isKnownShortMainVideo &&
             pState !== 1 &&
             pState !== 2 &&
             reportedCur > 0.15 &&
@@ -2874,10 +2887,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           !isLiveStream &&
             !hasRealVideoStartedRef.current &&
             !isResumingMainPos &&
+            !isMainLongVideo &&
+            !isKnownShortMainVideo &&
+            !deliveredMatchesMain &&
             pState === 1 &&
             hasExplicitZeroLoad &&
             reportedCur > 0.35 &&
             reportedCur < 120 &&
+            (reportedDur <= 0 || reportedDur <= 120) &&
             info.videoData?.isAd !== false
         );
 
@@ -2885,6 +2902,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         const isMidRollReset = Boolean(
           hasRealVideoStartedRef.current &&
             !adActiveRef.current &&
+            !isMainLongVideo &&
             lastMainTimeRef.current > 10 &&
             reportedCur >= 0 &&
             reportedCur < 2.5 &&
@@ -2895,7 +2913,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         else zeroLoadedAdTicks = 0;
 
         const nowMs = Date.now();
-        const inExitCooldown = nowMs < adExitCooldownUntil;
+        const inExitCooldown = nowMs < adExitCooldownUntil || nowMs < manualAdDismissUntilRef.current;
         const confirmedHeuristicAd = Boolean(
           isShortAdDuration ||
             isUnstartedSlotAd ||
@@ -2904,19 +2922,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             isMidRollReset
         );
 
-        if (explicitAdSignal || (!inExitCooldown && confirmedHeuristicAd)) {
+        if ((explicitAdSignal && nowMs >= manualAdDismissUntilRef.current) || (!inExitCooldown && confirmedHeuristicAd)) {
           detectedAd = true;
         } else if (adActiveRef.current) {
-          // ANTI-FLAPPING AD-EXIT HYSTERESIS:
-          // Never exit ad mode while YouTube explicitly reports `loadedFrac === 0`!
+          // LONG-VIDEO SAFE AD-EXIT: exits immediately when real video (`>120s` or `>=1.5s` buffered) is playing!
           const adAgeMs = adEnteredAtLocal > 0 ? nowMs - adEnteredAtLocal : 0;
-          const mainHasBuffer = loadedFrac > 0.005;
+          const mainHasBuffer = loadedFrac > 0.005 || bufferedSecNow >= 1.5;
           const explicitAdEnded = info.videoData?.isAd === false || info.adState === 0;
+          const verifiedMainPlaying = Boolean(
+            pState === 1 && !explicitAdSignal && !isShortAdDuration && (isMainLongVideo || deliveredMatchesMain)
+          );
           const playingBufferedMain = Boolean(pState === 1 && mainHasBuffer && adAgeMs >= 650 && !isShortAdDuration);
           const durBackToMain = Boolean(
             pState === 1 &&
-              mainHasBuffer &&
-              adAgeMs >= 900 &&
+              (mainHasBuffer || isMainLongVideo) &&
+              adAgeMs >= 500 &&
               (reportedDur > 120 ||
                 (reportedDur > 65 && (knownMainDur <= 0 || Math.abs(reportedDur - knownMainDur) <= Math.max(25, knownMainDur * 0.18))) ||
                 (knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 2))
@@ -2936,11 +2956,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               reportedCur < adPeakCurLocal - 1.2
           );
 
-          if (explicitAdEnded || playingBufferedMain || durBackToMain || curBackToMain || preRollSkippedToStart) {
+          if (explicitAdEnded || verifiedMainPlaying || playingBufferedMain || durBackToMain || curBackToMain || preRollSkippedToStart) {
             confirmedMainVidLocal = true;
             detectedAd = false;
           }
-        } else if (pState === 1 && reportedCur > 0.25 && hasBufferOrUnreported) {
+        } else if (pState === 1 && reportedCur > 0.25 && (hasBufferOrUnreported || isMainLongVideo)) {
           confirmedMainVidLocal = true;
           detectedAd = false;
         }
@@ -5233,7 +5253,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        manualAdDismissUntilRef.current = Date.now() + 30000;
                         adActiveRef.current = false;
+                        hasRealVideoStartedRef.current = true;
                         setIsAdPlaying(false);
                         setIsAdPaused(false);
                         setHasRealVideoStarted(true);
