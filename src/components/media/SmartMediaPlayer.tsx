@@ -2648,10 +2648,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         } else if (
           prevWarmVidRef.current &&
           item.videoId &&
-          prevWarmVidRef.current !== item.videoId &&
-          Date.now() - warmSwitchStartedAtRef.current < 1800
+          prevWarmVidRef.current !== item.videoId
         ) {
-          if (deliveredVid === prevWarmVidRef.current || (!deliveredVid && Date.now() - warmSwitchStartedAtRef.current < 550)) {
+          const switchAgeMs = Date.now() - warmSwitchStartedAtRef.current;
+          const urlMatchesPrev = Boolean(
+            typeof info.videoUrl === "string" && info.videoUrl.includes(prevWarmVidRef.current)
+          );
+          if (deliveredVid === prevWarmVidRef.current || urlMatchesPrev || (!deliveredVid && switchAgeMs < 1200)) {
+            return;
+          }
+          if (switchAgeMs < 4500 && pState !== 1) {
             return;
           }
         }
@@ -2666,18 +2672,35 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
         const loadedFrac = lastLoadedFracLocal;
 
-        // 1. Explicit high-confidence YouTube ad signals
-        const explicitAdSignal = Boolean(
-          info.videoData?.isAd === true ||
-            info.adState === 1 ||
-            Boolean(info.adVideoId) ||
-            (deliveredVid && item.videoId && deliveredVid !== item.videoId) ||
-            (typeof info.videoUrl === "string" && info.videoUrl.includes("watch?v=") && item.videoId && !info.videoUrl.includes(item.videoId))
+        // Track live playback progress FIRST so unstarted/cued YouTube posters NEVER trigger false Ad Mode!
+        const curMovedNow = Boolean(
+          reportedCur >= 0 && lastSeenCurLocal >= 0 && reportedCur > lastSeenCurLocal + 0.04 && reportedCur - lastSeenCurLocal < 4.5
+        );
+        const adPlaybackActuallyActive = Boolean(
+          pState === 1 || (curMovedNow && reportedCur > 0.15)
+        );
+        const isStalePrevVideoId = Boolean(
+          prevWarmVidRef.current &&
+            (deliveredVid === prevWarmVidRef.current ||
+              (typeof info.videoUrl === "string" && info.videoUrl.includes(prevWarmVidRef.current)))
         );
 
-        // 2. Short ad duration (handles both regular videos & livestreams/unknown-duration videos up to 120s skippable ads!)
+        // 1. Explicit high-confidence YouTube ad signals (ONLY while actively playing — NEVER on unstarted/cued poster!)
+        const explicitAdSignal = Boolean(
+          adPlaybackActuallyActive &&
+            !isStalePrevVideoId &&
+            (info.videoData?.isAd === true ||
+              info.adState === 1 ||
+              Boolean(info.adVideoId) ||
+              (deliveredVid && item.videoId && deliveredVid !== item.videoId) ||
+              (typeof info.videoUrl === "string" && info.videoUrl.includes("watch?v=") && item.videoId && !info.videoUrl.includes(item.videoId)))
+        );
+
+        // 2. Short ad duration (ONLY while actively playing — NEVER on unstarted/cued poster!)
         const isShortAdDuration = Boolean(
-          reportedDur > 0 &&
+          adPlaybackActuallyActive &&
+            !isStalePrevVideoId &&
+            reportedDur > 0 &&
             reportedDur <= 120 &&
             (reportedCur < 0 || reportedCur <= Math.max(65, reportedDur + 2)) &&
             ((knownMainDur > 45 && Math.abs(reportedDur - knownMainDur) > 15) ||
@@ -3999,7 +4022,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
 
   // Only unclip iframe during an active/paused ad or manual mode — ZERO startup resize = ZERO black screen!
-  const adPassThrough = Boolean(useOfficialEmbed && (isAdPlaying || isAdPaused));
+  const adPassThrough = Boolean(useOfficialEmbed && isAdPlaying && ytPlayerState === 1 && !isAdPaused);
+  // Only unclip the bottom-right Skip Ad hitbox once a real playing ad reaches Skip readiness (>=4s)!
+  const adSkipInteractive = Boolean(adPassThrough && adElapsedSec >= 4);
 
   useEffect(() => {
     if (compact || standby) return;
@@ -4250,20 +4275,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // Unclip & hand full click access to YouTube whenever an Ad is playing, manual Skip-Ad mode is on,
   // or before the real main video has confirmed playback (protects pre-roll Skip Ad 100%!)
 
-  // Sleek Madar Startup Curtain:
+  // Sleek Homa Startup Curtain (NEVER drops until real video frame #1 or a verified moving ad is playing — ZERO YouTube red Play button!):
   const showStartupCurtain = Boolean(
     useOfficialEmbed &&
       !hasRealVideoStarted &&
       !adPassThrough &&
       !embedErrorCode &&
       !pipActive &&
-      !errorMsg &&
-      !startupBypassed
+      !errorMsg
   );
 
-  // Direct native iframe touch/click ONLY during real Ads (so Skip Ad works natively!) or rare manual curtain bypass
+  // Direct native iframe touch/click ONLY when a real playing ad has reached Skip-Ad readiness (>=4s)
   const allowDirectIframeAccess = Boolean(
-    useOfficialEmbed && (adPassThrough || startupBypassed)
+    useOfficialEmbed && adSkipInteractive
   );
 
   // Gesture layer activates immediately once real main video is playing (blocks hover from waking YouTube's UI!)
@@ -4271,9 +4295,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     useOfficialEmbed && hasRealVideoStarted && !adPassThrough && !embedErrorCode && !pipActive
   );
 
-  // Sleek Cinema Pause Shield masks YouTube's pause overlay cleanly
+  // Sleek Cinema Pause Shield masks YouTube's pause overlay, end shelf & cued state 100% of the time!
   const showEmbedPauseShield = Boolean(
-    useOfficialEmbed && hasRealVideoStarted && (!mpPlaying || ytPlayerState === 0) && !adPassThrough && !pipActive && !floatingPip && !embedErrorCode && autoNextCountdown === null
+    useOfficialEmbed &&
+      hasRealVideoStarted &&
+      (!mpPlaying || ytPlayerState === 0 || ytPlayerState === 2 || ytPlayerState === 5 || ytPlayerState === -1) &&
+      !adPassThrough &&
+      !pipActive &&
+      !embedErrorCode &&
+      autoNextCountdown === null
   );
 
   // Cinema HUD activates seamlessly once main video is playing on Embed (or immediately on Native/Relay)
@@ -4302,7 +4332,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // - In `fill` mode, scales that exact uncropped 16:9 frame to `stageSize.w × stageSize.h` (fills 100% of viewport with 0px crop!)
   // - Startup Curtain, Subtitles & HUD sit OUTSIDE this scaled box so UI elements remain 100% crisp & unstretched!
   const embedIframeFrameStyle = useMemo<React.CSSProperties>(() => {
-    if (startupBypassed || (floatingPip && !effectiveFullscreen)) {
+    if (floatingPip && !effectiveFullscreen) {
       return { position: "relative", width: "100%", height: "100%" };
     }
     const sw = stageSize.w;
@@ -4346,7 +4376,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       };
     }
     return { position: "relative", width: "100%", height: "100%" };
-  }, [floatingPip, effectiveFullscreen, theaterMode, fsFillMode, startupBypassed, stageSize.w, stageSize.h]);
+  }, [floatingPip, effectiveFullscreen, theaterMode, fsFillMode, stageSize.w, stageSize.h]);
 
   const ccAnyActive = subtitlesEnabled;
 
@@ -4923,17 +4953,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   window.setTimeout(ping, 400);
                 }}
                 style={
-                  adPassThrough || startupBypassed
+                  adSkipInteractive
                     ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
-                    : nativeCaptionFallback
-                    ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }
                     : {
                         position: "absolute",
                         left: 0,
                         width: "100%",
                         top: "-180px",
                         height: "calc(100% + 360px)",
-                        pointerEvents: allowDirectIframeAccess ? "auto" : "none",
+                        pointerEvents: "none",
                       }
                 }
                 className="border-0 block"
@@ -4977,8 +5005,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       onClick={() => {
                         setStalledBlackScreen(false);
                         setStartupNeedsTap(false);
-                        setStartupBypassed(true);
-                        sendYtCommand("playVideo");
+                        if (item.videoId) {
+                          triggerRelayBypass("در حال اتصال به پخش مستقل هَما...");
+                        } else {
+                          recoverFromPausedAd(true);
+                        }
                       }}
                       className="w-14 h-14 rounded-full bg-[#ff0033] hover:bg-[#e0002d] text-white flex items-center justify-center shadow-[0_8px_28px_rgba(255,0,51,0.45)] transition active:scale-95"
                       aria-label="پخش مستقیم ویدیو"
@@ -5035,14 +5066,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       startupTapTimerRef.current = window.setTimeout(() => {
                         startupTapTimerRef.current = null;
                         if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
-                          // If Android Chrome / Battery Saver strictly blocks cross-origin postMessage playVideo,
-                          // drop the curtain cleanly so the user can tap directly inside the player once!
-                          // If Chrome/Brave/AdBlock blocks cross-origin postMessage playVideo (Desktop OR Mobile),
-                          // drop curtain cleanly so direct click starts the player immediately!
+                          // Stage 1: Retry playVideo cleanly (muted if browser blocks audio), NEVER drop Homa's curtain to show raw YouTube UI!
+                          sendYtCommand("mute");
                           sendYtCommand("playVideo");
-                          setStartupBypassed(true);
+                          setAutoplayMutedFallback(true);
+                          startupTapTimerRef.current = window.setTimeout(() => {
+                            startupTapTimerRef.current = null;
+                            if (!hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3) {
+                              if (item.videoId) {
+                                triggerRelayBypass("در حال انتقال به پخش مستقل هَما...");
+                              } else {
+                                setStalledBlackScreen(true);
+                              }
+                            }
+                          }, 1600);
                         }
-                      }, 700);
+                      }, 1100);
                     }}
                     className="relative z-10 w-16 h-16 rounded-full bg-[#0e1015]/92 hover:bg-[#ff0033] border border-white/25 text-white flex items-center justify-center shadow-[0_10px_34px_rgba(0,0,0,0.75)] transition-all duration-150 hover:scale-105 active:scale-95 animate-pop"
                   >
@@ -5063,57 +5102,53 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               </div>
             )}
 
-            {/* MADAR ANTI-YOUTUBE-SIGNIN SHIELD (when mobile gesture bypasses curtain, masks top YouTube Sign-In bar & gives 1-tap Independent Relay!) */}
-            {startupBypassed && !hasRealVideoStarted && !isAdPlaying && item.videoId && (
+
+
+            {/* HOMA ZERO-TRACE AD HUD:
+                - NEVER exposes YouTube's top title bar, Watch Later, Share, red Play button, or bottom-left YouTube watermark!
+                - While ad is actively playing (`adPassThrough`), top 68px & bottom-left YouTube logo are 100% masked!
+                - If an ad pauses (`isAdPaused`), an opaque full-frame Homa shield covers the stage completely! */}
+            {isAdPaused && isAdPlaying && (
               <div
                 dir="rtl"
-                className="absolute top-0 inset-x-0 z-30 px-3 py-2 bg-gradient-to-b from-black/95 via-black/75 to-transparent flex items-center justify-between gap-2"
+                className="absolute inset-0 z-30 bg-[#0a0b0e]/94 backdrop-blur-md flex flex-col items-center justify-center gap-3 p-4"
               >
-                <span className="text-[11px] font-bold text-white/90 truncate">
-                  اگر پیام «ورود به سیستم» دیدید، پخش مستقل را بزنید:
-                </span>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-2 flex-wrap justify-center">
                   <button
                     type="button"
-                    onClick={() => {
-                      setStartupBypassed(false);
-                      triggerRelayBypass("در حال اتصال به پخش مستقل هَما (بدون ورود یوتیوب)...");
-                    }}
-                    className="h-7 px-2.5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-[10.5px] font-bold inline-flex items-center gap-1 shadow transition"
+                    onClick={() => recoverFromPausedAd(true)}
+                    className="h-10 px-4 rounded-full bg-[#ff0033] hover:bg-[#e0002d] text-white text-xs font-bold inline-flex items-center gap-2 shadow-2xl transition"
                   >
-                    <ShieldCheck className="w-3 h-3" />
-                    <span>پخش مستقل</span>
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>ادامه پخش</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStartupBypassed(false);
-                      setAltEmbedMirrorIdx(0);
-                    }}
-                    className="h-7 px-2.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 text-white text-[10.5px] font-bold transition"
-                  >
-                    پلیر جایگزین
-                  </button>
+                  {item.videoId && (
+                    <button
+                      type="button"
+                      onClick={() => triggerRelayBypass("در حال انتقال به پخش مستقیم هَما (بدون تبلیغ)...")}
+                      className="h-10 px-4 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5 shadow-xl transition"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>پخش بدون تبلیغ</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}
 
-            {/* MADAR INTEGRATED CINEMA AD HUD:
-                Native YouTube-style amber ad indicator + 5s Skip countdown right above the unobstructed native Skip Ad button! */}
-            {(isAdPlaying || isAdPaused) && (
+            {adPassThrough && (
               <>
-                {/* Complete Madar Ad Control Bar (Top Edge — NEVER blocks YouTube's bottom-right Skip button!):
-                    Includes Fullscreen, Mute/Unmute, 1-Tap Ad-Free Relay & Return to Madar Player! */}
+                {/* Opaque Top Chrome Mask (100% hides YouTube title, channel icon, Watch Later & Share!) */}
                 <div
                   dir="rtl"
-                  className="absolute top-2.5 left-2.5 right-2.5 z-30 flex items-center justify-between gap-2 pointer-events-none"
+                  className="absolute top-0 inset-x-0 z-30 h-16 px-3 pt-2.5 bg-gradient-to-b from-[#0a0b0e] via-[#0a0b0e]/95 to-transparent flex items-start justify-between gap-2 pointer-events-none"
                 >
                   <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
                     {item.videoId && (
                       <button
                         type="button"
                         onClick={() => triggerRelayBypass("در حال انتقال به پخش بدون تبلیغ...")}
-                        className="h-7.5 px-2.5 rounded-full bg-black/78 hover:bg-accent hover:text-accent-fg backdrop-blur-md border border-white/20 text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
+                        className="h-7.5 px-2.5 rounded-full bg-white/12 hover:bg-accent hover:text-accent-fg backdrop-blur-md border border-white/20 text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
                       >
                         <ShieldCheck className="w-3 h-3" />
                         <span>پخش بدون تبلیغ</span>
@@ -5127,20 +5162,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         setIsAdPaused(false);
                         setHasRealVideoStarted(true);
                       }}
-                      className="h-7.5 px-2.5 rounded-full bg-black/78 hover:bg-white/20 backdrop-blur-md border border-white/20 text-white text-[10.5px] font-bold shadow-lg transition"
+                      className="h-7.5 px-2.5 rounded-full bg-white/12 hover:bg-white/22 backdrop-blur-md border border-white/20 text-white text-[10.5px] font-bold shadow-lg transition"
                     >
                       بازگشت به پلیر
                     </button>
-                    {stalledBlackScreen && (
-                      <button
-                        type="button"
-                        onClick={() => recoverFromPausedAd(true)}
-                        className="h-7.5 px-2.5 rounded-full bg-black/78 hover:bg-white/20 backdrop-blur-md border border-white/20 text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-lg transition"
-                      >
-                        <RefreshCw className="w-3 h-3" />
-                        <span>بارگذاری مجدد</span>
-                      </button>
-                    )}
                   </div>
 
                   <div className="flex items-center gap-1.5 pointer-events-auto shrink-0">
@@ -5157,7 +5182,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                           return next;
                         });
                       }}
-                      className="w-8 h-8 rounded-full bg-black/78 hover:bg-white/20 backdrop-blur-md border border-white/20 text-white inline-flex items-center justify-center shadow-lg transition"
+                      className="w-8 h-8 rounded-full bg-white/12 hover:bg-white/22 backdrop-blur-md border border-white/20 text-white inline-flex items-center justify-center shadow-lg transition"
                     >
                       {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
                     </button>
@@ -5166,36 +5191,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       title={effectiveFullscreen ? "خروج از تمام‌صفحه" : "تمام‌صفحه"}
                       aria-label={effectiveFullscreen ? "خروج از تمام‌صفحه" : "تمام‌صفحه"}
                       onClick={toggleContainerFullscreen}
-                      className="w-8 h-8 rounded-full bg-black/78 hover:bg-white/20 backdrop-blur-md border border-white/20 text-white inline-flex items-center justify-center shadow-lg transition"
+                      className="w-8 h-8 rounded-full bg-white/12 hover:bg-white/22 backdrop-blur-md border border-white/20 text-white inline-flex items-center justify-center shadow-lg transition"
                     >
                       {effectiveFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
                     </button>
                   </div>
                 </div>
 
-                {/* Centered Clean Madar Resume Button ONLY if an ad freezes/pauses */}
-                {isAdPaused && (
-                  <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
-                    <button
-                      type="button"
-                      onClick={() => recoverFromPausedAd(true)}
-                      className="pointer-events-auto h-10 px-4 rounded-full bg-[#0e1015]/92 hover:bg-[#ff0033] border border-white/25 text-white text-xs font-bold inline-flex items-center gap-2 shadow-2xl animate-pop transition"
-                    >
-                      <Play className="w-4 h-4 fill-current" />
-                      <span>ادامه پخش</span>
-                    </button>
-                  </div>
-                )}
-
-                {/* Native-Style Bottom-Left Ad Badge + Live Skip Cue (100% pointer-events-none -> YouTube's Skip button at bottom-right is 100% unobstructed & 1-click!) */}
-                {(isAdPlaying || isAdPaused) && (
+                {/* Opaque Bottom-Left Corner Mask + Ad Countdown (100% covers YouTube watermark logo while keeping bottom-right Skip button unobstructed!) */}
                 <div
                   dir="rtl"
                   className={clsx(
-                    "pointer-events-none absolute bottom-3 left-3 z-30 flex items-center gap-2 px-2.5 py-1 rounded-xl backdrop-blur-md border text-white shadow-lg transition-all",
+                    "pointer-events-none absolute bottom-0 left-0 z-30 min-w-[168px] h-11 px-3 flex items-center gap-2 rounded-tr-2xl border-t border-r text-white shadow-lg transition-all",
                     adElapsedSec >= 5
-                      ? "bg-black/82 border-amber-400/55 shadow-[0_4px_20px_rgba(251,191,36,0.25)]"
-                      : "bg-black/72 border-white/14"
+                      ? "bg-[#0a0b0e] border-amber-400/55"
+                      : "bg-[#0a0b0e] border-white/15"
                   )}
                 >
                   <span className="px-1.5 py-0.5 rounded bg-amber-400 text-black text-[10px] font-extrabold leading-none">
@@ -5216,9 +5226,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     </span>
                   )}
                 </div>
-                )}
 
-                {/* Thin YouTube-Style Amber Ad Progress Bar */}
+                {/* Thin Amber Ad Progress Bar */}
                 {adDurationSec > 0 && (
                   <div className="pointer-events-none absolute bottom-0 inset-x-0 z-30 h-[3px] bg-white/15">
                     <div
