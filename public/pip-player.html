@@ -4,58 +4,534 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
-    <title>PiP</title>
+    <title>هَما — پخش شناور</title>
     <style>
+      *, *::before, *::after { box-sizing: border-box; }
       html, body {
         margin: 0;
         padding: 0;
         width: 100%;
         height: 100%;
-        background: #000;
+        background: #07080c;
         overflow: hidden;
+        font-family: -apple-system, BlinkMacSystemFont, "Vazirmatn", "Segoe UI", Roboto, sans-serif;
+        user-select: none;
+        -webkit-user-select: none;
       }
-      iframe {
+
+      /* Edge-to-edge rounded modern cinema shell (ZERO extra edges!) */
+      .shell {
+        position: relative;
         width: 100%;
         height: 100%;
+        border-radius: 16px;
+        overflow: hidden;
+        background: #000;
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+      }
+
+      /* Clipped Zero-Chrome YouTube Engine Stage (100% hides YouTube logo/title/controls!) */
+      .stage {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+        background: #000;
+      }
+      #yt {
+        position: absolute;
+        left: 0;
+        width: 100%;
+        top: -180px;
+        height: calc(100% + 360px);
         border: 0;
         display: block;
+        pointer-events: none;
+      }
+      .shell.ad-mode #yt {
+        top: 0;
+        height: 100%;
+        pointer-events: auto;
+      }
+
+      /* Startup & Pause Curtain (hides YouTube boot/pause cards 100%) */
+      .curtain {
+        position: absolute;
+        inset: 0;
+        z-index: 5;
+        background: #090b10;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transition: opacity 0.18s ease;
+        pointer-events: none;
+      }
+      .curtain.hidden {
+        opacity: 0;
+      }
+      .curtain img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        opacity: 0.45;
+      }
+      .spinner {
+        position: relative;
+        z-index: 2;
+        width: 34px;
+        height: 34px;
+        border-radius: 50%;
+        border: 2.5px solid rgba(255, 255, 255, 0.22);
+        border-top-color: #e5bc5e;
+        animation: spin 0.75s linear infinite;
+      }
+      @keyframes spin { to { transform: rotate(360deg); } }
+
+      /* Click-to-Play/Pause Stage Layer */
+      .click-layer {
+        position: absolute;
+        inset: 0;
+        z-index: 10;
+        cursor: pointer;
+      }
+      .shell.ad-mode .click-layer {
+        pointer-events: none;
+      }
+
+      /* Pause Dim Mask (completely masks YouTube pause shelf!) */
+      .pause-mask {
+        position: absolute;
+        inset: 0;
+        z-index: 12;
+        background: rgba(7, 8, 12, 0.68);
+        backdrop-filter: blur(4px);
+        -webkit-backdrop-filter: blur(4px);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.18s ease;
+      }
+      .shell.paused:not(.ad-mode) .pause-mask {
+        opacity: 1;
+      }
+
+      /* Modern Hover-Only Glass HUD */
+      .hud {
+        position: absolute;
+        inset: 0;
+        z-index: 20;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 10px 12px;
+        background: linear-gradient(
+          to bottom,
+          rgba(7, 8, 12, 0.76) 0%,
+          rgba(7, 8, 12, 0.10) 32%,
+          rgba(7, 8, 12, 0.10) 64%,
+          rgba(7, 8, 12, 0.86) 100%
+        );
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.18s ease;
+      }
+      .shell:hover .hud,
+      .shell.hud-show .hud,
+      .shell.paused .hud {
+        opacity: 1;
+      }
+      .shell.ad-mode .hud {
+        background: linear-gradient(to bottom, rgba(7, 8, 12, 0.72) 0%, transparent 32%);
+      }
+
+      /* Top Row: Title + Floating Close (×) & Restore Buttons */
+      .hud-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        pointer-events: none;
+      }
+      .title-pill {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        max-width: 72%;
+        padding: 4px 9px;
+        border-radius: 999px;
+        background: rgba(12, 14, 20, 0.68);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        pointer-events: auto;
+      }
+      .brand-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #e5bc5e;
+        box-shadow: 0 0 8px rgba(229, 188, 94, 0.7);
+        flex-shrink: 0;
+      }
+      .title-text {
+        font-size: 11px;
+        font-weight: 700;
+        color: rgba(255, 255, 255, 0.94);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        direction: auto;
+      }
+      .top-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        pointer-events: auto;
+        flex-shrink: 0;
+      }
+      .icon-btn {
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(12, 14, 20, 0.72);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        color: #fff;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        padding: 0;
+        transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+      }
+      .icon-btn:hover {
+        background: rgba(255, 255, 255, 0.22);
+        border-color: rgba(255, 255, 255, 0.35);
+        transform: scale(1.06);
+      }
+      .icon-btn:active {
+        transform: scale(0.94);
+      }
+      .icon-btn.close-btn:hover {
+        background: #ef4444;
+        border-color: #f87171;
+      }
+
+      /* Center Transport: Prev / Play-Pause / Next */
+      .hud-center {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        direction: ltr;
+        pointer-events: none;
+      }
+      .shell.ad-mode .hud-center,
+      .shell.ad-mode .hud-bottom {
+        display: none;
+      }
+      .ctrl-btn {
+        width: 36px;
+        height: 36px;
+        border-radius: 50%;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: rgba(12, 14, 20, 0.76);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        color: #fff;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        padding: 0;
+        pointer-events: auto;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+        transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+      }
+      .ctrl-btn:hover {
+        background: rgba(255, 255, 255, 0.22);
+        border-color: rgba(255, 255, 255, 0.38);
+        transform: scale(1.08);
+      }
+      .ctrl-btn:active {
+        transform: scale(0.94);
+      }
+      .ctrl-btn.play-btn {
+        width: 46px;
+        height: 46px;
+        background: rgba(14, 16, 22, 0.86);
+        border-color: rgba(229, 188, 94, 0.45);
+      }
+      .ctrl-btn.play-btn:hover {
+        background: #e5bc5e;
+        border-color: #f6d882;
+        color: #0b0d11;
+      }
+      .ctrl-btn.disabled {
+        opacity: 0.38;
+        cursor: default;
+      }
+
+      /* Bottom Row: Seekbar + Time + Mute */
+      .hud-bottom {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        pointer-events: auto;
+      }
+      .seek-wrap {
+        position: relative;
+        height: 14px;
+        display: flex;
+        align-items: center;
+        cursor: pointer;
+        direction: ltr;
+      }
+      .seek-track {
+        position: relative;
+        width: 100%;
+        height: 4px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.22);
+        overflow: visible;
+        transition: height 0.12s ease;
+      }
+      .seek-wrap:hover .seek-track {
+        height: 5.5px;
+      }
+      .seek-fill {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        width: 0%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #e5bc5e, #f6d882);
+      }
+      .seek-thumb {
+        position: absolute;
+        top: 50%;
+        left: 0%;
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        background: #fff;
+        box-shadow: 0 0 8px rgba(0, 0, 0, 0.65);
+        transform: translate(-50%, -50%) scale(0);
+        transition: transform 0.12s ease;
+      }
+      .seek-wrap:hover .seek-thumb {
+        transform: translate(-50%, -50%) scale(1);
+      }
+      .bottom-meta {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        direction: ltr;
+      }
+      .time-txt {
+        font-size: 10.5px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        color: rgba(255, 255, 255, 0.88);
+        text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+      }
+      .mini-btn {
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        border: 0;
+        background: transparent;
+        color: rgba(255, 255, 255, 0.9);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        padding: 0;
+        transition: background 0.14s ease, color 0.14s ease;
+      }
+      .mini-btn:hover {
+        background: rgba(255, 255, 255, 0.16);
+        color: #fff;
       }
     </style>
   </head>
   <body>
-    <iframe
-      id="yt"
-      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-      referrerpolicy="strict-origin-when-cross-origin"
-    ></iframe>
+    <div id="shell" class="shell">
+      <div class="stage">
+        <iframe
+          id="yt"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          referrerpolicy="strict-origin-when-cross-origin"
+        ></iframe>
+      </div>
+
+      <div id="curtain" class="curtain">
+        <img id="poster" alt="" />
+        <div class="spinner"></div>
+      </div>
+
+      <div id="clickLayer" class="click-layer" title="پخش / توقف"></div>
+      <div class="pause-mask"></div>
+
+      <div class="hud">
+        <div class="hud-top">
+          <div class="title-pill">
+            <span class="brand-dot"></span>
+            <span id="titleText" class="title-text">پخش شناور هَما</span>
+          </div>
+          <div class="top-actions">
+            <button id="restoreBtn" type="button" class="icon-btn" title="بازگشت به صفحه اصلی" aria-label="بازگشت به صفحه اصلی">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 3 21 3 21 9"></polyline>
+                <polyline points="9 21 3 21 3 15"></polyline>
+                <line x1="21" y1="3" x2="14" y2="10"></line>
+                <line x1="3" y1="21" x2="10" y2="14"></line>
+              </svg>
+            </button>
+            <button id="closeBtn" type="button" class="icon-btn close-btn" title="بستن پنجره شناور (Esc)" aria-label="بستن">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="hud-center">
+          <button id="prevBtn" type="button" class="ctrl-btn" title="ویدیوی قبلی (Shift+P)" aria-label="ویدیوی قبلی">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"></path>
+            </svg>
+          </button>
+          <button id="playBtn" type="button" class="ctrl-btn play-btn" title="پخش / توقف (Space)" aria-label="پخش یا توقف">
+            <svg id="playIcon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" style="display:none;margin-left:2px;">
+              <path d="M8 5v14l11-7z"></path>
+            </svg>
+            <svg id="pauseIcon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M6 5h4v14H6zm8 0h4v14h-4z"></path>
+            </svg>
+          </button>
+          <button id="nextBtn" type="button" class="ctrl-btn" title="ویدیوی بعدی (Shift+N)" aria-label="ویدیوی بعدی">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"></path>
+            </svg>
+          </button>
+        </div>
+
+        <div class="hud-bottom">
+          <div id="seekWrap" class="seek-wrap">
+            <div class="seek-track">
+              <div id="seekFill" class="seek-fill"></div>
+              <div id="seekThumb" class="seek-thumb"></div>
+            </div>
+          </div>
+          <div class="bottom-meta">
+            <span id="timeTxt" class="time-txt">0:00 / 0:00</span>
+            <button id="muteBtn" type="button" class="mini-btn" title="بی‌صدا / وصل صدا (M)" aria-label="صدا">
+              <svg id="volOnIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+              </svg>
+              <svg id="volOffIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <line x1="23" y1="9" x2="17" y2="15"></line>
+                <line x1="17" y1="9" x2="23" y2="15"></line>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <script>
       (function () {
         var params = new URLSearchParams(window.location.search);
         var vid = (params.get("v") || "").trim();
-        var list = (params.get("list") || "").trim();
+        var initTitle = (params.get("title") || "").trim();
         var start = Math.max(0, parseInt(params.get("start") || "0", 10) || 0);
+
+        var shell = document.getElementById("shell");
         var iframe = document.getElementById("yt");
+        var curtain = document.getElementById("curtain");
+        var poster = document.getElementById("poster");
+        var titleText = document.getElementById("titleText");
+        var playBtn = document.getElementById("playBtn");
+        var playIcon = document.getElementById("playIcon");
+        var pauseIcon = document.getElementById("pauseIcon");
+        var prevBtn = document.getElementById("prevBtn");
+        var nextBtn = document.getElementById("nextBtn");
+        var closeBtn = document.getElementById("closeBtn");
+        var restoreBtn = document.getElementById("restoreBtn");
+        var clickLayer = document.getElementById("clickLayer");
+        var seekWrap = document.getElementById("seekWrap");
+        var seekFill = document.getElementById("seekFill");
+        var seekThumb = document.getElementById("seekThumb");
+        var timeTxt = document.getElementById("timeTxt");
+        var muteBtn = document.getElementById("muteBtn");
+        var volOnIcon = document.getElementById("volOnIcon");
+        var volOffIcon = document.getElementById("volOffIcon");
+
         var widgetId = 778;
         var gotMsg = false;
         var endedSent = false;
+        var isPlaying = true;
+        var isMuted = false;
+        var curSec = start;
+        var durSec = 0;
+        var lastLoadedFrac = -1;
+        var isAd = false;
+        var started = false;
+        var hudTimer = null;
 
-        if (!/^[a-zA-Z0-9_-]{11}$/.test(vid)) return;
+        function fmt(sec) {
+          var s = Math.max(0, Math.floor(sec || 0));
+          var h = Math.floor(s / 3600);
+          var m = Math.floor((s % 3600) / 60);
+          var r = s % 60;
+          var p = r < 10 ? "0" + r : String(r);
+          if (h > 0) return h + ":" + (m < 10 ? "0" + m : m) + ":" + p;
+          return m + ":" + p;
+        }
 
-        var embedParams = new URLSearchParams({
-          enablejsapi: "1",
-          controls: "1",
-          fs: "0",
-          autoplay: "1",
-          rel: "0",
-          iv_load_policy: "3",
-          playsinline: "1",
-          vq: "hd1080",
-          origin: window.location.origin,
-          widgetid: String(widgetId),
-        });
-        if (start > 1) embedParams.set("start", String(start));
+        function postHost(payload) {
+          try {
+            if (window.parent && window.parent !== window) {
+              window.parent.postMessage(payload, "*");
+            }
+          } catch (e) {}
+          try {
+            if (window.opener && !window.opener.closed) {
+              window.opener.postMessage(payload, "*");
+            }
+          } catch (e) {}
+        }
 
-        iframe.src = "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(vid) + "?" + embedParams.toString();
+        function syncIcons() {
+          playIcon.style.display = isPlaying ? "none" : "block";
+          pauseIcon.style.display = isPlaying ? "block" : "none";
+          volOnIcon.style.display = isMuted ? "none" : "block";
+          volOffIcon.style.display = isMuted ? "block" : "none";
+          if (!isPlaying && started && !isAd) shell.classList.add("paused");
+          else shell.classList.remove("paused");
+        }
+
+        function syncProgressUI() {
+          var pct = durSec > 0 ? Math.max(0, Math.min(100, (curSec / durSec) * 100)) : 0;
+          seekFill.style.width = pct.toFixed(2) + "%";
+          seekThumb.style.left = pct.toFixed(2) + "%";
+          timeTxt.textContent = fmt(curSec) + " / " + fmt(durSec);
+        }
+
+        function setTitle(t) {
+          var clean = (t || "").trim() || "پخش شناور هَما";
+          titleText.textContent = clean;
+          document.title = clean + " · هَما";
+        }
 
         function sendCmd(func, args) {
           if (!iframe.contentWindow) return;
@@ -72,16 +548,172 @@
           try {
             iframe.contentWindow.postMessage(JSON.stringify({ event: "listening", id: widgetId, channel: "widget" }), "*");
             sendCmd("addEventListener", ["onStateChange"]);
+            sendCmd("addEventListener", ["onError"]);
+            sendCmd("setOption", ["captions", "track", {}]);
+            sendCmd("unloadModule", ["captions"]);
+            sendCmd("unloadModule", ["cc"]);
           } catch (e) {}
         }
+
+        function togglePlay() {
+          if (isAd) return;
+          if (isPlaying) {
+            isPlaying = false;
+            sendCmd("pauseVideo");
+          } else {
+            isPlaying = true;
+            sendCmd("playVideo");
+          }
+          syncIcons();
+        }
+
+        function toggleMute() {
+          isMuted = !isMuted;
+          sendCmd(isMuted ? "mute" : "unMute");
+          syncIcons();
+        }
+
+        function loadNewVideo(newVid, newTitle, newStart) {
+          if (!/^[a-zA-Z0-9_-]{11}$/.test(newVid || "")) return;
+          vid = newVid;
+          endedSent = false;
+          started = false;
+          isAd = false;
+          isPlaying = true;
+          curSec = Math.max(0, Math.floor(newStart || 0));
+          durSec = 0;
+          lastLoadedFrac = -1;
+          shell.classList.remove("ad-mode", "paused");
+          curtain.classList.remove("hidden");
+          poster.src = "https://i.ytimg.com/vi/" + encodeURIComponent(vid) + "/hqdefault.jpg";
+          setTitle(newTitle || "");
+          syncIcons();
+          syncProgressUI();
+          if (gotMsg) {
+            sendCmd("loadVideoById", [{ videoId: vid, startSeconds: curSec }]);
+            if (!isMuted) sendCmd("unMute");
+          } else {
+            bootIframe();
+          }
+        }
+
+        function bootIframe() {
+          if (!/^[a-zA-Z0-9_-]{11}$/.test(vid)) return;
+          poster.src = "https://i.ytimg.com/vi/" + encodeURIComponent(vid) + "/hqdefault.jpg";
+          setTitle(initTitle);
+          var embedParams = new URLSearchParams({
+            enablejsapi: "1",
+            controls: "0",
+            modestbranding: "1",
+            showinfo: "0",
+            fs: "0",
+            disablekb: "1",
+            autoplay: "1",
+            rel: "0",
+            hl: "fa",
+            cc_load_policy: "0",
+            iv_load_policy: "3",
+            playsinline: "1",
+            vq: "hd1080",
+            origin: window.location.origin,
+            widgetid: String(widgetId),
+          });
+          if (start > 1) embedParams.set("start", String(start));
+          iframe.src = "https://www.youtube.com/embed/" + encodeURIComponent(vid) + "?" + embedParams.toString();
+        }
+
+        bootIframe();
+        syncIcons();
+        syncProgressUI();
 
         iframe.addEventListener("load", handshake);
         var hsTimer = setInterval(function () {
           if (gotMsg) { clearInterval(hsTimer); return; }
           handshake();
-        }, 350);
+        }, 120);
+
+        playBtn.addEventListener("click", function (e) { e.stopPropagation(); togglePlay(); });
+        clickLayer.addEventListener("click", function () { togglePlay(); });
+        muteBtn.addEventListener("click", function (e) { e.stopPropagation(); toggleMute(); });
+        prevBtn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          postHost({ type: "sb-pip-prev", videoId: vid });
+        });
+        nextBtn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          postHost({ type: "sb-pip-next", videoId: vid });
+        });
+        closeBtn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          postHost({ type: "sb-pip-close", videoId: vid, currentTime: curSec, duration: durSec });
+          try { window.close(); } catch (err) {}
+        });
+        restoreBtn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          postHost({ type: "sb-pip-restore", videoId: vid, currentTime: curSec, duration: durSec });
+          try { window.close(); } catch (err) {}
+        });
+
+        seekWrap.addEventListener("click", function (e) {
+          e.stopPropagation();
+          if (durSec <= 0) return;
+          var rect = seekWrap.getBoundingClientRect();
+          var ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+          var target = ratio * durSec;
+          curSec = target;
+          sendCmd("seekTo", [target, true]);
+          syncProgressUI();
+        });
+
+        shell.addEventListener("mousemove", function () {
+          shell.classList.add("hud-show");
+          if (hudTimer) clearTimeout(hudTimer);
+          hudTimer = setTimeout(function () {
+            shell.classList.remove("hud-show");
+          }, 2200);
+        });
+        shell.addEventListener("mouseleave", function () {
+          if (hudTimer) clearTimeout(hudTimer);
+          shell.classList.remove("hud-show");
+        });
+
+        window.addEventListener("keydown", function (e) {
+          if (e.code === "Space" || e.code === "KeyK") {
+            e.preventDefault();
+            togglePlay();
+          } else if (e.code === "KeyM") {
+            e.preventDefault();
+            toggleMute();
+          } else if (e.code === "ArrowRight") {
+            e.preventDefault();
+            curSec = Math.min(durSec || curSec + 5, curSec + 5);
+            sendCmd("seekTo", [curSec, true]);
+            syncProgressUI();
+          } else if (e.code === "ArrowLeft") {
+            e.preventDefault();
+            curSec = Math.max(0, curSec - 5);
+            sendCmd("seekTo", [curSec, true]);
+            syncProgressUI();
+          } else if (e.shiftKey && e.code === "KeyN") {
+            e.preventDefault();
+            postHost({ type: "sb-pip-next", videoId: vid });
+          } else if (e.shiftKey && e.code === "KeyP") {
+            e.preventDefault();
+            postHost({ type: "sb-pip-prev", videoId: vid });
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            postHost({ type: "sb-pip-close", videoId: vid, currentTime: curSec, duration: durSec });
+            try { window.close(); } catch (err) {}
+          }
+        });
 
         window.addEventListener("message", function (ev) {
+          // Commands from Homa parent window (warm instant video switch inside popup!)
+          if (ev.data && typeof ev.data === "object" && ev.data.type === "sb-pip-load") {
+            loadNewVideo(ev.data.videoId, ev.data.title, ev.data.startSec || 0);
+            return;
+          }
+
           if (!ev.origin || (ev.origin.indexOf("youtube.com") === -1 && ev.origin.indexOf("youtube-nocookie.com") === -1)) return;
           var msg = null;
           try { msg = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data; } catch (e) { return; }
@@ -91,12 +723,62 @@
           if (msg.event === "onReady") {
             sendCmd("setPlaybackQualityRange", ["hd1080", "hd1080"]);
             sendCmd("setPlaybackQuality", ["hd1080"]);
+            sendCmd("setOption", ["captions", "track", {}]);
+            sendCmd("unloadModule", ["captions"]);
+            sendCmd("unloadModule", ["cc"]);
+            if (!isMuted) sendCmd("unMute");
             sendCmd("playVideo");
+            return;
+          }
+
+          if (msg.event === "onStateChange" && typeof msg.info === "number") {
+            if (msg.info === 1) {
+              isPlaying = true;
+              started = true;
+              curtain.classList.add("hidden");
+              syncIcons();
+            } else if (msg.info === 2) {
+              isPlaying = false;
+              syncIcons();
+            } else if (msg.info === 0 && !endedSent && !isAd) {
+              endedSent = true;
+              postHost({ type: "sb-pip-ended", videoId: vid });
+            }
             return;
           }
 
           if (msg.event === "infoDelivery" && msg.info && typeof msg.info === "object") {
             var info = msg.info;
+            if (typeof info.videoLoadedFraction === "number") {
+              lastLoadedFrac = info.videoLoadedFraction;
+            }
+            var deliveredVid = info.videoData && info.videoData.video_id ? String(info.videoData.video_id) : "";
+            var explicitAd = Boolean(
+              (info.videoData && info.videoData.isAd === true) ||
+                info.adState === 1 ||
+                info.adVideoId ||
+                (deliveredVid && vid && deliveredVid !== vid)
+            );
+            var explicitZeroAd = Boolean(
+              !started &&
+                info.playerState === 1 &&
+                lastLoadedFrac >= 0 &&
+                lastLoadedFrac <= 0.001 &&
+                typeof info.currentTime === "number" &&
+                info.currentTime > 0.35
+            );
+            if (explicitAd || explicitZeroAd) {
+              isAd = true;
+              curtain.classList.add("hidden");
+              shell.classList.add("ad-mode");
+              shell.classList.remove("paused");
+              return;
+            }
+            if (isAd && (info.adState === 0 || (info.videoData && info.videoData.isAd === false) || lastLoadedFrac > 0.005)) {
+              isAd = false;
+              shell.classList.remove("ad-mode");
+            }
+
             if (Array.isArray(info.availableQualityLevels) && info.availableQualityLevels.length) {
               var ladder = ["hd1080", "hd720", "large", "medium", "small", "tiny"];
               for (var qi = 0; qi < ladder.length; qi++) {
@@ -110,22 +792,39 @@
                 }
               }
             }
-            try {
-              window.parent.postMessage({
-                type: "sb-pip-progress",
-                videoId: vid,
-                currentTime: typeof info.currentTime === "number" ? info.currentTime : undefined,
-                duration: typeof info.duration === "number" ? info.duration : undefined,
-                playerState: typeof info.playerState === "number" ? info.playerState : undefined,
-              }, "*");
-            } catch (e) {}
-            if (info.playerState === 0 && !endedSent) {
-              endedSent = true;
-              try { window.parent.postMessage({ type: "sb-pip-ended", videoId: vid }, "*"); } catch (e) {}
+            if (typeof info.duration === "number" && info.duration > 0) {
+              durSec = info.duration;
             }
-          } else if (msg.event === "onStateChange" && msg.info === 0 && !endedSent) {
-            endedSent = true;
-            try { window.parent.postMessage({ type: "sb-pip-ended", videoId: vid }, "*"); } catch (e) {}
+            if (typeof info.currentTime === "number" && isFinite(info.currentTime)) {
+              curSec = info.currentTime;
+              if (curSec > 0.25) {
+                started = true;
+                curtain.classList.add("hidden");
+              }
+              syncProgressUI();
+            }
+            if (typeof info.playerState === "number") {
+              if (info.playerState === 1) {
+                isPlaying = true;
+                started = true;
+                curtain.classList.add("hidden");
+                syncIcons();
+              } else if (info.playerState === 2) {
+                isPlaying = false;
+                syncIcons();
+              }
+            }
+            postHost({
+              type: "sb-pip-progress",
+              videoId: vid,
+              currentTime: typeof info.currentTime === "number" ? info.currentTime : undefined,
+              duration: typeof info.duration === "number" ? info.duration : undefined,
+              playerState: typeof info.playerState === "number" ? info.playerState : undefined,
+            });
+            if (info.playerState === 0 && !endedSent && !isAd) {
+              endedSent = true;
+              postHost({ type: "sb-pip-ended", videoId: vid });
+            }
           }
         });
       })();

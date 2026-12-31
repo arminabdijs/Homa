@@ -82,11 +82,12 @@ export function preloadYouTubeIframeApi(): Promise<boolean> {
   return Promise.resolve(true);
 }
 
-function buildSameOriginPipUrl(videoId: string, playlistId?: string, startSec = 0): string {
+function buildSameOriginPipUrl(videoId: string, playlistId?: string, startSec = 0, title = ""): string {
   const base = new URL("pip-player.html", window.location.href);
   base.searchParams.set("v", videoId);
   if (playlistId) base.searchParams.set("list", playlistId);
   if (startSec > 1) base.searchParams.set("start", String(Math.floor(startSec)));
+  if (title) base.searchParams.set("title", title.slice(0, 90));
   return base.toString();
 }
 
@@ -675,6 +676,7 @@ const PRO_SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
 
 let _ytWidgetCounter = 1;
 let _sessionUserUnlockedAudio = false;
+let _sessionHadAds = false;
 
 export const SmartMediaPlayer: React.FC<Props> = ({
   item,
@@ -919,8 +921,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
   const [forceRelayForVid, setForceRelayForVid] = useState<string | null>(null);
   const [relayRetryTick, setRelayRetryTick] = useState<number>(0);
-  // Default to Privacy-Enhanced `youtube-nocookie.com` (drastically fewer ads than standard youtube.com & faster boot!)
-  const [useNoCookieEmbed, setUseNoCookieEmbed] = useState<boolean>(true);
+  // Use official `www.youtube.com/embed/` by default so YouTube's ad frequency-cap cookie & browser/Brave adblock shields apply cleanly!
+  // (`youtube-nocookie.com` resets ad cooldown on every video; keep it strictly as Error 153 fallback!)
+  const [useNoCookieEmbed, setUseNoCookieEmbed] = useState<boolean>(false);
   const [altEmbedMirrorIdx, setAltEmbedMirrorIdx] = useState<number>(-1);
   const noCookieTriedRef = useRef<boolean>(false);
   const silentAdBypassVidRef = useRef<string>("");
@@ -1362,7 +1365,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     relayOriginErrorRef.current = null;
     embedRetryCountRef.current = 0;
     noCookieTriedRef.current = false;
-    setUseNoCookieEmbed(true);
+    setUseNoCookieEmbed(false);
     silentAdBypassVidRef.current = "";
     silentAdStreamRef.current = null;
     setAltEmbedMirrorIdx(-1);
@@ -1502,7 +1505,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         thumbnail: posterThumb,
         qualities: [],
         related: [],
-        embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, targetStart, undefined, startEmbedMuted, true),
+        embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, targetStart, undefined, startEmbedMuted, false),
       });
       setLoading(false);
 
@@ -1527,7 +1530,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         startBuffering(10000, 120);
 
         if (wasPreCuedHit) {
-          // Hover `cueVideoById` ALREADY fetched this video's DASH manifest -> play immediately (~150ms)!
+          // `cueVideoById` ALREADY fetched this video's DASH manifest -> play immediately (~150ms) without duplicate ad request!
           sendYtCommand("playVideo");
           warmPlayTimerRef.current = window.setTimeout(() => {
             warmPlayTimerRef.current = null;
@@ -1535,7 +1538,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               sendYtCommand("loadVideoById", [{ videoId: vid, startSeconds: targetStart }]);
               sendYtCommand("playVideo");
             }
-          }, 220);
+          }, 450);
         } else if (wasStandby && sameWarmVid) {
           if (targetStart > 2 && Math.abs(curTimeRef.current - targetStart) > 3) {
             sendYtCommand("seekTo", [targetStart, true]);
@@ -2027,6 +2030,37 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [standby, preCueVideoId, preCueImmediate, ytBridgeReady, useOfficialEmbed]);
 
+  // Smart Ad-Shield Pre-Warmer: ONLY if YouTube already served an ad in this session, silently pre-warm
+  // our Worker's ad-free stream in RAM (after 350ms so initial video load has 100% bandwidth) —
+  // if NO ad plays on this video, it is untouched; if an ad DOES appear, it swaps to 0-ad native playback instantly!
+  useEffect(() => {
+    if (standby || !useOfficialEmbed || relayFirstMode || !_sessionHadAds || !item.videoId) return;
+    const vid = item.videoId;
+    const tid = window.setTimeout(() => {
+      if (standbyRef.current || warmIframeVidRef.current !== vid || hasRealVideoStartedRef.current) return;
+      resolveYouTubePlayable(vid, item.playlistId, "proxy", ytProxyUrl, false, false)
+        .then((resolved) => {
+          const hasPlayable = Boolean(resolved.hlsUrl || resolved.videoUrl);
+          if (!hasPlayable || standbyRef.current || warmIframeVidRef.current !== vid) return;
+          if (adActiveRef.current) {
+            const safeSec = Math.max(0, Math.floor(lastMainTimeRef.current || resumeStartRef.current || 0));
+            resumeStartRef.current = safeSec;
+            silentAdStreamRef.current = resolved;
+            adActiveRef.current = false;
+            setIsAdPlaying(false);
+            setIsAdPaused(false);
+            setStalledBlackScreen(false);
+            setStartupNeedsTap(false);
+            setMediaPlaying(true);
+            setForceRelayForVid(vid);
+          }
+        })
+        .catch(() => {});
+    }, 350);
+    return () => window.clearTimeout(tid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [standby, useOfficialEmbed, relayFirstMode, item.videoId, ytProxyUrl]);
+
 
   // =========================================================================
   // TWO-WAY YOUTUBE POSTMESSAGE BRIDGE + 4-SIGNAL AD DETECTOR + HISTORY SYNC
@@ -2290,18 +2324,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setAutoNextCountdown(null);
           setMediaPlaying(true);
           if (!adActiveRef.current) {
-            // Confirm real video at 0ms when main buffer > 0.2% or already verified;
-            // if `loadedFrac === 0` (possible pre-roll IMA ad), wait 220ms so `infoDelivery` catches the ad cleanly first!
-            if (confirmedMainVidLocal || lastLoadedFracLocal > 0.002) {
+            // ZERO-DEAD-ZONE REAL VIDEO CONFIRMATION:
+            // - Distinguish `lastLoadedFracLocal === -1` (unreported by YouTube -> NOT an ad!) from explicit `0` (IMA ad)!
+            // - Confirm at 0ms if buffered/verified; if unreported (`-1`), confirm after 150ms unless an explicit ad signal arrives!
+            const explicitZeroLoadNow = lastLoadedFracLocal >= 0 && lastLoadedFracLocal <= 0.001;
+            if (confirmedMainVidLocal || lastLoadedFracLocal > 0.001) {
               confirmedMainVidLocal = true;
               markRealVideoStarted();
-            } else {
+            } else if (!explicitZeroLoadNow) {
               window.setTimeout(() => {
-                if (stateRef.current === 1 && !adActiveRef.current && !hasRealVideoStartedRef.current && lastLoadedFracLocal !== 0) {
+                const stillExplicitZero = lastLoadedFracLocal >= 0 && lastLoadedFracLocal <= 0.001;
+                if (stateRef.current === 1 && !adActiveRef.current && !hasRealVideoStartedRef.current && !stillExplicitZero) {
                   confirmedMainVidLocal = true;
                   markRealVideoStarted();
                 }
-              }, 220);
+              }, 150);
             }
           }
         } else if (st === 2) {
@@ -2453,13 +2490,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         const curMovedForward = Boolean(
           reportedCur >= 0 && lastSeenCurLocal >= 0 && reportedCur > lastSeenCurLocal + 0.04 && reportedCur - lastSeenCurLocal < 4.5
         );
+        // CRITICAL DISTINCTION:
+        // - `loadedFrac < 0` (`-1`): YouTube has NOT sent `videoLoadedFraction` yet (very common on VEVO/music videos!) -> NOT an ad!
+        // - `hasExplicitZeroLoad` (`0 <= loadedFrac <= 0.001`): YouTube EXPLICITLY reported `0` while playing -> IMA Ad!
+        const hasExplicitZeroLoad = loadedFrac >= 0 && loadedFrac <= 0.001;
+        const hasBufferOrUnreported = loadedFrac < 0 || loadedFrac > 0.001;
+
         const isPreRollPodReset = Boolean(
           !hasRealVideoStartedRef.current &&
             lastSeenCurLocal >= 2.0 &&
             reportedCur >= 0 &&
             reportedCur < 2.0 &&
             reportedCur < lastSeenCurLocal - 1.5 &&
-            loadedFrac <= 0.002
+            hasExplicitZeroLoad
         );
         if (curMovedForward || (reportedCur > 0.25 && lastSeenCurLocal < 0)) {
           lastMediaProgressAtRef.current = Date.now();
@@ -2468,11 +2511,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           lastSeenCurLocal = reportedCur;
         }
 
-        // 3. Zero-Dead-Zone Pre-Roll IMA Ad Signatures (catches ALL YouTube IMA ad modes!):
-        //    Mode A (EXACT `playerState === -1` IMA Ad Slot): YouTube ticks `currentTime` (0:01..0:15 -> 0:06) while keeping
-        //           main `playerState === -1` (or `3`) and `videoLoadedFraction === 0`!
-        //    Mode B (Playing IMA Ad with leaked main duration): YouTube emits `playerState === 1` + `loadedFrac === 0`
-        //           continuously while `currentTime` advances (EVEN IF `duration` leaks main video's 175s!)
+        // 3. Zero-Dead-Zone Pre-Roll IMA Ad Signatures:
+        //    Mode A: YouTube ticks `currentTime` while keeping `playerState === -1` / `3` and EXPLICIT `videoLoadedFraction === 0`
+        //    Mode B: YouTube emits `playerState === 1` + EXPLICIT `videoLoadedFraction === 0` while `currentTime` advances
         const isMainLongVideo = Boolean(
           reportedDur > 65 && (knownMainDur <= 0 || Math.abs(reportedDur - knownMainDur) <= Math.max(25, knownMainDur * 0.2))
         );
@@ -2492,13 +2533,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             reportedCur > 0.25 &&
             reportedCur < 120 &&
             curMovedForward &&
-            loadedFrac <= 0.002
+            hasExplicitZeroLoad
         );
         const isZeroLoadedPreRollAd = Boolean(
           !isLiveStream &&
             !hasRealVideoStartedRef.current &&
+            !isResumingMainPos &&
             pState === 1 &&
-            loadedFrac === 0 &&
+            hasExplicitZeroLoad &&
             reportedCur > 0.35 &&
             reportedCur < 120 &&
             info.videoData?.isAd !== false
@@ -2531,7 +2573,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           detectedAd = true;
         } else if (adActiveRef.current) {
           // ANTI-FLAPPING AD-EXIT HYSTERESIS:
-          // Never exit ad mode while `loadedFrac === 0` just because YouTube leaked the main video's `duration`!
+          // Never exit ad mode while YouTube explicitly reports `loadedFrac === 0`!
           const adAgeMs = adEnteredAtLocal > 0 ? nowMs - adEnteredAtLocal : 0;
           const mainHasBuffer = loadedFrac > 0.005;
           const explicitAdEnded = info.videoData?.isAd === false || info.adState === 0;
@@ -2548,7 +2590,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               (reportedCur > Math.max(adKnownDurLocal + 2, 65) ||
                 (lastMainTimeRef.current > 12 && reportedCur >= lastMainTimeRef.current - 3))
           );
-          // Pre-roll ad skipped or ended -> currentTime resets to 0:00 and real main video buffers (`loadedFrac > 0.005`)!
           const preRollSkippedToStart = Boolean(
             mainHasBuffer &&
               adPeakCurLocal >= 1.5 &&
@@ -2561,7 +2602,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             confirmedMainVidLocal = true;
             detectedAd = false;
           }
-        } else if (pState === 1 && reportedCur > 0.25 && loadedFrac > 0.002) {
+        } else if (pState === 1 && reportedCur > 0.25 && hasBufferOrUnreported) {
           confirmedMainVidLocal = true;
           detectedAd = false;
         }
@@ -2580,6 +2621,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             // If a real pre-roll or mid-roll ad appears on nocookie embed, race our Cloudflare Worker silently
             // for an ad-free direct stream; if it arrives while the ad is still playing, swap straight into Homa's
             // native ad-free player at the exact second (skips the ad AND prevents all future mid-rolls on this video)!
+            _sessionHadAds = true;
             const targetVid = item.videoId;
             if (targetVid && !relayFirstMode && silentAdBypassVidRef.current !== targetVid && !standbyRef.current) {
               silentAdBypassVidRef.current = targetVid;
@@ -2691,7 +2733,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             }
 
             // Confirm real playback IMMEDIATELY on frame #1 when state === 1 and NOT an ad (zero waiting for loadedFrac!)
-            if (pState === 1 && !isShortAdDuration && !isZeroLoadedPreRollAd && !isUnstartedSlotAd && (lastLoadedFracLocal > 0.001 || reportedCur > 65)) {
+            if (pState === 1 && !isShortAdDuration && !isZeroLoadedPreRollAd && !isUnstartedSlotAd && (hasBufferOrUnreported || reportedCur > 65)) {
               const validResumePos =
                 resumeStartRef.current <= 5 || reportedCur >= Math.max(1, resumeStartRef.current - 3);
               const smoothAdvance =
@@ -2711,7 +2753,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   sendYtCommand("setPlaybackQuality", [bestCascadeCodeLocal]);
                 }
               }
-            } else if (delta > 0.08 && delta < 2.2 && pState !== 2 && pState !== 0 && pState !== 5 && pState !== -1 && !isShortAdDuration && !isZeroLoadedPreRollAd && !isUnstartedSlotAd && lastLoadedFracLocal > 0.001) {
+            } else if (delta > 0.08 && delta < 2.2 && pState !== 2 && pState !== 0 && pState !== 5 && pState !== -1 && !isShortAdDuration && !isZeroLoadedPreRollAd && !isUnstartedSlotAd && hasBufferOrUnreported) {
               // Smooth real-time frame advance (0.08s..2.2s) even if playerState omitted on this tick
               confirmedMainVidLocal = true;
               setStalledBlackScreen(false);
@@ -2999,16 +3041,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     };
   }, [standby, useOfficialEmbed, ytIframeLoaded, ytBridgeReady, hasRealVideoStarted, isAdPlaying, embedErrorCode, pipActive, relayBypassing, loading, altEmbedMirrorIdx, item.videoId, reloadTick, iframeEpoch]);
 
-  // Keep instant PiP window synced when switching videos while PiP is open
+  // Keep modern Homa PiP window synced smoothly via warm `sb-pip-load` (ZERO popup reload flash!)
   useEffect(() => {
     const pipWin = pipWindowRef.current;
     if (!pipWin || pipWin.closed || !item.videoId) return;
-    pipWin.document.title = item.title || "PiP";
+    pipWin.document.title = `${item.title || "پخش شناور"} · هَما`;
     const pipIframe = pipWin.document.getElementById("sb-pip-iframe") as HTMLIFrameElement | null;
-    if (pipIframe && useOfficialEmbed) {
-      pipIframe.src = buildSameOriginPipUrl(item.videoId, item.playlistId, 0);
+    if (pipIframe?.contentWindow) {
+      try {
+        pipIframe.contentWindow.postMessage(
+          { type: "sb-pip-load", videoId: item.videoId, title: item.title || "", startSec: 0 },
+          "*"
+        );
+      } catch {
+        pipIframe.src = buildSameOriginPipUrl(item.videoId, item.playlistId, 0, item.title || "");
+      }
     }
-  }, [item.videoId, item.title, useOfficialEmbed]);
+  }, [item.videoId, item.title]);
 
   const effectiveFullscreen = isFullscreen || pseudoFullscreen;
   const forceLandscapeCss = effectiveFullscreen && isPortraitViewport;
@@ -3352,8 +3401,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
 
   // =========================================================================
-  // INSTANT 1-CLICK ZERO-CHROME PiP (Native OS PiP for <video>, Pure 360x202 Document PiP for Embed!)
-  // =========================================================================
+  // MODERN BORDERLESS HOMA FLOATING POPUP (Rounded 16px, Hover Close ×, Prev/Next, Zero YouTube UI!)
   const handleInstantPiP = async () => {
     if (pipWindowRef.current && !pipWindowRef.current.closed) {
       pipWindowRef.current.close();
@@ -3362,36 +3410,31 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
 
-    if (videoRef.current && document.pictureInPictureEnabled) {
-      try {
-        if (document.pictureInPictureElement) {
-          await document.exitPictureInPicture();
-          setPipActive(false);
-        } else {
-          await videoRef.current.requestPictureInPicture();
-          setPipActive(true);
-          videoRef.current.addEventListener("leavepictureinpicture", () => setPipActive(false), { once: true });
-        }
-        return;
-      } catch {}
-    }
-
     const startSec = Math.floor(getCurrentSec());
     const startDur = getDurationSec();
 
+    // Primary: Modern Document Picture-in-Picture (420x236 borderless rounded Homa Cinema Player with Prev/Next/Close!)
     if (window.documentPictureInPicture?.requestWindow && item.videoId) {
       try {
         const pipWin = await window.documentPictureInPicture.requestWindow({
-          width: 360,
-          height: 202,
+          width: 420,
+          height: 236,
+          disallowReturnToOpener: true,
         });
         pipWindowRef.current = pipWin;
         resumeStartRef.current = startSec;
         setPipActive(true);
+        // Pause main stage cleanly while Popup takes over
+        if (videoRef.current && !videoRef.current.paused) {
+          try { videoRef.current.pause(); } catch {}
+        } else {
+          sendYtCommand("pauseVideo");
+        }
 
         const doc = pipWin.document;
-        doc.title = item.title || "PiP";
-        doc.body.style.cssText = "margin:0;padding:0;width:100vw;height:100vh;background:#000;overflow:hidden;";
+        doc.title = `${item.title || "پخش شناور"} · هَما`;
+        doc.documentElement.style.cssText = "margin:0;padding:0;width:100%;height:100%;background:#07080c;overflow:hidden;";
+        doc.body.style.cssText = "margin:0;padding:0;width:100vw;height:100vh;background:#07080c;overflow:hidden;border-radius:16px;";
 
         let lastPipSec = startSec;
         let lastPipDur = startDur;
@@ -3414,6 +3457,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 recordVideoWatchProgress(d.videoId, d.currentTime, lastPipDur || item.durationSec || 0);
               }
             }
+          } else if (d.type === "sb-pip-next") {
+            if (onNextRef.current) onNextRef.current();
+            else playNextMedia();
+          } else if (d.type === "sb-pip-prev") {
+            if (onPrevRef.current) onPrevRef.current();
+            else playPrevMedia();
+          } else if (d.type === "sb-pip-restore" || d.type === "sb-pip-close") {
+            if (typeof d.currentTime === "number" && d.currentTime > 0) {
+              lastPipSec = d.currentTime;
+              resumeStartRef.current = Math.floor(d.currentTime);
+            }
+            if (d.type === "sb-pip-restore") {
+              try { window.focus(); } catch {}
+            }
+            try { pipWin.close(); } catch {}
           } else if (d.type === "sb-pip-ended" && d.videoId) {
             const finalD = lastPipDur || item.durationSec || lastPipSec || 60;
             recordVideoWatchProgress(d.videoId, finalD, finalD);
@@ -3425,10 +3483,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         const iframe = doc.createElement("iframe");
         iframe.id = "sb-pip-iframe";
-        iframe.src = buildSameOriginPipUrl(item.videoId, item.playlistId, startSec);
+        iframe.src = buildSameOriginPipUrl(item.videoId, item.playlistId, startSec, item.title || "");
         iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
         iframe.referrerPolicy = "strict-origin-when-cross-origin";
-        iframe.style.cssText = "width:100%;height:100%;border:0;display:block;";
+        iframe.style.cssText = "width:100%;height:100%;border:0;display:block;border-radius:16px;overflow:hidden;";
         doc.body.appendChild(iframe);
 
         pipWin.addEventListener("pagehide", () => {
@@ -3446,9 +3504,52 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     }
 
+    // Secondary: Native OS Picture-in-Picture for local/native `<video>` when Document PiP is unavailable
+    if (videoRef.current && document.pictureInPictureEnabled) {
+      try {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+          setPipActive(false);
+        } else {
+          await videoRef.current.requestPictureInPicture();
+          setPipActive(true);
+          videoRef.current.addEventListener("leavepictureinpicture", () => setPipActive(false), { once: true });
+        }
+        return;
+      } catch {}
+    }
+
+    // Fallback: Clean minimal popup window (also supports Prev/Next/Close via `window.opener.postMessage`!)
     if (item.videoId) {
       sendYtCommand("pauseVideo");
-      window.open(buildSameOriginPipUrl(item.videoId, item.playlistId, startSec), "sb_yt_pip", "popup=yes,width=360,height=202,resizable=yes");
+      const pop = window.open(
+        buildSameOriginPipUrl(item.videoId, item.playlistId, startSec, item.title || ""),
+        "homa_yt_pip",
+        "popup=yes,width=420,height=236,resizable=yes"
+      );
+      if (pop) {
+        const onOpenerMsg = (ev: MessageEvent) => {
+          if (ev.source !== pop) return;
+          const d = ev.data as { type?: string } | null;
+          if (!d || typeof d !== "object") return;
+          if (d.type === "sb-pip-next") {
+            if (onNextRef.current) onNextRef.current();
+            else playNextMedia();
+          } else if (d.type === "sb-pip-prev") {
+            if (onPrevRef.current) onPrevRef.current();
+            else playPrevMedia();
+          } else if (d.type === "sb-pip-restore") {
+            try { window.focus(); } catch {}
+          }
+        };
+        window.addEventListener("message", onOpenerMsg);
+        const pollClose = window.setInterval(() => {
+          if (pop.closed) {
+            window.clearInterval(pollClose);
+            window.removeEventListener("message", onOpenerMsg);
+          }
+        }, 1000);
+      }
     }
   };
 

@@ -289,7 +289,7 @@ export function buildDirectEmbedUrl(
   startSec = 0,
   preferredQuality?: string,
   mute = false,
-  useNoCookie = true
+  useNoCookie = false
 ): string {
   // Official www.youtube.com/embed (`controls=0&fs=0&cc_load_policy=0` -> 100% Madar Cinema HUD & Custom Subtitle Template ONLY!)
   const params = new URLSearchParams({

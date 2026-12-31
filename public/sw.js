@@ -1,5 +1,5 @@
-// Homa Ultra-Fast PWA Service Worker (v14.41.0)
-const CACHE_NAME = "homa-shell-v14-41";
+// Homa Ultra-Fast PWA Service Worker (v14.42.0)
+const CACHE_NAME = "homa-shell-v14-42";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -40,6 +40,7 @@ self.addEventListener("fetch", (event) => {
   // Always network-first for manifest & icons so updates appear immediately
   if (
     url.pathname.endsWith("/manifest.json") ||
+    url.pathname.endsWith("/pip-player.html") ||
     url.pathname.endsWith(".svg") ||
     url.pathname.endsWith(".ico") ||
     url.pathname.includes("/assets/images/")
