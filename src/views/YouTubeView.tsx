@@ -76,6 +76,7 @@ import {
   parseGoogleTakeoutWatchHistory,
   parseYouTubeInput,
   hasCachedWatchDetails,
+  prefetchAdFreeStream,
   prefetchWatchDetails,
   searchYouTubeFull,
   videoCardToMediaItem,
@@ -1401,6 +1402,8 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const watchMetaFetchedKeyRef = useRef<string>("");
   const [watchRefreshNonce, setWatchRefreshNonce] = useState<number>(0);
   const [standbyPreCue, setStandbyPreCue] = useState<{ vid: string; immediate: boolean }>({ vid: "", immediate: false });
+  const queueListRef = useRef<HTMLDivElement | null>(null);
+  const hoverStreamTimerRef = useRef<number | null>(null);
   const [refreshingCurrentPage, setRefreshingCurrentPage] = useState<boolean>(false);
   const [watchStreamMeta, setWatchStreamMeta] = useState<ResolvedYouTubeStream | null>(null);
   const [loadingWatchMeta, setLoadingWatchMeta] = useState(false);
@@ -2567,11 +2570,17 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     [toggleWatchLater, data.settings.ytProxyUrl]
   );
 
-  // Hover prefetches Worker metadata ONLY (never spams YouTube's player/ad endpoint on casual mouse-over!)
-  // Actual 0ms player pre-cue fires on `onPointerDown` via `handlePointerPreCue` right as user clicks!
+  // Hover prefetches Worker metadata + debounced (220ms) 0-ad direct stream into shared RAM cache
+  // (Zero YouTube ad-endpoint spam on casual mouse sweeps, 0ms ad-free launch when clicked!)
   const handleHoverPrefetch = useCallback(
     (vid: string) => {
+      if (!vid) return;
       prefetchWatchDetails(vid, data.settings.ytProxyUrl);
+      if (hoverStreamTimerRef.current) window.clearTimeout(hoverStreamTimerRef.current);
+      hoverStreamTimerRef.current = window.setTimeout(() => {
+        hoverStreamTimerRef.current = null;
+        void prefetchAdFreeStream(vid, data.settings.ytProxyUrl);
+      }, 220);
     },
     [data.settings.ytProxyUrl]
   );
@@ -2580,6 +2589,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     (vid: string) => {
       if (!vid) return;
       prefetchWatchDetails(vid, data.settings.ytProxyUrl);
+      void prefetchAdFreeStream(vid, data.settings.ytProxyUrl);
       if (page !== "watch") {
         setStandbyPreCue({ vid, immediate: true });
       }
@@ -3187,6 +3197,47 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       ? nextCandidate.item.videoId || ""
       : nextCandidate.card.videoId || ""
     : "";
+
+  const upcomingVideoIds = useMemo<string[]>(() => {
+    const out: string[] = [];
+    const seen = new Set<string>(watchItem?.videoId ? [watchItem.videoId] : []);
+    const pushId = (id?: string) => {
+      if (!id || seen.has(id) || out.length >= 3) return;
+      seen.add(id);
+      out.push(id);
+    };
+    if (nextCandidateVideoId) pushId(nextCandidateVideoId);
+    if (ytQueue && ytQueue.items.length > 0 && watchItem) {
+      const idx = ytQueue.items.findIndex((x) => x.videoId === watchItem.videoId);
+      if (idx >= 0) {
+        for (let k = 1; k <= 3; k++) {
+          const itemAt = ytQueue.items[idx + k];
+          if (itemAt?.videoId) pushId(itemAt.videoId);
+        }
+      }
+    }
+    for (const rv of mergedRelated) {
+      if (out.length >= 3) break;
+      pushId(rv.videoId);
+    }
+    return out;
+  }, [nextCandidateVideoId, ytQueue, watchItem, mergedRelated]);
+
+  // Smooth container-only auto-scroll for Mix / Playlist track list (centers active video WITHOUT scrolling the main page!)
+  useEffect(() => {
+    if (!active || page !== "watch" || queueCollapsed || !ytQueue?.items.length || !watchItem?.videoId) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const container = queueListRef.current;
+      if (!container) return;
+      const activeEl = container.querySelector<HTMLElement>('[data-active-queue-item="true"]');
+      if (!activeEl) return;
+      const cRect = container.getBoundingClientRect();
+      const eRect = activeEl.getBoundingClientRect();
+      const targetTop = container.scrollTop + (eRect.top - cRect.top) - (cRect.height - eRect.height) / 2;
+      container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [active, page, queueCollapsed, watchItem?.videoId, ytQueue?.playlistId, ytQueue?.items.length]);
 
   const prevCandidateTitle = useMemo(() => {
     if (ytQueue && watchItem) {
@@ -4123,6 +4174,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                 setYtFloatingPip(false);
               }}
               nextVideoId={isPlayerLive ? nextCandidateVideoId : ""}
+              upcomingVideoIds={isPlayerLive ? upcomingVideoIds : []}
               preCueVideoId={!isPlayerLive && active ? standbyPreCue.vid : ""}
               preCueImmediate={!isPlayerLive && active && standbyPreCue.immediate}
               chapters={isWatchActive ? mergedChapters : []}
@@ -4713,7 +4765,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
 
                       {/* Crisp Scrollable Playlist Tracks */}
                       {!queueCollapsed && (
-                        <div className="p-2 flex flex-col gap-1 max-h-[390px] overflow-y-auto">
+                        <div ref={queueListRef} className="p-2 flex flex-col gap-1 max-h-[390px] overflow-y-auto scroll-smooth">
                           {ytQueue.items.map((it, idx) => {
                             const isNow = watchItem.videoId === it.videoId;
                             const qBidi = getBidiTextClasses(it.title);
@@ -4723,6 +4775,9 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                               <button
                                 key={`${it.id}_${idx}`}
                                 type="button"
+                                data-active-queue-item={isNow ? "true" : undefined}
+                                onMouseEnter={() => { if (it.videoId && !isNow) handleHoverPrefetch(it.videoId); }}
+                                onPointerDown={() => { if (it.videoId && !isNow) void prefetchAdFreeStream(it.videoId, data.settings.ytProxyUrl); }}
                                 onClick={() => openWatchVideo(it, true, true)}
                                 className={clsx(
                                   "group w-full flex items-center gap-2.5 p-2 rounded-xl border transition",

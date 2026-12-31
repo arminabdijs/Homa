@@ -2825,3 +2825,117 @@ export const YOUTUBE_REGIONS: Array<{ code: string; label: string }> = [
   { code: "CA", label: "کانادا (CA)" },
   { code: "JP", label: "ژاپن (JP)" },
 ];
+
+// =========================================================================
+// UNIFIED PROJECT-WIDE AD-FREE STREAM CACHE & IN-VIDEO SPONSOR SKIPPER
+// Shared across SmartMediaPlayer, YouTubeView, GlobalMediaBar & PlaylistPanel!
+// =========================================================================
+const adFreeInFlight = new Map<string, Promise<ResolvedYouTubeStream | null>>();
+const adFreeFailUntil = new Map<string, number>();
+
+export function getCachedAdFreeStream(videoId: string, userProxyUrl?: string): ResolvedYouTubeStream | null {
+  if (!videoId) return null;
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  const ck = `stream:${videoId}:${proxy}:v`;
+  const cached = cacheGet<ResolvedYouTubeStream>(ck);
+  if (cached && (cached.hlsUrl || cached.videoUrl)) return cached;
+  return null;
+}
+
+export function evictCachedAdFreeStream(videoId: string, userProxyUrl?: string): void {
+  if (!videoId) return;
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  const ck = `stream:${videoId}:${proxy}:v`;
+  try {
+    memCache.delete(ck);
+  } catch {}
+  adFreeFailUntil.set(ck, Date.now() + 2 * 60 * 1000);
+}
+
+export function prefetchAdFreeStream(
+  videoId: string,
+  userProxyUrl?: string,
+  playlistId?: string
+): Promise<ResolvedYouTubeStream | null> {
+  if (!videoId) return Promise.resolve(null);
+  const proxy = getEffectiveProxyUrl(userProxyUrl);
+  if (!proxy) return Promise.resolve(null);
+  const ck = `stream:${videoId}:${proxy}:v`;
+
+  const cached = cacheGet<ResolvedYouTubeStream>(ck);
+  if (cached && (cached.hlsUrl || cached.videoUrl)) return Promise.resolve(cached);
+
+  const failExp = adFreeFailUntil.get(ck) || 0;
+  if (failExp > Date.now()) return Promise.resolve(null);
+
+  const inflight = adFreeInFlight.get(ck);
+  if (inflight) return inflight;
+
+  const job = resolveYouTubePlayable(videoId, playlistId, "proxy", userProxyUrl, false, false)
+    .then((resolved) => {
+      if (resolved && (resolved.hlsUrl || resolved.videoUrl)) {
+        adFreeFailUntil.delete(ck);
+        return resolved;
+      }
+      adFreeFailUntil.set(ck, Date.now() + 2 * 60 * 1000);
+      return null;
+    })
+    .catch(() => {
+      adFreeFailUntil.set(ck, Date.now() + 2 * 60 * 1000);
+      return null;
+    })
+    .finally(() => {
+      adFreeInFlight.delete(ck);
+    });
+
+  adFreeInFlight.set(ck, job);
+  return job;
+}
+
+export interface SponsorSegment {
+  start: number;
+  end: number;
+  category: string;
+}
+
+const sponsorInFlight = new Map<string, Promise<SponsorSegment[]>>();
+
+/**
+ * Lightweight, 100% non-blocking SponsorBlock lookup (`sponsor` paid-ad category ONLY).
+ * Cached for 15 minutes; silently returns `[]` if offline/blocked so playback is NEVER delayed!
+ */
+export function fetchSponsorSegments(videoId: string): Promise<SponsorSegment[]> {
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return Promise.resolve([]);
+  const ck = `sb_sponsor:${videoId}`;
+  const cached = cacheGet<SponsorSegment[]>(ck);
+  if (cached) return Promise.resolve(cached);
+  const inflight = sponsorInFlight.get(ck);
+  if (inflight) return inflight;
+
+  const job = fetchJsonTimeout<Array<{ segment?: [number, number]; category?: string }>>(
+    `https://sponsor.ajay.app/api/skipSegments?videoID=${encodeURIComponent(videoId)}&category=sponsor`,
+    2200
+  )
+    .then((rows) => {
+      const segs: SponsorSegment[] = (Array.isArray(rows) ? rows : [])
+        .map((r) => ({
+          start: Number(r?.segment?.[0]),
+          end: Number(r?.segment?.[1]),
+          category: String(r?.category || "sponsor"),
+        }))
+        .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end - s.start >= 3)
+        .sort((a, b) => a.start - b.start);
+      cacheSet(ck, segs, 15 * 60 * 1000);
+      return segs;
+    })
+    .catch(() => {
+      cacheSet(ck, [], 10 * 60 * 1000);
+      return [];
+    })
+    .finally(() => {
+      sponsorInFlight.delete(ck);
+    });
+
+  sponsorInFlight.set(ck, job);
+  return job;
+}

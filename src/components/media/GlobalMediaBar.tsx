@@ -6,6 +6,7 @@ import { getLocalMediaUrl } from "../../lib/mediaVault";
 import {
   buildDirectEmbedUrl,
   formatDuration,
+  getCachedAdFreeStream,
   getCachedYouTubeAudioStream,
   getFastThumbnailUrl,
   resolveYouTubePlayable,
@@ -157,9 +158,10 @@ const GlobalMediaBarInner: React.FC = () => {
 
     if (item.kind === "youtube" && item.videoId) {
       const vid = item.videoId;
-      // If mobile AND native audio was already pre-warmed in RAM -> 0ms instant Lock-Screen `<audio>`!
-      if (isMobileTouch) {
-        const cached = getCachedYouTubeAudioStream(vid, ytProxyUrl);
+      // Use pre-warmed 0-ad native audio/stream from shared RAM cache at 0ms on BOTH desktop & mobile (zero ads in background!)
+      const warmStream = getCachedYouTubeAudioStream(vid, ytProxyUrl) || getCachedAdFreeStream(vid, ytProxyUrl);
+      if (warmStream) {
+        const cached = warmStream;
         if (cached && (cached.audioUrl || cached.videoUrl)) {
           setUseEmbedBg(false);
           setBgHlsUrl("");

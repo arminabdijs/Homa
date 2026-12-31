@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.24.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.25.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -2224,7 +2224,7 @@ async function fetchFreshClientSubtitleCues(vid, preferredSrcLang, tlang, diag =
           context: {
             client: {
               clientName: "ANDROID_VR",
-              clientVersion: "1.61.48",
+              clientVersion: "1.62.27",
               deviceMake: "Oculus",
               deviceModel: "Quest 3",
               osName: "Android",
@@ -2241,7 +2241,7 @@ async function fetchFreshClientSubtitleCues(vid, preferredSrcLang, tlang, diag =
         {
           "User-Agent": VR_YT_UA,
           "X-YouTube-Client-Name": "28",
-          "X-YouTube-Client-Version": "1.61.48",
+          "X-YouTube-Client-Version": "1.62.27",
           ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
         },
         false,
@@ -2254,11 +2254,11 @@ async function fetchFreshClientSubtitleCues(vid, preferredSrcLang, tlang, diag =
           context: {
             client: {
               clientName: "IOS",
-              clientVersion: "20.10.4",
+              clientVersion: "20.14.2",
               deviceMake: "Apple",
               deviceModel: "iPhone16,2",
               osName: "iPhone",
-              osVersion: "18.3.0.22D63",
+              osVersion: "18.4.0.22E240",
               hl: "en",
               gl: "US",
               ...(vd ? { visitorData: vd } : {}),
@@ -2270,7 +2270,7 @@ async function fetchFreshClientSubtitleCues(vid, preferredSrcLang, tlang, diag =
         {
           "User-Agent": IOS_YT_UA,
           "X-YouTube-Client-Name": "5",
-          "X-YouTube-Client-Version": "20.10.4",
+          "X-YouTube-Client-Version": "20.14.2",
           ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
         },
         false,
@@ -2352,7 +2352,7 @@ async function fetchFreshClientSubtitleCues(vid, preferredSrcLang, tlang, diag =
           context: {
             client: {
               clientName: "ANDROID_VR",
-              clientVersion: "1.61.48",
+              clientVersion: "1.62.27",
               deviceMake: "Oculus",
               deviceModel: "Quest 3",
               osName: "Android",
@@ -2750,7 +2750,7 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
           context: {
             client: {
               clientName: "ANDROID_VR",
-              clientVersion: "1.61.48",
+              clientVersion: "1.62.27",
               deviceMake: "Oculus",
               deviceModel: "Quest 3",
               osName: "Android",
@@ -2767,7 +2767,7 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
         {
           "User-Agent": VR_YT_UA,
           "X-YouTube-Client-Name": "28",
-          "X-YouTube-Client-Version": "1.61.48",
+          "X-YouTube-Client-Version": "1.62.27",
           ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
         },
         2200,
@@ -2781,11 +2781,11 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
           context: {
             client: {
               clientName: "IOS",
-              clientVersion: "20.10.4",
+              clientVersion: "20.14.2",
               deviceMake: "Apple",
               deviceModel: "iPhone16,2",
               osName: "iPhone",
-              osVersion: "18.3.0.22D63",
+              osVersion: "18.4.0.22E240",
               hl: "en",
               gl: "US",
               ...(vd ? { visitorData: vd } : {}),
@@ -2797,7 +2797,7 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
         {
           "User-Agent": IOS_YT_UA,
           "X-YouTube-Client-Name": "5",
-          "X-YouTube-Client-Version": "20.10.4",
+          "X-YouTube-Client-Version": "20.14.2",
           ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
         },
         2200,
@@ -2884,7 +2884,7 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
           context: {
             client: {
               clientName: "ANDROID_VR",
-              clientVersion: "1.61.48",
+              clientVersion: "1.62.27",
               deviceMake: "Oculus",
               deviceModel: "Quest 3",
               osName: "Android",
@@ -3083,11 +3083,11 @@ async function buildStreamProbes(vid, originBase, env, ctx = null) {
           context: {
             client: {
               clientName: "IOS",
-              clientVersion: "20.10.4",
+              clientVersion: "20.14.2",
               deviceMake: "Apple",
               deviceModel: "iPhone16,2",
               osName: "iPhone",
-              osVersion: "18.3.0.22D63",
+              osVersion: "18.4.0.22E240",
               hl: "en",
               gl: "US",
               ...(rtCfg.visitorData ? { visitorData: rtCfg.visitorData } : {}),
@@ -3097,9 +3097,9 @@ async function buildStreamProbes(vid, originBase, env, ctx = null) {
           racyCheckOk: true,
         },
         {
-          "User-Agent": "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3 like Mac OS X)",
+          "User-Agent": "com.google.ios.youtube/20.14.2 (iPhone16,2; U; CPU iOS 18_4 like Mac OS X)",
           "X-YouTube-Client-Name": "5",
-          "X-YouTube-Client-Version": "20.10.4",
+          "X-YouTube-Client-Version": "20.14.2",
           ...(rtCfg.visitorData ? { "X-Goog-Visitor-Id": rtCfg.visitorData } : {}),
         },
         3600,
@@ -3150,7 +3150,7 @@ async function buildStreamProbes(vid, originBase, env, ctx = null) {
           context: {
             client: {
               clientName: "ANDROID_VR",
-              clientVersion: "1.61.48",
+              clientVersion: "1.62.27",
               deviceMake: "Oculus",
               deviceModel: "Quest 3",
               osName: "Android",
@@ -3165,15 +3165,51 @@ async function buildStreamProbes(vid, originBase, env, ctx = null) {
           racyCheckOk: true,
         },
         {
-          "User-Agent": "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+          "User-Agent": "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
           "X-YouTube-Client-Name": "28",
-          "X-YouTube-Client-Version": "1.61.48",
+          "X-YouTube-Client-Version": "1.62.27",
           ...(rtCfg.visitorData ? { "X-Goog-Visitor-Id": rtCfg.visitorData } : {}),
         },
         4200,
         false
       );
       return parsePlayerResponse(data, vid, "android-vr", originBase);
+    },
+  });
+
+  probes.push({
+    name: "tv-simply-embedded",
+    run: async () => {
+      const data = await ytInnerTube(
+        "player",
+        {
+          videoId: vid,
+          playbackContext,
+          context: {
+            client: {
+              clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+              clientVersion: "2.0",
+              hl: "en",
+              gl: "US",
+              ...(rtCfg.visitorData ? { visitorData: rtCfg.visitorData } : {}),
+            },
+            thirdParty: {
+              embedUrl: "https://www.youtube.com/",
+            },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        },
+        {
+          "User-Agent": "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+          "X-YouTube-Client-Name": "85",
+          "X-YouTube-Client-Version": "2.0",
+          ...(rtCfg.visitorData ? { "X-Goog-Visitor-Id": rtCfg.visitorData } : {}),
+        },
+        4200,
+        true
+      );
+      return parsePlayerResponse(data, vid, "tv-simply-embedded", originBase);
     },
   });
 
@@ -3216,8 +3252,8 @@ async function buildStreamProbes(vid, originBase, env, ctx = null) {
 
 const SAFARI_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15";
-const IOS_YT_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3 like Mac OS X)";
-const VR_YT_UA = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+const IOS_YT_UA = "com.google.ios.youtube/20.14.2 (iPhone16,2; U; CPU iOS 18_4 like Mac OS X)";
+const VR_YT_UA = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 const ANDROID_YT_UA = "com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US) gzip";
 const TV_YT_UA = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version";
 
@@ -3476,31 +3512,35 @@ async function resolveBestStream(vid, originBase, env, ctx = null, preferAudioOn
   const cobalt = probes.find((p) => p.name === "cobalt-bridge");
   const ios = probes.find((p) => p.name === "ios-hls");
   const vr = probes.find((p) => p.name === "android-vr");
+  const tvSimple = probes.find((p) => p.name === "tv-simply-embedded");
   const andp = probes.find((p) => p.name === "android-adaptive");
   const tv = probes.find((p) => p.name === "tv-embed");
 
-  // Wave 1 (strictly 3-4 sockets): Cobalt (if set) + ANDROID_VR + IOS HLS + Invidious local=true (top 2)
+  // Wave 1 (strictly <= 4 sockets): Cobalt (if set) + ANDROID_VR + IOS HLS + TVHTML5_SIMPLY_EMBEDDED_PLAYER
   const wave1 = [];
   if (cobalt) wave1.push(cobalt.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
   if (vr) wave1.push(vr.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
   if (ios) wave1.push(ios.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
-  if (!cobalt) wave1.push(resolveViaServerInvidious(vid, originBase, 0, 2).then((r) => verifyAndRefineStream(r, preferAudioOnly)));
+  if (tvSimple) wave1.push(tvSimple.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
 
   try {
     return await Promise.any(wave1);
   } catch (aggErr1) {
-    // Wave 2 (strictly 4 sockets): TVHTML5 + ANDROID_ADAPTIVE + Piped (top 2)
+    // Wave 2 (strictly <= 4 sockets): TVHTML5 + ANDROID_ADAPTIVE + Invidious local=true (top 2)
     const wave2 = [];
     if (tv) wave2.push(tv.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
     if (andp) wave2.push(andp.run().then((r) => verifyAndRefineStream(r, preferAudioOnly)));
-    wave2.push(resolveViaServerPiped(vid, originBase, 0, 2).then((r) => verifyAndRefineStream(r, preferAudioOnly)));
+    wave2.push(resolveViaServerInvidious(vid, originBase, 0, 2).then((r) => verifyAndRefineStream(r, preferAudioOnly)));
     try {
       return await Promise.any(wave2);
     } catch (aggErr2) {
-      // Wave 3 (strictly 2 sockets): Secondary Invidious local=true instances
+      // Wave 3 (strictly <= 4 sockets): Piped + Secondary Invidious local=true instances
       try {
-        const inv2 = await resolveViaServerInvidious(vid, originBase, 2, 2);
-        return await verifyAndRefineStream(inv2, preferAudioOnly);
+        const w3 = await Promise.any([
+          resolveViaServerPiped(vid, originBase, 0, 2).then((r) => verifyAndRefineStream(r, preferAudioOnly)),
+          resolveViaServerInvidious(vid, originBase, 2, 2).then((r) => verifyAndRefineStream(r, preferAudioOnly)),
+        ]);
+        return w3;
       } catch {}
       const errs = [
         ...(Array.isArray(aggErr1?.errors) ? aggErr1.errors : [aggErr1]),
@@ -3914,7 +3954,7 @@ export default {
           {
             ok: true,
             version: "7.24.0",
-            engine: "bordar-subs-unstoppable-v7.24.0",
+            engine: "bordar-subs-unstoppable-v7.25.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),

@@ -58,7 +58,12 @@ import {
   polishPersianSubtitleText,
   stripNonDialogueSubtitleTags,
   translateSubtitleCuesProgressively,
+  evictCachedAdFreeStream,
+  fetchSponsorSegments,
+  getCachedAdFreeStream,
+  prefetchAdFreeStream,
   resolveYouTubePlayable,
+  type SponsorSegment,
   type ResolvedYouTubeStream,
   type SubtitleCue,
   type YouTubeChapter,
@@ -656,6 +661,7 @@ interface Props {
   onExpandFromPip?: () => void;
   onCloseFloatingPip?: () => void;
   nextVideoId?: string;
+  upcomingVideoIds?: string[];
   chapters?: YouTubeChapter[];
   preResolvedStream?: ResolvedYouTubeStream | null;
   seekRequest?: { sec: number; nonce: number } | null;
@@ -695,6 +701,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   onExpandFromPip,
   onCloseFloatingPip,
   nextVideoId = "",
+  upcomingVideoIds = [],
   chapters = [],
   preResolvedStream,
   seekRequest,
@@ -797,6 +804,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const adPauseDebounceRef = useRef<number | null>(null);
   const adExitGraceUntilRef = useRef<number>(0);
   const lastMediaProgressAtRef = useRef<number>(0);
+  const sponsorSegmentsRef = useRef<SponsorSegment[]>([]);
+  const skippedSponsorKeysRef = useRef<Set<string>>(new Set());
   const mutedReloadTriedRef = useRef<boolean>(false);
   const startupPlayAttemptRef = useRef<number>(0);
   const autoplayFallbackTimerRef = useRef<number | null>(null);
@@ -939,8 +948,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const noCookieTriedRef = useRef<boolean>(false);
   const silentAdBypassVidRef = useRef<string>("");
   const silentAdStreamRef = useRef<ResolvedYouTubeStream | null>(null);
-  const adSoftResetVidRef = useRef<string>("");
-  const adSoftResetUntilRef = useRef<number>(0);
   const [pipOffset, setPipOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const pipDragRef = useRef<{ active: boolean; sx: number; sy: number; ox: number; oy: number; moved: boolean }>({
     active: false,
@@ -1427,13 +1434,25 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setUseNoCookieEmbed(false);
     silentAdBypassVidRef.current = "";
     silentAdStreamRef.current = null;
-    adSoftResetVidRef.current = "";
-    adSoftResetUntilRef.current = 0;
     setAltEmbedMirrorIdx(-1);
-    const keepNativeAudioOrRelay = Boolean(item.kind === "youtube" && item.videoId && relayFirstMode);
+    const localCachedAdFree =
+      item.kind === "youtube" && item.videoId ? _adFreeStreamCache.get(item.videoId) : undefined;
+    const sharedCachedAdFree =
+      item.kind === "youtube" && item.videoId ? getCachedAdFreeStream(item.videoId, ytProxyUrl) : null;
+    const warmAdFreeStream =
+      (localCachedAdFree && localCachedAdFree.exp > Date.now() && (localCachedAdFree.stream.hlsUrl || localCachedAdFree.stream.videoUrl)
+        ? localCachedAdFree.stream
+        : null) || sharedCachedAdFree;
+    const hasWarmAdFree = Boolean(warmAdFreeStream);
+    const keepNativeAudioOrRelay = Boolean(
+      item.kind === "youtube" && item.videoId && (relayFirstMode || hasWarmAdFree)
+    );
+    if (warmAdFreeStream) {
+      silentAdStreamRef.current = warmAdFreeStream;
+    }
     if (keepNativeAudioOrRelay && item.videoId) {
       setForceRelayForVid(item.videoId);
-      setRelayBypassing(true);
+      setRelayBypassing(!hasWarmAdFree);
     } else {
       setForceRelayForVid(null);
       setRelayBypassing(false);
@@ -1486,6 +1505,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setAutoplayMutedFallback(false);
     adExitGraceUntilRef.current = 0;
     lastMediaProgressAtRef.current = 0;
+    sponsorSegmentsRef.current = [];
+    skippedSponsorKeysRef.current.clear();
     if (adPauseDebounceRef.current) { window.clearTimeout(adPauseDebounceRef.current); adPauseDebounceRef.current = null; }
     if (!canWarmSwitch && !bootingStandbyHandoff) {
       iframeAudioUnlockedRef.current = false;
@@ -2091,25 +2112,26 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [standby, preCueVideoId, preCueImmediate, ytBridgeReady, useOfficialEmbed]);
 
-  // Smart Ad-Shield Pre-Warmer + Next-Track Pre-Cache:
-  // - Stores resolved ad-free streams in `_adFreeStreamCache` (4m TTL) so ANY ad swaps to ad-free in 0ms!
-  // - Silently pre-warms `nextVideoId` 2.5s after current video starts (zero competition with current playback!)
+  // Always-Active Parallel Ad-Shield + Multi-Track Pre-Warmer + SponsorBlock Loader:
+  // 1. Even on Video #1, silently races our Worker's 0-ad stream at +120ms (zero playback delay!):
+  //    - If a pre-roll ad is playing, kills the ad the instant the stream resolves!
+  //    - If no pre-roll occurred, keeps the stream warm in RAM to kill any future mid-roll ad at 0ms!
+  // 2. Stagger-warms the next 3 upcoming tracks in Mix/Queue/Related so subsequent tracks launch at 0ms with 0 ads!
+  // 3. Loads verified SponsorBlock `"sponsor"` segments non-blockingly so in-video sponsor reads skip automatically!
   useEffect(() => {
     if (standby || !useOfficialEmbed || relayFirstMode || !item.videoId) return;
     const vid = item.videoId;
-    const existing = _adFreeStreamCache.get(vid);
-    if (existing && existing.exp > Date.now()) {
-      silentAdStreamRef.current = existing.stream;
+    const existing = getCachedAdFreeStream(vid, ytProxyUrl) || (_adFreeStreamCache.get(vid)?.exp || 0) > Date.now() ? (_adFreeStreamCache.get(vid)?.stream || getCachedAdFreeStream(vid, ytProxyUrl)) : null;
+    if (existing && (existing.hlsUrl || existing.videoUrl)) {
+      silentAdStreamRef.current = existing;
       return;
     }
-    if (!_sessionHadAds) return;
     const tid = window.setTimeout(() => {
       if (standbyRef.current || warmIframeVidRef.current !== vid) return;
-      resolveYouTubePlayable(vid, item.playlistId, "proxy", ytProxyUrl, false, false)
+      prefetchAdFreeStream(vid, ytProxyUrl, item.playlistId)
         .then((resolved) => {
-          const hasPlayable = Boolean(resolved.hlsUrl || resolved.videoUrl);
-          if (!hasPlayable) return;
-          _adFreeStreamCache.set(vid, { stream: resolved, exp: Date.now() + 4 * 60 * 1000 });
+          if (!resolved || !(resolved.hlsUrl || resolved.videoUrl)) return;
+          _adFreeStreamCache.set(vid, { stream: resolved, exp: Date.now() + 5 * 60 * 1000 });
           if (standbyRef.current || warmIframeVidRef.current !== vid) return;
           silentAdStreamRef.current = resolved;
           if (adActiveRef.current) {
@@ -2125,28 +2147,60 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
         })
         .catch(() => {});
-    }, 350);
+    }, 120);
     return () => window.clearTimeout(tid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [standby, useOfficialEmbed, relayFirstMode, item.videoId, ytProxyUrl]);
 
+  const upcomingSig = upcomingVideoIds.join(",");
   useEffect(() => {
-    if (standby || !hasRealVideoStarted || !nextVideoId || nextVideoId === item.videoId || relayFirstMode) return;
-    const cached = _adFreeStreamCache.get(nextVideoId);
-    if (cached && cached.exp > Date.now()) return;
+    if (standby || !hasRealVideoStarted || relayFirstMode) return;
+    const queueIds = upcomingVideoIds.length
+      ? upcomingVideoIds
+      : nextVideoId
+      ? [nextVideoId]
+      : [];
+    const targets = queueIds.filter((id) => Boolean(id && id !== item.videoId)).slice(0, 3);
+    if (!targets.length) return;
+    const timers: number[] = [];
+    targets.forEach((tidVid, idx) => {
+      if (getCachedAdFreeStream(tidVid, ytProxyUrl)) return;
+      const delay = idx === 0 ? 1000 : idx === 1 ? 2600 : 4400;
+      const t = window.setTimeout(() => {
+        if (standbyRef.current || !hasRealVideoStartedRef.current) return;
+        prefetchAdFreeStream(tidVid, ytProxyUrl)
+          .then((resolved) => {
+            if (resolved && (resolved.hlsUrl || resolved.videoUrl)) {
+              _adFreeStreamCache.set(tidVid, { stream: resolved, exp: Date.now() + 5 * 60 * 1000 });
+            }
+          })
+          .catch(() => {});
+      }, delay);
+      timers.push(t);
+    });
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [standby, hasRealVideoStarted, nextVideoId, upcomingSig, item.videoId, relayFirstMode, ytProxyUrl]);
+
+  // Non-blocking SponsorBlock `"sponsor"` lookup (skips in-video paid sponsor ads automatically!)
+  useEffect(() => {
+    if (standby || item.kind !== "youtube" || !item.videoId) return;
+    const vid = item.videoId;
+    let cancelled = false;
     const tid = window.setTimeout(() => {
-      if (standbyRef.current || !hasRealVideoStartedRef.current) return;
-      resolveYouTubePlayable(nextVideoId, undefined, "proxy", ytProxyUrl, false, false)
-        .then((resolved) => {
-          if (resolved.hlsUrl || resolved.videoUrl) {
-            _adFreeStreamCache.set(nextVideoId, { stream: resolved, exp: Date.now() + 4 * 60 * 1000 });
-          }
+      fetchSponsorSegments(vid)
+        .then((segs) => {
+          if (!cancelled) sponsorSegmentsRef.current = segs;
         })
         .catch(() => {});
-    }, 2500);
-    return () => window.clearTimeout(tid);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [standby, hasRealVideoStarted, nextVideoId, item.videoId, relayFirstMode, ytProxyUrl]);
+    }, 600);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(tid);
+    };
+  }, [standby, item.kind, item.videoId]);
 
   // =========================================================================
   // TWO-WAY YOUTUBE POSTMESSAGE BRIDGE + 4-SIGNAL AD DETECTOR + HISTORY SYNC
@@ -2588,7 +2642,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             reportedCur >= 0 &&
             reportedCur < 2.0 &&
             reportedCur < lastSeenCurLocal - 1.5 &&
-            hasExplicitZeroLoad
+            loadedFrac <= 0.002
         );
         if (curMovedForward || (reportedCur > 0.25 && lastSeenCurLocal < 0)) {
           lastMediaProgressAtRef.current = Date.now();
@@ -2610,16 +2664,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         const isResumingMainPos = Boolean(
           resumeStartRef.current > 5 && Math.abs(reportedCur - resumeStartRef.current) <= 4
         );
+        // A real main video NEVER ticks `currentTime` forward while `playerState === -1` (unstarted) or `3` (buffering)!
+        // Catch this IMMEDIATELY even if YouTube hasn't emitted `videoLoadedFraction` yet (`loadedFrac === -1`)!
         const isUnstartedSlotAd = Boolean(
           !isLiveStream &&
             !hasRealVideoStartedRef.current &&
             !isResumingMainPos &&
             pState !== 1 &&
             pState !== 2 &&
-            reportedCur > 0.25 &&
+            reportedCur > 0.2 &&
             reportedCur < 120 &&
             curMovedForward &&
-            hasExplicitZeroLoad
+            loadedFrac <= 0.002
         );
         const isZeroLoadedPreRollAd = Boolean(
           !isLiveStream &&
@@ -2700,16 +2756,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (stallTimerRef.current) { window.clearTimeout(stallTimerRef.current); stallTimerRef.current = null; }
           if (detectedAd) {
             _sessionHadAds = true;
+            adEnteredAtLocal = nowMs;
+            adPeakCurLocal = Math.max(0, reportedCur);
+            adKnownDurLocal = reportedDur > 0 && reportedDur <= 120 ? reportedDur : 0;
+            adLastInfoTickRef.current = nowMs;
+
             const targetVid = item.videoId;
             const safeSec = Math.max(0, Math.floor(lastMainTimeRef.current || resumeStartRef.current || 0));
 
-            // INSTANT 0ms AD-FREE CACHE HIT (e.g. pre-warmed next Mix track or earlier resolved video!)
+            // INSTANT 0ms AD-FREE CACHE HIT -> bypass the ad immediately into Homa's native ad-free player!
             const cachedEntry = targetVid ? _adFreeStreamCache.get(targetVid) : undefined;
             const instantStream =
               (silentAdStreamRef.current && silentAdStreamRef.current.videoId === targetVid
                 ? silentAdStreamRef.current
                 : null) ||
-              (cachedEntry && cachedEntry.exp > nowMs ? cachedEntry.stream : null);
+              (cachedEntry && cachedEntry.exp > nowMs ? cachedEntry.stream : null) ||
+              (targetVid ? getCachedAdFreeStream(targetVid, ytProxyUrl) : null);
 
             if (targetVid && instantStream && !relayFirstMode && !standbyRef.current) {
               resumeStartRef.current = safeSec;
@@ -2724,60 +2786,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               return;
             }
 
-            // LAYER 1 — INSTANT 1x SOFT AD-DROP:
-            // Sending a single `loadVideoById` reset right as an IMA pre-roll/mid-roll starts drops the ad slot
-            // ~60-75% of the time in ~250ms! Strictly capped at 1x per video so it NEVER loops!
-            if (
-              targetVid &&
-              adSoftResetVidRef.current !== targetVid &&
-              !standbyRef.current &&
-              nowMs > adSoftResetUntilRef.current
-            ) {
-              adSoftResetVidRef.current = targetVid;
-              adSoftResetUntilRef.current = nowMs + 2400;
-              adActiveRef.current = false;
-              setIsAdPlaying(false);
-              setIsAdPaused(false);
-              zeroLoadedAdTicks = 0;
-              sendYtCommand("loadVideoById", [{ videoId: targetVid, startSeconds: safeSec }]);
-              if (!muted) {
-                sendYtCommand("unMute");
-                sendYtCommand("setVolume", [Math.round((mpVolume || 0.85) * 100)]);
-              }
-              // Simultaneously race Layer 2 (ad-free Worker stream) in background in case YouTube serves a 2nd ad!
-              if (!relayFirstMode && silentAdBypassVidRef.current !== targetVid) {
-                silentAdBypassVidRef.current = targetVid;
-                resolveYouTubePlayable(targetVid, item.playlistId, "proxy", ytProxyUrl, false, false)
-                  .then((resolved) => {
-                    if (!(resolved.hlsUrl || resolved.videoUrl)) return;
-                    _adFreeStreamCache.set(targetVid, { stream: resolved, exp: Date.now() + 4 * 60 * 1000 });
-                    silentAdStreamRef.current = resolved;
-                    if (!standbyRef.current && adActiveRef.current && warmIframeVidRef.current === targetVid) {
-                      resumeStartRef.current = Math.max(0, Math.floor(lastMainTimeRef.current || resumeStartRef.current || 0));
-                      adActiveRef.current = false;
-                      setIsAdPlaying(false);
-                      setIsAdPaused(false);
-                      setStalledBlackScreen(false);
-                      setStartupNeedsTap(false);
-                      setMediaPlaying(true);
-                      setForceRelayForVid(targetVid);
-                    }
-                  })
-                  .catch(() => {});
-              }
-              return;
-            }
-
-            // LAYER 2 — Ad persisted after 1x soft drop: show ad cleanly & swap the instant Worker stream arrives!
-            adEnteredAtLocal = nowMs;
-            adPeakCurLocal = Math.max(0, reportedCur);
-            adKnownDurLocal = reportedDur > 0 && reportedDur <= 120 ? reportedDur : 0;
-            adLastInfoTickRef.current = nowMs;
+            // Otherwise keep Ad #1 cleanly visible (NEVER hidden behind spinner, Skip Ad 100% clickable!)
+            // while silently racing our Worker for a verified ad-free stream to kill the ad the instant it resolves!
             if (targetVid && !relayFirstMode && silentAdBypassVidRef.current !== targetVid && !standbyRef.current) {
               silentAdBypassVidRef.current = targetVid;
-              resolveYouTubePlayable(targetVid, item.playlistId, "proxy", ytProxyUrl, false, false)
+              prefetchAdFreeStream(targetVid, ytProxyUrl, item.playlistId)
                 .then((resolved) => {
-                  const hasPlayable = Boolean(resolved.hlsUrl || resolved.videoUrl);
+                  const hasPlayable = Boolean(resolved && (resolved.hlsUrl || resolved.videoUrl));
+                  if (!resolved) return;
                   if (!hasPlayable) return;
                   _adFreeStreamCache.set(targetVid, { stream: resolved, exp: Date.now() + 4 * 60 * 1000 });
                   silentAdStreamRef.current = resolved;
@@ -2924,6 +2940,30 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             const b = loopBRef.current;
             if (a !== null && b !== null && b > a + 0.5 && reportedCur >= b) {
               sendYtCommand("seekTo", [a, true]);
+            }
+
+            // Auto-skip verified in-video SponsorBlock `"sponsor"` segments (never re-skips if user manually seeks back!)
+            if (
+              hasRealVideoStartedRef.current &&
+              !adActiveRef.current &&
+              sponsorSegmentsRef.current.length > 0 &&
+              Date.now() - lastSeekAtRef.current > 2000
+            ) {
+              for (const seg of sponsorSegmentsRef.current) {
+                const segKey = `${seg.start.toFixed(1)}_${seg.end.toFixed(1)}`;
+                if (
+                  reportedCur >= seg.start &&
+                  reportedCur < seg.end - 0.8 &&
+                  !skippedSponsorKeysRef.current.has(segKey)
+                ) {
+                  skippedSponsorKeysRef.current.add(segKey);
+                  lastSeekAtRef.current = Date.now();
+                  curTimeRef.current = seg.end;
+                  sendYtCommand("seekTo", [seg.end, true]);
+                  showOsdBadge("اسپانسر رد شد");
+                  break;
+                }
+              }
             }
 
             const intSec = Math.floor(reportedCur);
@@ -3961,29 +4001,41 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       el.currentTime = loopA;
     }
 
+    // Auto-skip verified in-video SponsorBlock `"sponsor"` segments on native ad-free player too!
+    if (sponsorSegmentsRef.current.length > 0 && Date.now() - lastSeekAtRef.current > 2000) {
+      for (const seg of sponsorSegmentsRef.current) {
+        const segKey = `${seg.start.toFixed(1)}_${seg.end.toFixed(1)}`;
+        if (cur >= seg.start && cur < seg.end - 0.8 && !skippedSponsorKeysRef.current.has(segKey)) {
+          skippedSponsorKeysRef.current.add(segKey);
+          lastSeekAtRef.current = Date.now();
+          el.currentTime = seg.end;
+          showOsdBadge("اسپانسر رد شد");
+          break;
+        }
+      }
+    }
+
     const intSec = Math.floor(cur);
     if (intSec !== lastUiTickSecRef.current) {
       lastUiTickSecRef.current = intSec;
       setMediaProgress(cur, dur);
       try {
         if ("mediaSession" in navigator) {
-      try {
-        navigator.mediaSession.setActionHandler("previoustrack", () => {
-          if (onPrevRef.current) onPrevRef.current();
-          else playPrevMedia();
-        });
-        navigator.mediaSession.setActionHandler("nexttrack", () => {
-          if (onNextRef.current) onNextRef.current();
-          else playNextMedia();
-        });
-      } catch {}
-    }
-    if ("mediaSession" in navigator && typeof navigator.mediaSession.setPositionState === "function" && Number.isFinite(dur) && dur > 0) {
-          navigator.mediaSession.setPositionState({
-            duration: dur,
-            playbackRate: el.playbackRate || 1,
-            position: Math.min(dur, Math.max(0, cur)),
+          navigator.mediaSession.setActionHandler("previoustrack", () => {
+            if (onPrevRef.current) onPrevRef.current();
+            else playPrevMedia();
           });
+          navigator.mediaSession.setActionHandler("nexttrack", () => {
+            if (onNextRef.current) onNextRef.current();
+            else playNextMedia();
+          });
+          if (typeof navigator.mediaSession.setPositionState === "function" && Number.isFinite(dur) && dur > 0) {
+            navigator.mediaSession.setPositionState({
+              duration: dur,
+              playbackRate: el.playbackRate || 1,
+              position: Math.min(dur, Math.max(0, cur)),
+            });
+          }
         }
       } catch {}
       if (item.videoId && (intSec === 5 || (intSec > 2 && intSec % 10 === 0))) {
@@ -4571,6 +4623,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   return;
                 }
                 if (isYouTube) {
+                  if (item.videoId) { _adFreeStreamCache.delete(item.videoId); evictCachedAdFreeStream(item.videoId, ytProxyUrl); }
                   setForceRelayForVid(null);
                   setRelayBypassing(false);
                   if (relayOriginErrorRef.current !== null) {
@@ -5733,7 +5786,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 onScrubChange={setIsScrubbing}
               />
               <div className="flex items-center justify-between px-1.5 text-[10.5px] font-en font-semibold tabular-nums text-white/90">
-                <CinemaTimeDisplay fallbackDuration={item.durationSec || 0} />
+                <PlayerTimeAndChapter fallbackDuration={item.durationSec || 0} chapters={[]} />
                 <div className="flex items-center gap-1">
                   {videoRef.current && document.pictureInPictureEnabled && (
                     <button

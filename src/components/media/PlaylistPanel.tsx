@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -49,6 +49,7 @@ export const PlaylistPanel: React.FC = () => {
   const [creatingPl, setCreatingPl] = useState(false);
   const [newPlName, setNewPlName] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const activePl =
     data.playlists.find((p) => p.id === selectedPlaylistId) || data.playlists[0] || null;
@@ -175,6 +176,33 @@ export const PlaylistPanel: React.FC = () => {
     }
   };
 
+  const upcomingPlVideoIds = useMemo<string[]>(() => {
+    if (!activePl?.items?.length || !mp.activeItem) return [];
+    const idx = activePl.items.findIndex((x) => x.id === mp.activeItem?.id);
+    if (idx < 0) return [];
+    const out: string[] = [];
+    for (let k = 1; k <= 3; k++) {
+      const it = activePl.items[idx + k];
+      if (it?.kind === "youtube" && it.videoId) out.push(it.videoId);
+    }
+    return out;
+  }, [activePl, mp.activeItem]);
+
+  useEffect(() => {
+    if (!mp.activeItem?.id) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const container = listRef.current;
+      if (!container) return;
+      const activeEl = container.querySelector<HTMLElement>('[data-active-pl-item="true"]');
+      if (!activeEl) return;
+      const cRect = container.getBoundingClientRect();
+      const eRect = activeEl.getBoundingClientRect();
+      const targetTop = container.scrollTop + (eRect.top - cRect.top) - (cRect.height - eRect.height) / 2;
+      container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [mp.activeItem?.id, activePl?.id, activePl?.items.length]);
+
   return (
     <div className="flex flex-col gap-3">
       {/* Playlist Selector Row */}
@@ -277,16 +305,17 @@ export const PlaylistPanel: React.FC = () => {
       </form>
 
       {/* Active Compact Player */}
-      {mp.activeItem && <SmartMediaPlayer item={mp.activeItem} compact />}
+      {mp.activeItem && <SmartMediaPlayer item={mp.activeItem} compact upcomingVideoIds={upcomingPlVideoIds} />}
 
       {/* Playlist Items */}
-      <div className="flex flex-col gap-1.5 max-h-64 overflow-y-auto">
+      <div ref={listRef} className="flex flex-col gap-1.5 max-h-64 overflow-y-auto scroll-smooth">
         {activePl && activePl.items.length > 0 ? (
           activePl.items.map((it, idx) => {
             const isActive = mp.activeItem?.id === it.id;
             return (
               <div
                 key={it.id}
+                data-active-pl-item={isActive ? "true" : undefined}
                 className={clsx(
                   "group flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border transition",
                   isActive
