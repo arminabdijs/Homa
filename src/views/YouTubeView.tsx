@@ -1418,6 +1418,20 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const watchMetaFetchedKeyRef = useRef<string>("");
   const [watchRefreshNonce, setWatchRefreshNonce] = useState<number>(0);
   const [standbyPreCue, setStandbyPreCue] = useState<{ vid: string; immediate: boolean }>({ vid: "", immediate: false });
+  const [desktopStandbyWarm, setDesktopStandbyWarm] = useState<boolean>(false);
+
+  // Idle-Deferred Desktop Player Pre-Warm:
+  // Home renders at 100% speed with 0ms penalty; after 2.2s idle on Desktop, silently warms YouTube's JS engine
+  // (`autoplay=0`, 0 video bytes) so clicking Video #1 starts in ~300ms via `loadVideoById` instead of 5s cold boot!
+  useEffect(() => {
+    if (!active || watchItem || desktopStandbyWarm) return;
+    const isCoarse =
+      typeof window !== "undefined" &&
+      (Boolean(window.matchMedia?.("(pointer: coarse)").matches) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || ""));
+    if (isCoarse) return;
+    const tid = window.setTimeout(() => setDesktopStandbyWarm(true), 2200);
+    return () => window.clearTimeout(tid);
+  }, [active, watchItem, desktopStandbyWarm]);
   const queueListRef = useRef<HTMLDivElement | null>(null);
   const hoverStreamTimerRef = useRef<number | null>(null);
   const [refreshingCurrentPage, setRefreshingCurrentPage] = useState<boolean>(false);
@@ -2581,7 +2595,6 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   useEffect(() => {
     const vid = watchItem?.videoId;
     if (page !== "watch" || !vid) return;
-    // Wait up to 220ms if watchMeta is still loading so we can reuse its commentsToken
     if (commentsSort === "top" && loadingWatchMeta && !preCommentsToken) return;
 
     let cancelled = false;
@@ -2601,13 +2614,13 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         .finally(() => {
           if (!cancelled) setLoadingComments(false);
         });
-    }, watchStartedVid === vid ? 80 : 1300);
+    }, 900);
 
     return () => {
       cancelled = true;
       window.clearTimeout(tid);
     };
-  }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, preCommentsToken, loadingWatchMeta, data.settings.ytProxyUrl, watchStartedVid]);
+  }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, preCommentsToken, loadingWatchMeta, data.settings.ytProxyUrl]);
 
   // Complete Global Newest-to-Oldest Subscriptions Feed across ALL subscribed channels!
   // - Wave 1 (first 24 channels) paints in ~250ms so user sees newest videos immediately
@@ -4913,11 +4926,19 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           - Clicking ANY video switches instantaneously via `loadVideoById` (~250ms, ZERO cold iframe boot!)
          ========================================================= */}
       {(() => {
-        if (!watchItem) return null;
-        const isWatchActive = Boolean(active && page === "watch");
-        const isFloatingPip = Boolean(ytFloatingPip);
+        if (!watchItem && !desktopStandbyWarm) return null;
+        const isWatchActive = Boolean(active && page === "watch" && watchItem);
+        const isFloatingPip = Boolean(ytFloatingPip && watchItem);
         const isPlayerLive = Boolean(isWatchActive || isFloatingPip);
-        const effectivePlayerItem: MediaItem = watchItem;
+        const warmSeedVid = watchItem?.videoId || "M7lc1UVf-VE";
+        const effectivePlayerItem: MediaItem = watchItem || {
+          id: `yt_warm_${warmSeedVid}`,
+          kind: "youtube",
+          title: "",
+          videoId: warmSeedVid,
+          url: `https://www.youtube.com/watch?v=${warmSeedVid}`,
+          addedAt: 0,
+        };
         return (
         <div
           aria-hidden={!isPlayerLive}
