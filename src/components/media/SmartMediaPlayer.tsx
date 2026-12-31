@@ -3071,6 +3071,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     };
   }, [useOfficialEmbed, item.videoId, reloadTick, pipActive]);
 
+  // Preload hls.js chunk silently on idle so promoting to Native OS Video PiP (0 top bar) has 0ms chunk delay!
+  useEffect(() => {
+    const tid = window.setTimeout(() => {
+      import("hls.js").catch(() => {});
+    }, 1500);
+    return () => window.clearTimeout(tid);
+  }, []);
+
   // Attach lazy-loaded hls.js ONLY when Relay HLS playback is active
   useEffect(() => {
     if (hlsRef.current) {
@@ -3808,12 +3816,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
   };
 
-  // ZERO-TOP-BAR ROUNDED RESIZABLE HOMA PiP:
-  // 1) Native OS `<video>` PiP when playing (or pre-warmed!) direct `<video>` stream -> ZERO top bar, rounded corners,
-  //    freely resizable, ALWAYS-ON-TOP over ALL desktop programs & browser tabs, with Prev/Next via MediaSession!
-  // 2) Borderless Rounded (16px) Resizable & Draggable Homa Floating PiP -> ZERO `arminabdijs.github.io` top bar,
-  //    crisp 16px border-radius on all 4 corners, drag-resizable + `−`/`+` size buttons, floats across ALL Homa tabs
-  //    (with optional 1-click button to pop out over other OS apps if needed)!
+  // ALWAYS-ON-TOP OS-LEVEL RESIZABLE HOMA PiP (floats over ALL browser tabs & ALL desktop programs!):
+  // 1A) Already playing native `<video>` -> Frameless Zero-Top-Bar Rounded Resizable OS Video PiP (stays over ALL apps!)
+  // 1B) Direct stream in RAM (or resolves within 900ms) -> Promote to `<video>` + Frameless Zero-Top-Bar OS Video PiP!
+  // 2)  Restricted YouTube Embed (no direct stream) -> OS Always-on-Top Resizable Document PiP (`openOsDocumentPip`)
+  //     with custom Homa player UI, edge-drag resize + `−`/`+` buttons, Prev/Next/Close (stays over ALL apps & tabs!)
+  // 3)  Browsers without OS PiP (Mobile / Firefox) -> Resizable & Draggable In-App Floating Homa PiP
   const handleInstantPiP = async () => {
     if (pipWindowRef.current && !pipWindowRef.current.closed) {
       pipWindowRef.current.close();
@@ -3828,7 +3836,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
 
-    // Priority 1A: Already playing native `<video>` -> Frameless Rounded Always-On-Top OS Video PiP (ZERO top bar!)
+    if (floatingPip) {
+      onCloseFloatingPip?.();
+    }
+
+    // Priority 1A: Already playing native `<video>` -> Frameless Zero-Top-Bar Always-On-Top OS Video PiP!
     if (videoRef.current && document.pictureInPictureEnabled && !useOfficialEmbed) {
       try {
         if ("mediaSession" in navigator) {
@@ -3857,35 +3869,55 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       } catch {}
     }
 
-    // Priority 1B: Currently on YouTube iframe BUT warm ad-free direct stream is ALREADY in RAM ->
-    // Promote seamlessly to `<video>` & open Frameless Rounded Always-On-Top OS Video PiP (ZERO top bar!)
+    // Priority 1B: Currently on YouTube Embed -> try RAM cache or fast 900ms race for direct `<video>` stream
+    // so we can launch Frameless Zero-Top-Bar OS Video PiP over ALL desktop apps!
     if (useOfficialEmbed && item.videoId && document.pictureInPictureEnabled) {
-      const localC = _adFreeStreamCache.get(item.videoId);
-      const warmStream =
-        (silentAdStreamRef.current && silentAdStreamRef.current.videoId === item.videoId ? silentAdStreamRef.current : null) ||
+      const vid = item.videoId;
+      const localC = _adFreeStreamCache.get(vid);
+      let warmStream: ResolvedYouTubeStream | null =
+        (silentAdStreamRef.current && silentAdStreamRef.current.videoId === vid ? silentAdStreamRef.current : null) ||
         (localC && localC.exp > Date.now() ? localC.stream : null) ||
-        getCachedAdFreeStream(item.videoId, ytProxyUrl);
+        getCachedAdFreeStream(vid, ytProxyUrl);
+
+      if (!warmStream) {
+        try {
+          warmStream = await Promise.race([
+            prefetchAdFreeStream(vid, ytProxyUrl, item.playlistId),
+            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 900)),
+          ]);
+        } catch {
+          warmStream = null;
+        }
+      }
+
       if (warmStream && (warmStream.hlsUrl || warmStream.videoUrl)) {
         const startSec = Math.floor(getCurrentSec());
         resumeStartRef.current = startSec;
         silentAdStreamRef.current = warmStream;
+        _adFreeStreamCache.set(vid, { stream: warmStream, exp: Date.now() + 5 * 60 * 1000 });
         pendingNativePipRef.current = true;
         sendYtCommand("pauseVideo");
-        setForceRelayForVid(item.videoId);
-        // Safety fallback: if `<video>` doesn't open OS PiP within 2.5s, fall cleanly to Borderless Rounded Floating PiP
+        setForceRelayForVid(vid);
+        // If native `<video>` metadata takes > 1.8s, fall back cleanly to OS Always-on-Top Document PiP (still inside 5s gesture!)
         window.setTimeout(() => {
           if (pendingNativePipRef.current) {
             pendingNativePipRef.current = false;
-            if (!document.pictureInPictureElement && onToggleFloatingPip && !floatingPip) {
-              onToggleFloatingPip();
+            if (!document.pictureInPictureElement && !(pipWindowRef.current && !pipWindowRef.current.closed)) {
+              void openOsDocumentPip();
             }
           }
-        }, 2500);
+        }, 1800);
         return;
       }
     }
 
-    // Priority 2: Borderless Rounded (16px) Resizable & Draggable Homa Floating PiP (ZERO `arminabdijs.github.io` top bar!)
+    // Priority 2: OS-Level Always-on-Top Resizable Document PiP (floats over ALL other programs & tabs!)
+    if (window.documentPictureInPicture?.requestWindow && item.videoId) {
+      await openOsDocumentPip();
+      return;
+    }
+
+    // Priority 3: Resizable & Draggable In-App Floating Homa PiP (Firefox / Safari / Mobile fallback)
     if (onToggleFloatingPip) {
       if (effectiveFullscreen) {
         await toggleContainerFullscreen();
@@ -4731,7 +4763,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       el.addEventListener("leavepictureinpicture", () => setPipActive(false), { once: true });
                     })
                     .catch(() => {
-                      if (onToggleFloatingPip && !floatingPip) onToggleFloatingPip();
+                      void openOsDocumentPip();
                     });
                 }
               }}
@@ -6183,11 +6215,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
+              {!compact && onToggleFloatingPip && !effectiveFullscreen && (
+                <button
+                  type="button"
+                  onClick={() => onToggleFloatingPip()}
+                  title="مینی‌پلیر درون‌برنامه‌ای هَما (بدون نوار بالا)"
+                  className="hidden sm:inline-flex w-8 h-8 rounded-full hover:bg-white/15 text-white/85 hover:text-white items-center justify-center transition"
+                >
+                  <Minimize className="w-3.5 h-3.5" />
+                </button>
+              )}
+
               {!compact && (
                 <button
                   type="button"
                   onClick={handleInstantPiP}
-                  title="پنجره شناور فوری PiP (کلید I)"
+                  title="پنجره شناور روی همه برنامه‌ها PiP (کلید I)"
                   className="w-8 h-8 rounded-full hover:bg-white/15 text-white/90 hover:text-white inline-flex items-center justify-center transition"
                 >
                   <PictureInPicture2 className="w-4 h-4" />

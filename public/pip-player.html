@@ -612,14 +612,14 @@
         syncIcons();
         setTimeout(function () {
           curtain.classList.add("hidden");
-        }, 3500);
+        }, 2200);
         syncProgressUI();
 
         iframe.addEventListener("load", handshake);
         var hsTimer = setInterval(function () {
           if (gotMsg) { clearInterval(hsTimer); return; }
           handshake();
-        }, 90);
+        }, 50);
 
         playBtn.addEventListener("click", function (e) { e.stopPropagation(); togglePlay(); });
         clickLayer.addEventListener("click", function () { togglePlay(); });
