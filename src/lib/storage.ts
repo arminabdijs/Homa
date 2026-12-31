@@ -977,7 +977,20 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
     playlists: mergeArrayById(L.playlists, R.playlists, deletedIds),
     youtubeHistory: mergedYtHistory,
     youtubeWatchLater: remoteHasYt ? mergeArrayById(L.youtubeWatchLater, R.youtubeWatchLater, deletedIds) : L.youtubeWatchLater,
-    youtubeSubscriptions: remoteHasYt ? mergeArrayById(L.youtubeSubscriptions, R.youtubeSubscriptions, deletedIds) : L.youtubeSubscriptions,
+    youtubeSubscriptions: (() => {
+      const list = remoteHasYt ? mergeArrayById(L.youtubeSubscriptions, R.youtubeSubscriptions, deletedIds) : L.youtubeSubscriptions;
+      const hasCustomOrder = list.some((s) => s.pinned || typeof s.priorityOrder === "number");
+      if (!hasCustomOrder) return list;
+      return [...list].sort((a, b) => {
+        const ap = a.pinned ? 0 : 1;
+        const bp = b.pinned ? 0 : 1;
+        if (ap !== bp) return ap - bp;
+        const ao = typeof a.priorityOrder === "number" ? a.priorityOrder : 999999;
+        const bo = typeof b.priorityOrder === "number" ? b.priorityOrder : 999999;
+        if (ao !== bo) return ao - bo;
+        return (b.subscribedAt || 0) - (a.subscribedAt || 0);
+      });
+    })(),
     youtubeLikedVideos: remoteHasYt ? mergeArrayById(L.youtubeLikedVideos, R.youtubeLikedVideos, deletedIds) : L.youtubeLikedVideos,
     youtubeInterests: remoteHasYt ? Array.from(new Set([...(L.youtubeInterests || []), ...(R.youtubeInterests || [])])) : L.youtubeInterests,
     youtubeSavedPlaylists: remoteHasYt ? mergeArrayById(L.youtubeSavedPlaylists, R.youtubeSavedPlaylists, deletedIds) : L.youtubeSavedPlaylists,

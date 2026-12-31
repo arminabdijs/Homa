@@ -6,6 +6,9 @@ import {
   ChevronUp,
   ArrowLeft,
   ArrowRight,
+  ArrowUpDown,
+  ChevronsUp,
+  GripVertical,
   Bell,
   BellRing,
   BookmarkCheck,
@@ -149,7 +152,7 @@ interface NavSnapshot {
   page: YtPage;
   scrollTop: number;
   watchItem?: MediaItem | null;
-  ytQueue?: { playlistId?: string; isMix?: boolean; title: string; items: MediaItem[] } | null;
+  ytQueue?: { playlistId?: string; isMix?: boolean; title: string; items: MediaItem[]; continuation?: string } | null;
   channelId?: string | null;
   channelData?: YouTubeChannelPage | null;
   channelTab?: ChannelSubTab;
@@ -1112,14 +1115,14 @@ interface SavedWatchSession {
 
 function saveWatchSession(
   item: MediaItem | null,
-  queue?: { playlistId?: string; isMix?: boolean; title: string; items: MediaItem[] } | null
+  queue?: { playlistId?: string; isMix?: boolean; title: string; items: MediaItem[]; continuation?: string } | null
 ) {
   if (!item?.videoId) return;
   try {
     const payload: SavedWatchSession = {
       videoId: item.videoId,
       watchItem: item,
-      ytQueue: queue ? { ...queue, items: queue.items.slice(0, 60) } : null,
+      ytQueue: queue ? { ...queue, items: queue.items.slice(0, 200) } : null,
       savedAt: Date.now(),
     };
     sessionStorage.setItem(YT_WATCH_SESSION_KEY, JSON.stringify(payload));
@@ -1216,6 +1219,9 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const updateSettings = usePlannerStore((s) => s.updateSettings);
   const addMediaItemsToPlaylist = usePlannerStore((s) => s.addMediaItemsToPlaylist);
   const toggleYouTubeSubscription = usePlannerStore((s) => s.toggleYouTubeSubscription);
+  const reorderYouTubeSubscriptions = usePlannerStore((s) => s.reorderYouTubeSubscriptions);
+  const moveYouTubeSubscription = usePlannerStore((s) => s.moveYouTubeSubscription);
+  const toggleYouTubeSubscriptionPin = usePlannerStore((s) => s.toggleYouTubeSubscriptionPin);
   const toggleWatchLater = usePlannerStore((s) => s.toggleWatchLater);
   const toggleYouTubeLike = usePlannerStore((s) => s.toggleYouTubeLike);
   const toggleVideoWatched = usePlannerStore((s) => s.toggleVideoWatched);
@@ -1422,7 +1428,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const [focusCinema, setFocusCinema] = useState(false);
   const [seekRequest, setSeekRequest] = useState<{ sec: number; nonce: number } | null>(null);
   const [noteCapturedSec, setNoteCapturedSec] = useState<number | null>(null);
-  const [ytQueue, setYtQueue] = useState<{ playlistId?: string; isMix?: boolean; title: string; items: MediaItem[] } | null>(() => {
+  const [ytQueue, setYtQueue] = useState<{ playlistId?: string; isMix?: boolean; title: string; items: MediaItem[]; continuation?: string } | null>(() => {
     const h = initialHashRef.current;
     if (h?.page === "watch" && h.videoId) {
       return loadWatchSession(h.videoId)?.ytQueue || null;
@@ -1431,6 +1437,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   });
   const [showSendToFocus, setShowSendToFocus] = useState(false);
   const [queueCollapsed, setQueueCollapsed] = useState(false);
+  const [loadingMoreQueue, setLoadingMoreQueue] = useState(false);
   const [showImportPlBox, setShowImportPlBox] = useState(false);
 
   // Channel Page State
@@ -1439,6 +1446,8 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const [channelSort, setChannelSort] = useState<YouTubeChannelSort>("latest");
   const [channelQuery, setChannelQuery] = useState("");
   const [channelSearchResults, setChannelSearchResults] = useState<YouTubeVideoCard[] | null>(null);
+  const [channelSearchPlaylists, setChannelSearchPlaylists] = useState<YouTubePlaylistCard[]>([]);
+  const [channelSearchContinuation, setChannelSearchContinuation] = useState<string>("");
   const [loadingChannel, setLoadingChannel] = useState(false);
   const [loadingChannelTab, setLoadingChannelTab] = useState(false);
   const [loadingMoreChannel, setLoadingMoreChannel] = useState(false);
@@ -1446,6 +1455,13 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   // Subscriptions Feed + Infinite Scroll Continuations
   const [subsFeed, setSubsFeed] = useState<YouTubeVideoCard[]>([]);
   const [subsContMap, setSubsContMap] = useState<Array<{ channelId: string; token: string }>>([]);
+  const [subsNextOffset, setSubsNextOffset] = useState<number>(0);
+  const [subsPriorityOpen, setSubsPriorityOpen] = useState<boolean>(false);
+  const [subsPrioritySearch, setSubsPrioritySearch] = useState<string>("");
+  const [draggedSubId, setDraggedSubId] = useState<string | null>(null);
+  const [dragOverSubId, setDragOverSubId] = useState<string | null>(null);
+  const [rankDraftMap, setRankDraftMap] = useState<Record<string, string>>({});
+  const subsOrderBeforeEditRef = useRef<string>("");
   const [loadingSubs, setLoadingSubs] = useState(false);
   const [loadingMoreSubs, setLoadingMoreSubs] = useState(false);
   const [subsRefreshTick, setSubsRefreshTick] = useState(0);
@@ -2417,22 +2433,24 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     };
   }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, preCommentsToken, loadingWatchMeta, data.settings.ytProxyUrl, watchStartedVid]);
 
-  // Ultra-Fast Subscriptions Feed (1-call Worker RSS batch ~250ms, falls back to channel browse only if empty!)
+  // Complete Priority-Ordered Subscriptions Feed (streams ALL subscribed channels in 24-channel RSS waves following user's exact priority!)
   useEffect(() => {
     if (page !== "subscriptions" || !data.youtubeSubscriptions.length) return;
     let cancelled = false;
     setLoadingSubs(true);
-    const subIds = data.youtubeSubscriptions.slice(0, 12).map((s) => s.channelId);
+    const firstBatchSize = 24;
+    const subIds = data.youtubeSubscriptions.slice(0, firstBatchSize).map((s) => s.channelId);
     fetchSubscriptionsBatchFeed(subIds, data.settings.ytProxyUrl, subsRefreshTick > 0)
       .then(async (fastItems) => {
         if (cancelled) return;
         if (fastItems.length > 0) {
           setSubsFeed(fastItems);
+          setSubsNextOffset(Math.min(firstBatchSize, data.youtubeSubscriptions.length));
           setSubsContMap([]);
           return;
         }
         const settled = await Promise.allSettled(
-          data.youtubeSubscriptions.slice(0, 8).map((sub) =>
+          data.youtubeSubscriptions.slice(0, 10).map((sub) =>
             fetchYouTubeChannel(sub.channelId, data.settings.ytProxyUrl, {
               tab: "videos",
               bypassCache: subsRefreshTick > 0,
@@ -2444,7 +2462,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         const nextConts: Array<{ channelId: string; token: string }> = [];
         for (const r of settled) {
           if (r.status === "fulfilled" && r.value.ch?.videos?.length) {
-            buckets.push(r.value.ch.videos.slice(0, 10));
+            buckets.push(r.value.ch.videos.slice(0, 15));
             if (r.value.ch.videosContinuation) {
               nextConts.push({ channelId: r.value.channelId, token: r.value.ch.videosContinuation });
             }
@@ -2463,6 +2481,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           }
         }
         setSubsFeed(interleaved);
+        setSubsNextOffset(Math.min(10, data.youtubeSubscriptions.length));
         setSubsContMap(nextConts);
       })
       .finally(() => {
@@ -2472,9 +2491,25 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   }, [page, subIdsSignature, data.settings.ytProxyUrl, subsRefreshTick]);
 
   const loadMoreSubscriptionsFeed = useCallback(async () => {
-    if (loadingMoreSubs || !subsContMap.length) return;
+    const hasMoreRssChannels = subsNextOffset < data.youtubeSubscriptions.length;
+    if (loadingMoreSubs || (!hasMoreRssChannels && !subsContMap.length)) return;
     setLoadingMoreSubs(true);
     try {
+      if (hasMoreRssChannels) {
+        const nextSlice = data.youtubeSubscriptions.slice(subsNextOffset, subsNextOffset + 24);
+        const nextIds = nextSlice.map((s) => s.channelId);
+        const nextEnd = Math.min(subsNextOffset + nextSlice.length, data.youtubeSubscriptions.length);
+        const moreItems = await fetchSubscriptionsBatchFeed(nextIds, data.settings.ytProxyUrl, false);
+        if (moreItems.length > 0) {
+          setSubsFeed((prev) => {
+            const seen = new Set(prev.map((x) => x.videoId));
+            return [...prev, ...moreItems.filter((x) => !seen.has(x.videoId))];
+          });
+        }
+        setSubsNextOffset(nextEnd);
+        return;
+      }
+
       const batch = subsContMap.slice(0, 5);
       const rest = subsContMap.slice(5);
       const settled = await Promise.allSettled(
@@ -2505,7 +2540,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     } finally {
       setLoadingMoreSubs(false);
     }
-  }, [loadingMoreSubs, subsContMap, data.settings.ytProxyUrl]);
+  }, [loadingMoreSubs, subsNextOffset, data.youtubeSubscriptions, subsContMap, data.settings.ytProxyUrl]);
 
   const jumpToSecond = useCallback((sec: number) => {
     setSeekRequest({ sec: Math.max(0, Math.floor(sec)), nonce: Date.now() + Math.random() });
@@ -2606,6 +2641,8 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       setChannelSort("latest");
       setChannelQuery("");
       setChannelSearchResults(null);
+      setChannelSearchPlaylists([]);
+      setChannelSearchContinuation("");
       setLoadingChannel(true);
       setChannelData(null);
       scrollMainToTop();
@@ -2629,6 +2666,8 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const switchChannelTab = async (nextTab: ChannelSubTab) => {
     setChannelTab(nextTab);
     setChannelSearchResults(null);
+    setChannelSearchPlaylists([]);
+    setChannelSearchContinuation("");
     if (!channelData) return;
 
     if (nextTab === "live" && (!channelData.live || channelData.live.length === 0)) {
@@ -2679,6 +2718,8 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     const clean = channelQuery.trim();
     if (!clean) {
       setChannelSearchResults(null);
+      setChannelSearchPlaylists([]);
+      setChannelSearchContinuation("");
       return;
     }
     setLoadingChannelTab(true);
@@ -2689,6 +2730,8 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         q: clean,
       });
       setChannelSearchResults(res?.videos || []);
+      setChannelSearchPlaylists(res?.playlists || []);
+      setChannelSearchContinuation(res?.videosContinuation || res?.continuation || "");
     } finally {
       setLoadingChannelTab(false);
     }
@@ -2696,6 +2739,34 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
 
   const loadMoreChannelItems = useCallback(async () => {
     if (!channelData || loadingMoreChannel) return;
+    if (channelTab === "videos" && channelSearchResults !== null) {
+      if (!channelSearchContinuation) return;
+      setLoadingMoreChannel(true);
+      try {
+        const res = await fetchYouTubeChannel(channelData.channelId, data.settings.ytProxyUrl, {
+          tab: "search",
+          q: channelQuery.trim(),
+          continuation: channelSearchContinuation,
+        });
+        if (res?.videos?.length) {
+          setChannelSearchResults((prev) => {
+            const base = prev || [];
+            const seen = new Set(base.map((x) => x.videoId));
+            return [...base, ...res.videos.filter((x) => !seen.has(x.videoId))];
+          });
+        }
+        if (res?.playlists?.length) {
+          setChannelSearchPlaylists((prev) => {
+            const seen = new Set(prev.map((x) => x.playlistId));
+            return [...prev, ...(res.playlists || []).filter((x) => !seen.has(x.playlistId))];
+          });
+        }
+        setChannelSearchContinuation(res?.continuation || res?.videosContinuation || "");
+      } finally {
+        setLoadingMoreChannel(false);
+      }
+      return;
+    }
     const token =
       channelTab === "videos"
         ? channelData.videosContinuation
@@ -2742,7 +2813,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     } finally {
       setLoadingMoreChannel(false);
     }
-  }, [channelData, loadingMoreChannel, channelTab, data.settings.ytProxyUrl]);
+  }, [channelData, loadingMoreChannel, channelTab, channelSearchResults, channelSearchContinuation, channelQuery, data.settings.ytProxyUrl]);
 
   const loadMoreSearchItems = useCallback(async () => {
     if (!searchContinuation || loadingMoreSearch) return;
@@ -2754,10 +2825,24 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         upload: searchUpload,
         continuation: searchContinuation,
       });
-      setFeedVideos((prev) => {
-        const seen = new Set(prev.map((x) => x.videoId));
-        return [...prev, ...res.items.filter((x) => !seen.has(x.videoId))];
-      });
+      if (res.items.length) {
+        setFeedVideos((prev) => {
+          const seen = new Set(prev.map((x) => x.videoId));
+          return [...prev, ...res.items.filter((x) => !seen.has(x.videoId))];
+        });
+      }
+      if (res.channels.length) {
+        setSearchChannels((prev) => {
+          const seen = new Set(prev.map((x) => x.channelId));
+          return [...prev, ...res.channels.filter((x) => !seen.has(x.channelId))];
+        });
+      }
+      if (res.playlists.length) {
+        setSearchPlaylists((prev) => {
+          const seen = new Set(prev.map((x) => x.playlistId));
+          return [...prev, ...res.playlists.filter((x) => !seen.has(x.playlistId))];
+        });
+      }
       setSearchContinuation(res.continuation || "");
     } finally {
       setLoadingMoreSearch(false);
@@ -2878,6 +2963,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           isMix: Boolean(isMixId || pl.isMix),
           title: finalTitle,
           items: finalItems,
+          continuation: "continuation" in pl ? pl.continuation || "" : "",
         });
         if (!optimisticOpened) {
           openWatchVideo(finalItems[0], true, true);
@@ -2889,6 +2975,44 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       setLoadingMix(false);
     }
   };
+
+  const loadMoreQueueItems = useCallback(async () => {
+    if (!ytQueue?.playlistId || !ytQueue.continuation || loadingMoreQueue) return;
+    setLoadingMoreQueue(true);
+    try {
+      const more = await fetchYouTubePlaylistItems(
+        ytQueue.playlistId,
+        data.settings.ytProxyUrl,
+        undefined,
+        ytQueue.continuation
+      );
+      if (more?.items?.length) {
+        setYtQueue((prev) => {
+          if (!prev || prev.playlistId !== ytQueue.playlistId) return prev;
+          const seen = new Set(prev.items.map((x) => x.videoId));
+          const extra = more.items.filter((x) => !seen.has(x.videoId));
+          return {
+            ...prev,
+            items: [...prev.items, ...extra],
+            continuation: more.continuation || "",
+          };
+        });
+      } else {
+        setYtQueue((prev) => (prev ? { ...prev, continuation: "" } : prev));
+      }
+    } finally {
+      setLoadingMoreQueue(false);
+    }
+  }, [ytQueue?.playlistId, ytQueue?.continuation, loadingMoreQueue, data.settings.ytProxyUrl]);
+
+  // Automatically fetch next playlist page when user is within the last 10 videos of a large playlist!
+  useEffect(() => {
+    if (!ytQueue?.continuation || loadingMoreQueue || !watchItem?.videoId) return;
+    const idx = ytQueue.items.findIndex((x) => x.videoId === watchItem.videoId);
+    if (idx >= 0 && ytQueue.items.length - idx <= 10) {
+      void loadMoreQueueItems();
+    }
+  }, [ytQueue?.continuation, ytQueue?.items, watchItem?.videoId, loadingMoreQueue, loadMoreQueueItems]);
 
   const openAutoMixForVideo = async (videoId?: string, videoTitle?: string) => {
     if (!videoId || loadingMix) return;
@@ -4849,6 +4973,17 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                               </button>
                             );
                           })}
+                          {ytQueue.continuation && (
+                            <button
+                              type="button"
+                              disabled={loadingMoreQueue}
+                              onClick={() => void loadMoreQueueItems()}
+                              className="mt-1.5 w-full h-9 rounded-xl bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 inline-flex items-center justify-center gap-2 transition disabled:opacity-60"
+                            >
+                              {loadingMoreQueue ? <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" /> : <Plus className="w-3.5 h-3.5 text-accent" />}
+                              <span>{loadingMoreQueue ? "در حال دریافت ادامه پلی‌لیست..." : "بارگذاری ویدیوهای بیشتر این پلی‌لیست"}</span>
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -4889,7 +5024,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                         <div className="flex flex-col gap-2 pb-2.5 mb-1 border-b border-line/70">
                           {watchMeta.relatedMixes
                             .filter((mx) => mx.playlistId !== ytQueue?.playlistId)
-                            .slice(0, 3)
+                            .slice(0, 8)
                             .map((mx) => {
                               const mxBidi = getBidiTextClasses(mx.title);
                               return (
@@ -5225,13 +5360,42 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                     </button>
                   </div>
 
+                  {channelSearchResults !== null && channelSearchPlaylists.length > 0 && (
+                    <div className="flex flex-col gap-2.5 pb-2">
+                      <div className="text-xs font-bold text-ink-2 flex items-center gap-1.5">
+                        <ListVideo className="w-3.5 h-3.5 text-accent" />
+                        <span>پلی‌لیست‌های مرتبط در این کانال ({toFaDigits(channelSearchPlaylists.length)})</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+                        {channelSearchPlaylists.map((pl) => (
+                          <button
+                            key={pl.playlistId}
+                            type="button"
+                            onClick={() => openYouTubePlaylist(pl.playlistId, pl.title, pl.startVideoId)}
+                            className="group rounded-2xl surface-card overflow-hidden hover:border-line-strong transition flex items-center gap-2.5 p-2 text-right"
+                          >
+                            <div className="relative w-24 aspect-video rounded-lg overflow-hidden bg-surface-2 shrink-0">
+                              {pl.thumbnail && <img src={pl.thumbnail} alt="" className="w-full h-full object-cover" />}
+                              <span className="absolute bottom-1 left-1 px-1 py-[1px] rounded bg-black/80 text-white text-[9.5px] font-tnum font-bold">
+                                {pl.videosCount ? toFaDigits(pl.videosCount) : "لیست"}
+                              </span>
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold text-ink-1 line-clamp-2 group-hover:text-accent transition">{pl.title}</div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {visibleChannelVideos.length > 0 ? (
                     <>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
                         {visibleChannelVideos.map((v) => renderCard(v))}
                       </div>
                       <InfiniteScrollSentinel
-                        hasMore={channelSearchResults === null && Boolean(channelData.videosContinuation)}
+                        hasMore={channelSearchResults === null ? Boolean(channelData.videosContinuation) : Boolean(channelSearchContinuation)}
                         loading={loadingMoreChannel}
                         label="بارگذاری ویدیوهای بیشتر این کانال"
                         onLoadMore={loadMoreChannelItems}
@@ -5446,7 +5610,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                     <span>کانال‌ها</span>
                   </h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {searchChannels.slice(0, 6).map((ch) => {
+                    {searchChannels.map((ch) => {
                       const subbed = isSubscribed(ch.channelId);
                       return (
                         <div
@@ -5507,7 +5671,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                     <span>پلی‌لیست‌های یوتیوب</span>
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                    {searchPlaylists.slice(0, 8).map((pl) => {
+                    {searchPlaylists.map((pl) => {
                       const saved = isPlaylistSaved(pl.playlistId);
                       const plBidi = getBidiTextClasses(pl.title);
                       return (
@@ -5765,14 +5929,6 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                       onLoadMore={loadMoreHomeFeed}
                     />
                   )}
-                  {page === "search" && (
-                    <InfiniteScrollSentinel
-                      hasMore={Boolean(searchContinuation)}
-                      loading={loadingMoreSearch}
-                      label="بارگذاری نتایج بیشتر"
-                      onLoadMore={loadMoreSearchItems}
-                    />
-                  )}
                 </>
               ) : (
                 (page === "home" || (searchChannels.length === 0 && searchPlaylists.length === 0)) && (
@@ -5805,6 +5961,14 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                   </div>
                 )
               ))}
+              {page === "search" && (
+                <InfiniteScrollSentinel
+                  hasMore={Boolean(searchContinuation)}
+                  loading={loadingMoreSearch}
+                  label="بارگذاری نتایج بیشتر (ویدیوها، پلی‌لیست‌ها و کانال‌ها)"
+                  onLoadMore={loadMoreSearchItems}
+                />
+              )}
             </>
           )}
         </section>
@@ -5828,6 +5992,8 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                         "relative flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface border shrink-0 transition",
                         sub.hasNewContent
                           ? "border-red-500/60 ring-1 ring-red-500/25 hover:border-red-500"
+                          : sub.pinned
+                          ? "border-[#E5BC5E]/45 hover:border-[#E5BC5E]"
                           : "border-line hover:border-line-strong"
                       )}
                     >
@@ -5838,6 +6004,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                           sub.name.charAt(0).toUpperCase()
                         )}
                       </span>
+                      {sub.pinned && <Pin className="w-3 h-3 text-[#E5BC5E] shrink-0" />}
                       <span className="text-xs font-bold text-ink-1">{sub.name}</span>
                       {sub.hasNewContent && (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9.5px] font-bold">
@@ -5862,6 +6029,32 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                   )}
                   <button
                     type="button"
+                    onClick={() => {
+                      if (!subsPriorityOpen) {
+                        subsOrderBeforeEditRef.current = data.youtubeSubscriptions.slice(0, 24).map((s) => s.channelId).join(",");
+                        setSubsPrioritySearch("");
+                        setRankDraftMap({});
+                        setSubsPriorityOpen(true);
+                      } else {
+                        setSubsPriorityOpen(false);
+                        const afterSig = data.youtubeSubscriptions.slice(0, 24).map((s) => s.channelId).join(",");
+                        if (subsOrderBeforeEditRef.current && afterSig !== subsOrderBeforeEditRef.current) {
+                          setSubsRefreshTick((t) => t + 1);
+                        }
+                      }
+                    }}
+                    className={clsx(
+                      "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-bold transition",
+                      subsPriorityOpen
+                        ? "bg-accent text-accent-fg border-accent shadow-xs"
+                        : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
+                    )}
+                  >
+                    <ArrowUpDown className="w-3.5 h-3.5" />
+                    <span>اولویت‌بندی ({toFaDigits(data.youtubeSubscriptions.length)})</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setHideWatched((v) => !v)}
                     className={clsx(
                       "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-bold transition",
@@ -5883,6 +6076,285 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                 </div>
               </div>
 
+              {/* Subscription Priority & Positioning Manager (Drag & Drop + Exact Position # + Pin + Quick Sort!) */}
+              {subsPriorityOpen && (() => {
+                const qLow = subsPrioritySearch.trim().toLowerCase();
+                const indexedSubs = data.youtubeSubscriptions
+                  .map((sub, realIdx) => ({ sub, realIdx }))
+                  .filter(({ sub }) => !qLow || sub.name.toLowerCase().includes(qLow));
+                const totalSubs = data.youtubeSubscriptions.length;
+
+                const commitRankJump = (channelId: string, rawVal: string, currentIdx: number) => {
+                  const norm = rawVal
+                    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+                    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+                    .replace(/[^0-9]/g, "");
+                  setRankDraftMap((prev) => {
+                    const copy = { ...prev };
+                    delete copy[channelId];
+                    return copy;
+                  });
+                  if (!norm) return;
+                  const targetNum = Math.max(1, Math.min(totalSubs, parseInt(norm, 10) || 1));
+                  if (targetNum - 1 !== currentIdx) {
+                    moveYouTubeSubscription(channelId, targetNum - 1);
+                  }
+                };
+
+                return (
+                  <div className="rounded-2xl surface-card border border-line-strong p-4 flex flex-col gap-3.5 shadow-lg">
+                    <div className="flex items-center justify-between gap-2.5 flex-wrap">
+                      <div className="flex flex-col gap-0.5">
+                        <div className="text-sm font-bold text-ink-1 flex items-center gap-2">
+                          <ArrowUpDown className="w-4 h-4 text-accent" />
+                          <span>اولویت‌بندی و جایگاه اشتراک‌ها ({toFaDigits(totalSubs)} کانال)</span>
+                        </div>
+                        <div className="text-[11px] text-ink-3">
+                          کانال‌ها را بکشید و رها کنید، عدد جایگاه را مستقیم وارد کنید یا به بالای لیست سنجاق کنید. ترتیب ویدیوهای اشتراک‌ها و «برای شما» نیز بر همین اساس اولویت می‌گیرد.
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const sorted = [...data.youtubeSubscriptions]
+                              .sort((a, b) => {
+                                const ap = a.pinned ? 0 : 1;
+                                const bp = b.pinned ? 0 : 1;
+                                if (ap !== bp) return ap - bp;
+                                const an = a.hasNewContent ? 0 : 1;
+                                const bn = b.hasNewContent ? 0 : 1;
+                                if (an !== bn) return an - bn;
+                                return (b.latestPublishedAt || 0) - (a.latestPublishedAt || 0);
+                              })
+                              .map((s) => s.channelId);
+                            reorderYouTubeSubscriptions(sorted);
+                            addToast("کانال‌های دارای ویدیوی جدید به بالای لیست منتقل شدند.");
+                          }}
+                          className="h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1 transition"
+                        >
+                          جدیدترین‌ها اول
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const sorted = [...data.youtubeSubscriptions]
+                              .sort((a, b) => {
+                                const ap = a.pinned ? 0 : 1;
+                                const bp = b.pinned ? 0 : 1;
+                                if (ap !== bp) return ap - bp;
+                                return a.name.localeCompare(b.name, "fa");
+                              })
+                              .map((s) => s.channelId);
+                            reorderYouTubeSubscriptions(sorted);
+                            addToast("لیست اشتراک‌ها به‌صورت الفبایی مرتب شد.");
+                          }}
+                          className="h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-[11px] font-bold text-ink-1 transition"
+                        >
+                          مرتب‌سازی الفبایی
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSubsPriorityOpen(false);
+                            const afterSig = data.youtubeSubscriptions.slice(0, 24).map((s) => s.channelId).join(",");
+                            if (subsOrderBeforeEditRef.current && afterSig !== subsOrderBeforeEditRef.current) {
+                              setSubsRefreshTick((t) => t + 1);
+                            }
+                          }}
+                          className="h-8 px-3.5 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold inline-flex items-center gap-1.5 transition"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>تایید و بستن</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-ink-3 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={subsPrioritySearch}
+                        onChange={(e) => setSubsPrioritySearch(e.target.value)}
+                        placeholder="جستجوی سریع کانال برای تغییر جایگاه..."
+                        className="sb-field-sm pr-9 pl-8 w-full"
+                      />
+                      {subsPrioritySearch && (
+                        <button
+                          type="button"
+                          onClick={() => setSubsPrioritySearch("")}
+                          className="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3 hover:text-ink-1"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-col gap-1.5 max-h-[380px] overflow-y-auto pr-0.5">
+                      {indexedSubs.map(({ sub, realIdx }) => {
+                        const isDragging = draggedSubId === sub.channelId;
+                        const isDragOver = dragOverSubId === sub.channelId && draggedSubId !== sub.channelId;
+                        const draftVal = rankDraftMap[sub.channelId];
+                        return (
+                          <div
+                            key={sub.channelId}
+                            draggable={!qLow}
+                            onDragStart={(e) => {
+                              setDraggedSubId(sub.channelId);
+                              e.dataTransfer.effectAllowed = "move";
+                              try { e.dataTransfer.setData("text/plain", sub.channelId); } catch {}
+                            }}
+                            onDragOver={(e) => {
+                              if (!draggedSubId || draggedSubId === sub.channelId) return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = "move";
+                              if (dragOverSubId !== sub.channelId) setDragOverSubId(sub.channelId);
+                            }}
+                            onDragLeave={() => {
+                              if (dragOverSubId === sub.channelId) setDragOverSubId(null);
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const srcId = draggedSubId || e.dataTransfer.getData("text/plain");
+                              setDraggedSubId(null);
+                              setDragOverSubId(null);
+                              if (srcId && srcId !== sub.channelId) {
+                                moveYouTubeSubscription(srcId, realIdx);
+                              }
+                            }}
+                            onDragEnd={() => {
+                              setDraggedSubId(null);
+                              setDragOverSubId(null);
+                            }}
+                            className={clsx(
+                              "flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl border transition",
+                              isDragOver
+                                ? "bg-accent-soft/80 border-accent ring-1 ring-accent/40"
+                                : sub.pinned
+                                ? "bg-surface-2/70 border-[#E5BC5E]/35"
+                                : "bg-app/75 border-line hover:border-line-strong",
+                              isDragging && "opacity-45 scale-[0.99]"
+                            )}
+                          >
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              <span
+                                title={qLow ? "برای کشیدن، فیلتر جستجو را پاک کنید" : "بکشید و رها کنید"}
+                                className={clsx(
+                                  "text-ink-3 shrink-0",
+                                  qLow ? "opacity-25" : "cursor-grab active:cursor-grabbing hover:text-ink-1"
+                                )}
+                              >
+                                <GripVertical className="w-4 h-4" />
+                              </span>
+
+                              {/* Editable Exact Rank Input (#1 .. #N) */}
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                dir="ltr"
+                                aria-label={`جایگاه کانال ${sub.name}`}
+                                title="عدد جایگاه جدید را بنویسید و Enter بزنید"
+                                value={draftVal !== undefined ? draftVal : String(realIdx + 1)}
+                                onFocus={(e) => {
+                                  setRankDraftMap((prev) => ({ ...prev, [sub.channelId]: String(realIdx + 1) }));
+                                  e.currentTarget.select();
+                                }}
+                                onChange={(e) => {
+                                  setRankDraftMap((prev) => ({ ...prev, [sub.channelId]: e.target.value }));
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.currentTarget.blur();
+                                  } else if (e.key === "Escape") {
+                                    setRankDraftMap((prev) => {
+                                      const copy = { ...prev };
+                                      delete copy[sub.channelId];
+                                      return copy;
+                                    });
+                                    e.currentTarget.blur();
+                                  }
+                                }}
+                                onBlur={(e) => commitRankJump(sub.channelId, e.target.value, realIdx)}
+                                className="w-10 h-7 rounded-lg bg-surface border border-line focus:border-accent text-center text-[11.5px] font-en font-bold tabular-nums text-ink-1 outline-none shrink-0"
+                              />
+
+                              <button
+                                type="button"
+                                onClick={() => openChannel(sub.channelId, true)}
+                                className="flex items-center gap-2 min-w-0 flex-1 text-right group"
+                              >
+                                <span className="w-7 h-7 rounded-full bg-surface-2 overflow-hidden flex items-center justify-center text-[11px] font-bold shrink-0">
+                                  {sub.avatar ? (
+                                    <img src={sub.avatar} alt="" className="w-full h-full object-cover" />
+                                  ) : (
+                                    sub.name.charAt(0).toUpperCase()
+                                  )}
+                                </span>
+                                <span className="text-xs font-bold text-ink-1 group-hover:text-accent truncate transition">
+                                  {sub.name}
+                                </span>
+                                {sub.hasNewContent && (
+                                  <span className="px-1.5 py-0.5 rounded-full bg-red-600/90 text-white text-[9px] font-bold shrink-0">
+                                    جدید
+                                  </span>
+                                )}
+                              </button>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                title={sub.pinned ? "برداشتن سنجاق" : "سنجاق به بالای لیست"}
+                                onClick={() => toggleYouTubeSubscriptionPin(sub.channelId)}
+                                className={clsx(
+                                  "w-7 h-7 rounded-lg border inline-flex items-center justify-center transition",
+                                  sub.pinned
+                                    ? "bg-[#E5BC5E]/20 border-[#E5BC5E]/50 text-[#E5BC5E]"
+                                    : "bg-surface border-line text-ink-3 hover:text-ink-1 hover:bg-surface-2"
+                                )}
+                              >
+                                <Pin className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title="انتقال به نفر اول (جایگاه ۱)"
+                                disabled={realIdx === 0}
+                                onClick={() => moveYouTubeSubscription(sub.channelId, 0)}
+                                className="w-7 h-7 rounded-lg bg-surface border border-line text-ink-2 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none transition"
+                              >
+                                <ChevronsUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title="یک رتبه بالاتر"
+                                disabled={realIdx === 0}
+                                onClick={() => moveYouTubeSubscription(sub.channelId, realIdx - 1)}
+                                className="w-7 h-7 rounded-lg bg-surface border border-line text-ink-2 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none transition"
+                              >
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title="یک رتبه پایین‌تر"
+                                disabled={realIdx >= totalSubs - 1}
+                                onClick={() => moveYouTubeSubscription(sub.channelId, realIdx + 1)}
+                                className="w-7 h-7 rounded-lg bg-surface border border-line text-ink-2 hover:text-ink-1 hover:bg-surface-2 inline-flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none transition"
+                              >
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {indexedSubs.length === 0 && (
+                        <div className="py-6 text-center text-xs text-ink-3">کانالی با این نام در اشتراک‌های شما پیدا نشد.</div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {loadingSubs ? (
                 <div className="py-12 flex items-center justify-center gap-2 text-xs text-ink-3">
                   <Loader2 className="w-5 h-5 animate-spin text-accent" />
@@ -5894,7 +6366,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                     {visibleSubsFeed.map((v) => renderCard(v))}
                   </div>
                   <InfiniteScrollSentinel
-                    hasMore={subsContMap.length > 0}
+                    hasMore={subsNextOffset < data.youtubeSubscriptions.length || subsContMap.length > 0}
                     loading={loadingMoreSubs}
                     label="بارگذاری ویدیوهای بیشتر اشتراک‌ها"
                     onLoadMore={loadMoreSubscriptionsFeed}
@@ -6222,7 +6694,6 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
 
                 {visibleDiscoveredPlaylists
                   .filter((dp) => !visibleHomeMixes.some((m) => m.playlistId === dp.playlistId))
-                  .slice(0, 8)
                   .map((dp) => {
                     const dpBidi = getBidiTextClasses(dp.title);
                     return (

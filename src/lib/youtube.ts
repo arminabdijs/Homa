@@ -429,10 +429,10 @@ export async function fetchYouTubeOAuthSync(
   const likedVideos: YouTubeVideoCard[] = [];
   let apiError = "";
 
-  // 1. Fetch ALL Subscriptions (up to 3 pages = 150 channels)
+  // 1. Fetch ALL Subscriptions (up to 12 pages = 600 channels)
   try {
     let pageToken = "";
-    for (let page = 0; page < 3; page++) {
+    for (let page = 0; page < 12; page++) {
       const qs = new URLSearchParams({
         part: "snippet",
         mine: "true",
@@ -472,10 +472,10 @@ export async function fetchYouTubeOAuthSync(
     }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
-  // 2. Fetch ALL User Playlists (public, unlisted & private — up to 2 pages = 100 playlists!)
+  // 2. Fetch ALL User Playlists (public, unlisted & private — up to 10 pages = 500 playlists!)
   try {
     let pageToken = "";
-    for (let page = 0; page < 2; page++) {
+    for (let page = 0; page < 10; page++) {
       const qs = new URLSearchParams({
         part: "snippet,contentDetails",
         mine: "true",
@@ -515,10 +515,10 @@ export async function fetchYouTubeOAuthSync(
     }
   } catch (e) { if (!apiError) apiError = e instanceof Error ? e.message : String(e); }
 
-  // 3. Fetch User's Liked Videos (up to 3 pages = 150 videos, marked as watched since user liked them on YouTube!)
+  // 3. Fetch User's Liked Videos (up to 10 pages = 500 videos, marked as watched since user liked them on YouTube!)
   try {
     let pageToken = "";
-    for (let page = 0; page < 3; page++) {
+    for (let page = 0; page < 10; page++) {
       const qs = new URLSearchParams({
         part: "snippet,contentDetails,statistics",
         myRating: "like",
@@ -596,166 +596,59 @@ export async function fetchYouTubeOAuthPlaylistItems(
   userProxyUrl?: string
 ): Promise<MediaItem[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
+  const out: MediaItem[] = [];
+  const seen = new Set<string>();
   try {
-    const qs = new URLSearchParams({
-      part: "snippet,contentDetails",
-      playlistId,
-      maxResults: "50",
-    });
-    const d = await ytOAuthFetch<{
-      items?: Array<{
-        snippet?: {
-          title?: string;
-          videoOwnerChannelTitle?: string;
-          videoOwnerChannelId?: string;
-          resourceId?: { videoId?: string };
-        };
-      }>;
-    }>(`playlistItems?${qs.toString()}`, accessToken, userProxyUrl);
+    let pageToken = "";
+    for (let pg = 0; pg < 10; pg++) {
+      const qs = new URLSearchParams({
+        part: "snippet,contentDetails",
+        playlistId,
+        maxResults: "50",
+        ...(pageToken ? { pageToken } : {}),
+      });
+      const d = await ytOAuthFetch<{
+        nextPageToken?: string;
+        items?: Array<{
+          snippet?: {
+            title?: string;
+            videoOwnerChannelTitle?: string;
+            videoOwnerChannelId?: string;
+            resourceId?: { videoId?: string };
+          };
+          contentDetails?: { videoId?: string };
+        }>;
+      }>(`playlistItems?${qs.toString()}`, accessToken, userProxyUrl);
 
-    const out: MediaItem[] = [];
-    for (const it of d.items || []) {
-      const vid = it.snippet?.resourceId?.videoId;
-      if (!vid || vid.length !== 11) continue;
-      out.push(
-        videoCardToMediaItem(
-          {
-            type: "video",
-            videoId: vid,
-            title: it.snippet?.title || "ویدیو",
-            channel: it.snippet?.videoOwnerChannelTitle || "",
-            channelId: it.snippet?.videoOwnerChannelId || "",
-            durationSec: 0,
-            thumbnail: getThumbnailUrl(vid, proxy, false),
-          },
-          proxy,
-          playlistId
-        )
-      );
+      for (const it of d.items || []) {
+        const vid = it.contentDetails?.videoId || it.snippet?.resourceId?.videoId || "";
+        const title = it.snippet?.title || "";
+        if (!vid || vid.length !== 11 || seen.has(vid) || title === "Deleted video" || title === "Private video") continue;
+        seen.add(vid);
+        out.push(
+          videoCardToMediaItem(
+            {
+              type: "video",
+              videoId: vid,
+              title: title || "ویدیو",
+              channel: it.snippet?.videoOwnerChannelTitle || "",
+              channelId: it.snippet?.videoOwnerChannelId || "",
+              durationSec: 0,
+              thumbnail: getThumbnailUrl(vid, proxy, false),
+            },
+            proxy,
+            playlistId
+          )
+        );
+      }
+      if (!d.nextPageToken) break;
+      pageToken = d.nextPageToken;
     }
     return out;
   } catch {
-    return [];
+    return out;
   }
 }
-
-async function sendYouTubeOAuthAction(
-  accessToken: string,
-  payload: YouTubeWriteActionPayload,
-  userProxyUrl?: string
-): Promise<{ ok: boolean; playlistId?: string }> {
-  try {
-    if (payload.action === "like" || payload.action === "unlike") {
-      const rating = payload.action === "like" ? "like" : "none";
-      await ytOAuthFetch(
-        `videos/rate?id=${encodeURIComponent(payload.videoId)}&rating=${rating}`,
-        accessToken,
-        userProxyUrl,
-        { method: "POST" }
-      );
-      return { ok: true };
-    }
-    if (payload.action === "subscribe") {
-      await ytOAuthFetch("subscriptions?part=snippet", accessToken, userProxyUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          snippet: { resourceId: { kind: "youtube#channel", channelId: payload.channelId } },
-        }),
-      });
-      return { ok: true };
-    }
-    if (payload.action === "unsubscribe") {
-      const list = await ytOAuthFetch<{ items?: Array<{ id?: string }> }>(
-        `subscriptions?part=id&mine=true&forChannelId=${encodeURIComponent(payload.channelId)}`,
-        accessToken,
-        userProxyUrl
-      );
-      const subId = list.items?.[0]?.id;
-      if (subId) {
-        await ytOAuthFetch(`subscriptions?id=${encodeURIComponent(subId)}`, accessToken, userProxyUrl, {
-          method: "DELETE",
-        });
-        return { ok: true };
-      }
-      return { ok: false };
-    }
-    if (payload.action === "playlist_add") {
-      await ytOAuthFetch("playlistItems?part=snippet", accessToken, userProxyUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          snippet: {
-            playlistId: payload.playlistId,
-            resourceId: { kind: "youtube#video", videoId: payload.videoId },
-          },
-        }),
-      });
-      return { ok: true };
-    }
-    if (payload.action === "playlist_create") {
-      const created = await ytOAuthFetch<{ id?: string }>("playlists?part=snippet,status", accessToken, userProxyUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          snippet: { title: payload.title },
-          status: { privacyStatus: (payload.privacy || "PRIVATE").toLowerCase() },
-        }),
-      });
-      const newPid = created.id || "";
-      if (newPid && payload.videoIds?.length) {
-        for (const vid of payload.videoIds.slice(0, 20)) {
-          await ytOAuthFetch("playlistItems?part=snippet", accessToken, userProxyUrl, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              snippet: { playlistId: newPid, resourceId: { kind: "youtube#video", videoId: vid } },
-            }),
-          }).catch(() => {});
-        }
-      }
-      return { ok: Boolean(newPid), playlistId: newPid };
-    }
-  } catch {}
-  return { ok: false };
-}
-
-const inflightJsonMap = new Map<string, Promise<unknown>>();
-
-async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T> {
-  const existing = inflightJsonMap.get(url);
-  if (existing) return existing as Promise<T>;
-
-  const reqPromise = (async () => {
-    const ctrl = new AbortController();
-    const id = window.setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      // Pure header-free GET -> CORS Simple Request (ZERO OPTIONS preflight -> 2x faster TTFB!)
-      const res = await fetch(url, { signal: ctrl.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return (await res.json()) as T;
-    } finally {
-      window.clearTimeout(id);
-      inflightJsonMap.delete(url);
-    }
-  })();
-
-  inflightJsonMap.set(url, reqPromise);
-  return reqPromise;
-}
-
-function extractVideoIdFromPipedUrl(urlPath?: string): string {
-  if (!urlPath) return "";
-  const m = urlPath.match(/[?&]v=([a-zA-Z0-9_-]{11})/) || urlPath.match(/\/([a-zA-Z0-9_-]{11})$/);
-  return m ? m[1] : "";
-}
-
-function extractChannelIdFromUrl(urlPath?: string): string {
-  if (!urlPath) return "";
-  const m = urlPath.match(/\/channel\/([a-zA-Z0-9_-]+)/);
-  return m ? m[1] : "";
-}
-
 
 export function formatVideosCountFa(raw?: string): string {
   const s = String(raw || "").trim();
@@ -1991,7 +1884,7 @@ export async function fetchSubscriptionsBatchFeed(
   bypassCache = false
 ): Promise<YouTubeVideoCard[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const clean = Array.from(new Set(channelIds.filter((c) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(c)))).sort().slice(0, 12);
+  const clean = Array.from(new Set(channelIds.filter((c) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(c)))).sort().slice(0, 24);
   if (!proxy || !clean.length) return [];
   const ck = `subsfeed:${clean.join(",")}:${proxy}`;
   if (!bypassCache) {
@@ -2525,29 +2418,39 @@ export async function fetchYouTubeChannel(
 export async function fetchYouTubePlaylistItems(
   playlistId: string,
   userProxyUrl?: string,
-  startVideoId?: string
-): Promise<{ title: string; channel?: string; isMix?: boolean; items: MediaItem[] } | null> {
+  startVideoId?: string,
+  continuation?: string
+): Promise<{ title: string; channel?: string; isMix?: boolean; items: MediaItem[]; continuation?: string } | null> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const sv = (startVideoId || "").trim();
-  const ck = `playlist:${playlistId}:${sv}:${proxy}`;
-  const cached = cacheGet<{ title: string; channel?: string; isMix?: boolean; items: MediaItem[] }>(ck);
+  const cont = (continuation || "").trim();
+  const isOAuthCont = cont.startsWith("oauth:");
+  const ck = `playlist:${playlistId}:${sv}:${cont.slice(-18)}:${proxy}`;
+  const cached = cacheGet<{ title: string; channel?: string; isMix?: boolean; items: MediaItem[]; continuation?: string }>(ck);
   if (cached && cached.items.length > 0) return cached;
 
   const now = Date.now();
 
-  // 1. FAST PATH FIRST (~250ms): Cloudflare Worker v6.8.0 parallel race (InnerTube browse + next + RSS + Invidious)
-  if (proxy) {
+  // 1. FAST PATH FIRST (~250ms): Cloudflare Worker parallel race + full continuation pagination (100, 200, 500, 1000+ videos!)
+  if (proxy && !isOAuthCont) {
     try {
-      const qs = sv ? `?v=${encodeURIComponent(sv)}` : "";
-      const d = await fetchJsonTimeout<{ title?: string; channel?: string; isMix?: boolean; items?: YouTubeVideoCard[] }>(
-        `${proxy}/api/playlists/${encodeURIComponent(playlistId)}${qs}`,
-        7500
-      );
+      const qsObj = new URLSearchParams();
+      if (sv) qsObj.set("v", sv);
+      if (cont) qsObj.set("continuation", cont);
+      const qsStr = qsObj.toString() ? `?${qsObj.toString()}` : "";
+      const d = await fetchJsonTimeout<{
+        title?: string;
+        channel?: string;
+        isMix?: boolean;
+        items?: YouTubeVideoCard[];
+        continuation?: string;
+      }>(`${proxy}/api/playlists/${encodeURIComponent(playlistId)}${qsStr}`, 7500);
       if (Array.isArray(d?.items) && d.items.length > 0) {
         const res = {
           title: d.title || "پلی‌لیست یوتیوب",
           channel: d.channel,
           isMix: Boolean(d.isMix),
+          continuation: d.continuation || "",
           items: d.items.map((x) => ({
             id: uid("mi"),
             kind: "youtube" as const,
@@ -2568,14 +2471,15 @@ export async function fetchYouTubePlaylistItems(
     } catch {}
   }
 
-  // 2. Fallback for PRIVATE personal playlists via Official YouTube Data API v3 OAuth
+  // 2. Fallback for PRIVATE personal playlists via Official YouTube Data API v3 OAuth (up to 5 pages = 250 per chunk + continuation!)
   if (!playlistId.startsWith("RD")) {
     try {
       const oauthTok = await getYouTubeAccessToken(false).catch(() => null);
       if (oauthTok) {
         const oauthItems: MediaItem[] = [];
-        let pageToken = "";
-        for (let pg = 0; pg < 2; pg++) {
+        const seen = new Set<string>();
+        let pageToken = isOAuthCont ? cont.slice(6) : "";
+        for (let pg = 0; pg < 5; pg++) {
           const qs = new URLSearchParams({
             part: "snippet,contentDetails",
             playlistId,
@@ -2598,7 +2502,8 @@ export async function fetchYouTubePlaylistItems(
           for (const it of d.items || []) {
             const vid = it.contentDetails?.videoId || it.snippet?.resourceId?.videoId || "";
             const title = it.snippet?.title || "";
-            if (!vid || vid.length !== 11 || title === "Deleted video" || title === "Private video") continue;
+            if (!vid || vid.length !== 11 || seen.has(vid) || title === "Deleted video" || title === "Private video") continue;
+            seen.add(vid);
             oauthItems.push({
               id: uid("mi"),
               kind: "youtube",
@@ -2612,11 +2517,16 @@ export async function fetchYouTubePlaylistItems(
               updatedAt: now,
             });
           }
-          if (!d.nextPageToken) break;
-          pageToken = d.nextPageToken;
+          pageToken = d.nextPageToken || "";
+          if (!pageToken) break;
         }
         if (oauthItems.length > 0) {
-          const res = { title: "پلی‌لیست یوتیوب", isMix: false, items: oauthItems };
+          const res = {
+            title: "پلی‌لیست یوتیوب",
+            isMix: false,
+            items: oauthItems,
+            continuation: pageToken ? `oauth:${pageToken}` : "",
+          };
           cacheSet(ck, res, 5 * 60 * 1000);
           return res;
         }
