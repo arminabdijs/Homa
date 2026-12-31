@@ -610,6 +610,9 @@
 
         bootIframe();
         syncIcons();
+        setTimeout(function () {
+          curtain.classList.add("hidden");
+        }, 3500);
         syncProgressUI();
 
         iframe.addEventListener("load", handshake);

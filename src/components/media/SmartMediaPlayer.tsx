@@ -18,7 +18,9 @@ import {
   Maximize2,
   Minimize,
   Minimize2,
+  Minus,
   Pause,
+  Plus,
   PictureInPicture2,
   Play,
   RefreshCw,
@@ -957,6 +959,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return 412;
     }
   });
+  const pendingNativePipRef = useRef<boolean>(false);
+  const stepInAppPipSize = (delta: number) => {
+    const presets = [320, 420, 560, 720];
+    setPipWidth((cur) => {
+      let bestIdx = 1;
+      let minD = 99999;
+      presets.forEach((p, idx) => {
+        const d = Math.abs(p - cur);
+        if (d < minD) { minD = d; bestIdx = idx; }
+      });
+      const nextIdx = Math.max(0, Math.min(presets.length - 1, bestIdx + (delta > 0 ? 1 : -1)));
+      const maxW = typeof window !== "undefined" ? Math.min(740, window.innerWidth - 24) : 720;
+      const nextW = Math.min(maxW, presets[nextIdx]);
+      try { localStorage.setItem("homa_inapp_pip_w_v1", String(nextW)); } catch {}
+      return nextW;
+    });
+  };
   const handlePipResizeStart = (e: React.PointerEvent) => {
     if (!floatingPip || effectiveFullscreen) return;
     e.stopPropagation();
@@ -3633,12 +3652,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
 
   // =========================================================================
-  // TRUE OS-LEVEL ALWAYS-ON-TOP RESIZABLE HOMA PiP (floats over ALL browser tabs & ALL desktop programs!)
-  // Priority 1: Native OS `<video>` PiP when our 0-ad native `<video>` player is active (ZERO top bar, freely resizable, always-on-top over every app!)
-  // Priority 2: Document Picture-in-Picture (`window.documentPictureInPicture`) for Embed (ALWAYS-ON-TOP over every app & tab, natively resizable + `+`/`−` buttons!)
-  // Priority 3: Resizable & Draggable In-App Floating Homa PiP fallback on Firefox / Safari / Mobile!
-  const handleInstantPiP = async () => {
-    // Toggle off if OS Document PiP is currently open
+  // Helper: Optional OS Document PiP over other desktop apps (used ONLY when explicitly requested via button in Floating PiP!)
+  const openOsDocumentPip = async () => {
+    const startSec = Math.floor(getCurrentSec());
+    const startDur = getDurationSec();
+
     if (pipWindowRef.current && !pipWindowRef.current.closed) {
       pipWindowRef.current.close();
       pipWindowRef.current = null;
@@ -3646,60 +3664,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
 
-    // Toggle off if Native OS Video PiP is currently open
-    if (document.pictureInPictureElement) {
-      try {
-        await document.exitPictureInPicture();
-      } catch {}
-      setPipActive(false);
-      return;
-    }
-
-    // Priority 1: Native OS Picture-in-Picture on `<video>` (0-ad, ZERO origin bar, freely resizable, always-on-top over ALL apps!)
-    if (videoRef.current && document.pictureInPictureEnabled && !useOfficialEmbed) {
-      try {
-        if ("mediaSession" in navigator) {
-          try {
-            navigator.mediaSession.metadata = new MediaMetadata({
-              title: item.title || "هَما",
-              artist: item.channel || "هَما",
-              artwork: posterThumb ? [{ src: posterThumb, sizes: "480x360", type: "image/jpeg" }] : [],
-            });
-            navigator.mediaSession.setActionHandler("previoustrack", () => {
-              if (onPrevRef.current) onPrevRef.current();
-              else playPrevMedia();
-            });
-            navigator.mediaSession.setActionHandler("nexttrack", () => {
-              if (onNextRef.current) onNextRef.current();
-              else playNextMedia();
-            });
-            navigator.mediaSession.setActionHandler("play", () => {
-              videoRef.current?.play().catch(() => {});
-            });
-            navigator.mediaSession.setActionHandler("pause", () => {
-              videoRef.current?.pause();
-            });
-          } catch {}
-        }
-        await videoRef.current.requestPictureInPicture();
-        setPipActive(true);
-        videoRef.current.addEventListener("leavepictureinpicture", () => setPipActive(false), { once: true });
-        return;
-      } catch {}
-    }
-
-    const startSec = Math.floor(getCurrentSec());
-    const startDur = getDurationSec();
-
-    // Priority 2: OS-Level Always-on-Top Resizable Document Picture-in-Picture (floats over ALL other apps & tabs!)
     if (window.documentPictureInPicture?.requestWindow && item.videoId) {
       try {
-        if (effectiveFullscreen) {
-          await toggleContainerFullscreen();
-        }
-        if (floatingPip) {
-          onCloseFloatingPip?.();
-        }
+        if (effectiveFullscreen) await toggleContainerFullscreen();
+        if (floatingPip) onCloseFloatingPip?.();
 
         const SIZE_PRESETS: Array<[number, number]> = [
           [320, 180],
@@ -3740,7 +3708,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         let lastPipDur = startDur;
         let lastPipSave = 0;
 
-        // Persist user's manually dragged PiP window size!
         const onPipResize = () => {
           const w = Math.round(pipWin.innerWidth || 0);
           const h = Math.round(pipWin.innerHeight || 0);
@@ -3831,15 +3798,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     }
 
-    // Priority 3 (Fallback on Firefox / Safari / Mobile): Resizable & Draggable In-App Floating Homa PiP
-    if (onToggleFloatingPip) {
-      if (effectiveFullscreen) {
-        await toggleContainerFullscreen();
-      }
-      onToggleFloatingPip();
-      return;
-    }
-
     if (item.videoId) {
       sendYtCommand("pauseVideo");
       window.open(
@@ -3848,6 +3806,95 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         "popup=yes,width=440,height=248,resizable=yes"
       );
     }
+  };
+
+  // ZERO-TOP-BAR ROUNDED RESIZABLE HOMA PiP:
+  // 1) Native OS `<video>` PiP when playing (or pre-warmed!) direct `<video>` stream -> ZERO top bar, rounded corners,
+  //    freely resizable, ALWAYS-ON-TOP over ALL desktop programs & browser tabs, with Prev/Next via MediaSession!
+  // 2) Borderless Rounded (16px) Resizable & Draggable Homa Floating PiP -> ZERO `arminabdijs.github.io` top bar,
+  //    crisp 16px border-radius on all 4 corners, drag-resizable + `−`/`+` size buttons, floats across ALL Homa tabs
+  //    (with optional 1-click button to pop out over other OS apps if needed)!
+  const handleInstantPiP = async () => {
+    if (pipWindowRef.current && !pipWindowRef.current.closed) {
+      pipWindowRef.current.close();
+      pipWindowRef.current = null;
+      setPipActive(false);
+      return;
+    }
+
+    if (document.pictureInPictureElement) {
+      try { await document.exitPictureInPicture(); } catch {}
+      setPipActive(false);
+      return;
+    }
+
+    // Priority 1A: Already playing native `<video>` -> Frameless Rounded Always-On-Top OS Video PiP (ZERO top bar!)
+    if (videoRef.current && document.pictureInPictureEnabled && !useOfficialEmbed) {
+      try {
+        if ("mediaSession" in navigator) {
+          try {
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: item.title || "هَما",
+              artist: item.channel || "هَما",
+              artwork: posterThumb ? [{ src: posterThumb, sizes: "480x360", type: "image/jpeg" }] : [],
+            });
+            navigator.mediaSession.setActionHandler("previoustrack", () => {
+              if (onPrevRef.current) onPrevRef.current();
+              else playPrevMedia();
+            });
+            navigator.mediaSession.setActionHandler("nexttrack", () => {
+              if (onNextRef.current) onNextRef.current();
+              else playNextMedia();
+            });
+            navigator.mediaSession.setActionHandler("play", () => { videoRef.current?.play().catch(() => {}); });
+            navigator.mediaSession.setActionHandler("pause", () => { videoRef.current?.pause(); });
+          } catch {}
+        }
+        await videoRef.current.requestPictureInPicture();
+        setPipActive(true);
+        videoRef.current.addEventListener("leavepictureinpicture", () => setPipActive(false), { once: true });
+        return;
+      } catch {}
+    }
+
+    // Priority 1B: Currently on YouTube iframe BUT warm ad-free direct stream is ALREADY in RAM ->
+    // Promote seamlessly to `<video>` & open Frameless Rounded Always-On-Top OS Video PiP (ZERO top bar!)
+    if (useOfficialEmbed && item.videoId && document.pictureInPictureEnabled) {
+      const localC = _adFreeStreamCache.get(item.videoId);
+      const warmStream =
+        (silentAdStreamRef.current && silentAdStreamRef.current.videoId === item.videoId ? silentAdStreamRef.current : null) ||
+        (localC && localC.exp > Date.now() ? localC.stream : null) ||
+        getCachedAdFreeStream(item.videoId, ytProxyUrl);
+      if (warmStream && (warmStream.hlsUrl || warmStream.videoUrl)) {
+        const startSec = Math.floor(getCurrentSec());
+        resumeStartRef.current = startSec;
+        silentAdStreamRef.current = warmStream;
+        pendingNativePipRef.current = true;
+        sendYtCommand("pauseVideo");
+        setForceRelayForVid(item.videoId);
+        // Safety fallback: if `<video>` doesn't open OS PiP within 2.5s, fall cleanly to Borderless Rounded Floating PiP
+        window.setTimeout(() => {
+          if (pendingNativePipRef.current) {
+            pendingNativePipRef.current = false;
+            if (!document.pictureInPictureElement && onToggleFloatingPip && !floatingPip) {
+              onToggleFloatingPip();
+            }
+          }
+        }, 2500);
+        return;
+      }
+    }
+
+    // Priority 2: Borderless Rounded (16px) Resizable & Draggable Homa Floating PiP (ZERO `arminabdijs.github.io` top bar!)
+    if (onToggleFloatingPip) {
+      if (effectiveFullscreen) {
+        await toggleContainerFullscreen();
+      }
+      onToggleFloatingPip();
+      return;
+    }
+
+    await openOsDocumentPip();
   };
 
   // 100% Madar Custom Subtitle Overlay Toggle (NEVER loads YouTube's built-in captions!)
@@ -4672,8 +4719,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               onPointerUp={handleStagePointerUp}
               onPointerCancel={handleStagePointerUp}
               onLoadedMetadata={(e) => {
-                if (resumeStartRef.current > 2 && e.currentTarget.currentTime < 2) {
-                  try { e.currentTarget.currentTime = resumeStartRef.current; } catch {}
+                const el = e.currentTarget;
+                if (resumeStartRef.current > 2 && el.currentTime < 2) {
+                  try { el.currentTime = resumeStartRef.current; } catch {}
+                }
+                if (pendingNativePipRef.current && document.pictureInPictureEnabled && !document.pictureInPictureElement) {
+                  pendingNativePipRef.current = false;
+                  el.requestPictureInPicture()
+                    .then(() => {
+                      setPipActive(true);
+                      el.addEventListener("leavepictureinpicture", () => setPipActive(false), { once: true });
+                    })
+                    .catch(() => {
+                      if (onToggleFloatingPip && !floatingPip) onToggleFloatingPip();
+                    });
                 }
               }}
               muted={muted}
@@ -5784,12 +5843,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
          ========================================================= */}
       {floatingPip && !effectiveFullscreen && !adPassThrough && !embedErrorCode && !errorMsg && (
         <>
-          {/* Corner Drag-Resize Handle for In-App Floating PiP */}
+          {/* Corner Drag-Resize Handle for Borderless Rounded Homa Floating PiP */}
           <div
             onPointerDown={handlePipResizeStart}
-            title="تغییر اندازه پنجره"
-            className="absolute top-0 right-0 z-40 w-4 h-4 cursor-nesw-resize"
-          />
+            aria-label="کشیدن برای تغییر اندازه"
+            className="absolute top-0 right-0 z-40 w-5 h-5 cursor-nesw-resize flex items-start justify-end p-1 opacity-0 group-hover/pip:opacity-100 transition-opacity"
+          >
+            <span className="w-2 h-2 border-t-2 border-r-2 border-white/70 rounded-tr-[3px]" />
+          </div>
           {/* Subtle dim mask when paused inside floating PiP so YouTube pause shelf stays 100% hidden */}
           {useOfficialEmbed && hasRealVideoStarted && (!mpPlaying || ytPlayerState === 0) && (
             <div className="pointer-events-none absolute inset-0 z-25 bg-[#07080c]/72 backdrop-blur-[4px] transition-opacity" />
@@ -5802,14 +5863,50 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               hudVisible || !mpPlaying ? "opacity-100" : "opacity-0 group-hover/pip:opacity-100"
             )}
           >
-            {/* Top Row: Clean Truncated Title + Expand (⤢) + Close (×) directly on video */}
-            <div dir="rtl" className="flex items-center justify-between gap-2 min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0 max-w-[72%] px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/12 pointer-events-auto overflow-hidden">
+            {/* Top Row: Clean Truncated Title + Resize (− / +) + OS Popout + Expand (⤢) + Close (×) directly on video */}
+            <div dir="rtl" className="flex items-center justify-between gap-1.5 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1 max-w-[52%] px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/12 pointer-events-auto overflow-hidden">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#E5BC5E] shrink-0" />
                 <span className="text-[11px] font-bold text-white/95 truncate">{item.title || "پخش شناور هَما"}</span>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0 pointer-events-auto">
+              <div className="flex items-center gap-1 shrink-0 pointer-events-auto">
+                <button
+                  type="button"
+                  aria-label="کوچک‌تر کردن پنجره"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    stepInAppPipSize(-1);
+                  }}
+                  className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center backdrop-blur-md transition active:scale-95"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="بزرگ‌تر کردن پنجره"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    stepInAppPipSize(1);
+                  }}
+                  className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center backdrop-blur-md transition active:scale-95"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+                {Boolean(window.documentPictureInPicture?.requestWindow && item.videoId) && (
+                  <button
+                    type="button"
+                    title="پنجره سیستمی روی سایر برنامه‌ها"
+                    aria-label="پنجره سیستمی روی سایر برنامه‌ها"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void openOsDocumentPip();
+                    }}
+                    className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center backdrop-blur-md transition active:scale-95"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                )}
                 <button
                   type="button"
                   aria-label="بازگشت به صفحه کامل"
@@ -5817,9 +5914,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     e.stopPropagation();
                     onExpandFromPip?.();
                   }}
-                  className="w-7 h-7 rounded-full bg-black/70 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center backdrop-blur-md transition active:scale-95"
+                  className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-white/22 border border-white/18 text-white inline-flex items-center justify-center backdrop-blur-md transition active:scale-95"
                 >
-                  <Maximize2 className="w-3.5 h-3.5" />
+                  <Maximize2 className="w-3 h-3" />
                 </button>
                 <button
                   type="button"
@@ -5828,7 +5925,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     e.stopPropagation();
                     onCloseFloatingPip?.();
                   }}
-                  className="w-7 h-7 rounded-full bg-black/70 hover:bg-red-500 border border-white/18 hover:border-red-400 text-white inline-flex items-center justify-center backdrop-blur-md transition active:scale-95"
+                  className="w-6.5 h-6.5 rounded-full bg-black/70 hover:bg-red-500 border border-white/18 hover:border-red-400 text-white inline-flex items-center justify-center backdrop-blur-md transition active:scale-95"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
