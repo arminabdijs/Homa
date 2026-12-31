@@ -1,6 +1,6 @@
 import type { CloudSnapshot, PlannerState, SyncStatus, UniversalUser } from "../types/planner";
 import { todayKey } from "./jalali";
-import { mergeStates, normalizeState, prepareStateForCloud } from "./storage";
+import { getLocalOwnerUid, mergeStates, normalizeState, prepareStateForCloud, setLocalOwnerUid } from "./storage";
 import { decryptPayload, encryptPayload, isEncryptedEnvelope, safeJsonParse, sha256Hex } from "./security";
 import { getEffectiveProxyUrl } from "./ytConfig";
 
@@ -26,6 +26,7 @@ interface LocalAccountRecord {
 export interface UniversalSyncCallbacks {
   getState: () => PlannerState;
   replaceState: (next: PlannerState, syncToCloud?: boolean) => void;
+  resetLocalForAccountSwitch?: (nextUid: string) => Promise<void>;
   onStatusChange: (status: SyncStatus, message: string, user: UniversalUser | null) => void;
   onToast: (message: string, type?: "default" | "warn" | "error") => void;
 }
@@ -122,6 +123,49 @@ export function getUniversalLastSync(): number | null {
 function saveSession(session: StoredSession | null) {
   if (session) localStorage.setItem(SESSION_KEY, JSON.stringify(session));
   else localStorage.removeItem(SESSION_KEY);
+}
+
+// Strict Multi-Tenant Guard: if local browser data belonged to a DIFFERENT account (`prevOwner !== nextUid`),
+// wipe ALL previous account data before adopting the new session so Account A NEVER leaks into Account B!
+async function isolateIfSwitchingAccount(nextUid: string): Promise<boolean> {
+  const prevOwner = getLocalOwnerUid();
+  if (prevOwner && prevOwner !== nextUid) {
+    if (pushTimer) {
+      window.clearTimeout(pushTimer);
+      pushTimer = null;
+    }
+    lastUploadedHash = "";
+    hasPendingLocalChanges = false;
+    setLastRemoteTs(0);
+    try {
+      localStorage.removeItem(LAST_HASH_KEY);
+      localStorage.removeItem(LAST_SYNC_KEY);
+      localStorage.removeItem(LAST_REMOTE_TS_KEY);
+    } catch {}
+    if (cbs?.resetLocalForAccountSwitch) {
+      await cbs.resetLocalForAccountSwitch(nextUid);
+    }
+    setLocalOwnerUid(nextUid);
+    return true;
+  }
+  setLocalOwnerUid(nextUid);
+  return false;
+}
+
+export async function flushUniversalCloudBeforeLogout(): Promise<void> {
+  if (!hasPendingLocalChanges) return;
+  const session = getUniversalSession();
+  if (!session || session.user.mode !== "cloud" || !session.token || !navigator.onLine) return;
+  if (pushTimer) {
+    window.clearTimeout(pushTimer);
+    pushTimer = null;
+  }
+  try {
+    await Promise.race([
+      pushUniversalCloudNow(true),
+      new Promise<void>((resolve) => window.setTimeout(resolve, 3500)),
+    ]);
+  } catch {}
 }
 
 function getApiBase(): string {
@@ -240,6 +284,7 @@ export async function registerUniversalAccount(input: {
 
       if (res.ok && data?.token && data?.user) {
         const user: UniversalUser = { ...data.user, mode: "cloud" };
+        await isolateIfSwitchingAccount(user.uid);
         saveSession({ user, token: data.token });
         emit("synced", "همگام‌سازی ابری سراسری فعال");
         await pushUniversalCloudNow(true);
@@ -266,6 +311,7 @@ export async function registerUniversalAccount(input: {
   saveLocalAccounts(accounts);
 
   const user: UniversalUser = { uid, identifier, displayName, mode: "local" };
+  await isolateIfSwitchingAccount(user.uid);
   saveSession({ user, token: "" });
   emit("synced", "حساب فعال (ذخیره روی دستگاه)");
   cbs?.onToast(`خوش آمدید ${displayName}! تمام امکانات برای شما فعال شد.`);
@@ -293,6 +339,7 @@ export async function loginUniversalAccount(input: {
 
       if (res.ok && data?.token && data?.user) {
         const user: UniversalUser = { ...data.user, mode: "cloud" };
+        await isolateIfSwitchingAccount(user.uid);
         saveSession({ user, token: data.token });
         await pullUniversalCloud(true, true);
         cbs?.onToast(`خوش آمدید ${user.displayName}! اطلاعات شما همگام‌سازی شد.`);
@@ -317,6 +364,7 @@ export async function loginUniversalAccount(input: {
   }
 
   const user: UniversalUser = { uid: rec.uid, identifier: rec.identifier, displayName: rec.displayName, mode: "local" };
+  await isolateIfSwitchingAccount(user.uid);
   saveSession({ user, token: "" });
   emit("synced", "حساب فعال (ذخیره روی دستگاه)");
   cbs?.onToast(`خوش آمدید ${user.displayName}!`);
@@ -347,6 +395,7 @@ export async function bridgeGoogleIdTokenToCloud(
         email: user.identifier,
         picture: data.user.picture || "",
       };
+      await isolateIfSwitchingAccount(user.uid);
       saveSession({ user, token: data.token });
       await pullUniversalCloud(true, false);
       return { ok: true, user, profile };
@@ -374,6 +423,7 @@ export async function bridgeGoogleToUniversalCloud(
         displayName: data.user.displayName || profile?.name || "کاربر هَما",
         mode: "cloud",
       };
+      await isolateIfSwitchingAccount(user.uid);
       saveSession({ user, token: data.token });
       await pullUniversalCloud(true, false);
       return { ok: true, user };
@@ -383,11 +433,24 @@ export async function bridgeGoogleToUniversalCloud(
 }
 
 export function logoutUniversalAccount(silent = false) {
+  if (pushTimer) {
+    window.clearTimeout(pushTimer);
+    pushTimer = null;
+  }
   saveSession(null);
   lastUploadedHash = "";
+  hasPendingLocalChanges = false;
+  lastAutoPushAt = 0;
+  lastLightPullAt = 0;
+  setLastRemoteTs(0);
+  try {
+    localStorage.removeItem(LAST_HASH_KEY);
+    localStorage.removeItem(LAST_SYNC_KEY);
+    localStorage.removeItem(LAST_REMOTE_TS_KEY);
+  } catch {}
   emit("disconnected", "ذخیره روی این دستگاه");
   if (!silent) {
-    cbs?.onToast("از حساب کاربری خارج شدید. اطلاعات محلی همچنان محفوظ هستند.");
+    cbs?.onToast("از حساب کاربری خارج شدید.");
   }
 }
 
@@ -581,11 +644,28 @@ export async function pullUniversalCloud(isSignIn = false, userInitiated = false
       const remote = normalizeState(remoteRaw);
       const local = cbs.getState();
 
-      const merged = mergeStates(local, remote);
+      const localIsEmptyFresh =
+        local.tasks.length === 0 &&
+        local.notes.length === 0 &&
+        local.youtubeSubscriptions.length === 0 &&
+        local.youtubeHistory.length === 0 &&
+        Object.keys(local.youtubeWatchProgress || {}).length === 0;
+      const merged = localIsEmptyFresh ? remote : mergeStates(local, remote);
       if (isSignIn) {
         merged.settings.onboarded = true;
-        cbs.replaceState(merged, false);
-        await pushUniversalCloudNow(true);
+        cbs.replaceState({ ...merged, selectedDate: todayKey() }, false);
+        const mergedCloudStr = JSON.stringify({ ...prepareStateForCloud(merged), updatedAt: 0 });
+        const remoteCloudStr = JSON.stringify({ ...prepareStateForCloud(remote), updatedAt: 0 });
+        const mergedHash = await sha256Hex(mergedCloudStr);
+        if (mergedCloudStr !== remoteCloudStr) {
+          await pushUniversalCloudNow(true, mergedHash);
+        } else {
+          lastUploadedHash = mergedHash;
+          hasPendingLocalChanges = false;
+          try { localStorage.setItem(LAST_HASH_KEY, mergedHash); } catch {}
+          localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
+          emit("synced", "همگام‌سازی ابری فعال");
+        }
         return;
       }
 
@@ -669,6 +749,7 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
   const user = getUniversalUser();
   const initIntervalMin = getCloudSyncIntervalMin();
   if (user) {
+    if (!getLocalOwnerUid()) setLocalOwnerUid(user.uid);
     emit(
       navigator.onLine ? "synced" : "offline",
       user.mode === "cloud"

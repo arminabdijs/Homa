@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.29.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.30.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -54,14 +54,28 @@ function corsHeaders(request) {
   };
 }
 
+function privateNoStoreHeaders(request, extra = {}) {
+  return {
+    ...corsHeaders(request),
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "private, no-store, no-cache, must-revalidate",
+    "Pragma": "no-cache",
+    "Vary": "Origin, Authorization",
+    ...extra,
+  };
+}
+
 function jsonResponse(data, request, status = 200, cacheSec = 120) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": cacheSec > 0 ? `public, max-age=${cacheSec}, stale-while-revalidate=${Math.min(cacheSec * 2, 1800)}` : "no-store",
-      ...corsHeaders(request),
-    },
+    headers:
+      cacheSec > 0
+        ? {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": `public, max-age=${cacheSec}, stale-while-revalidate=${Math.min(cacheSec * 2, 1800)}`,
+            ...corsHeaders(request),
+          }
+        : privateNoStoreHeaders(request),
   });
 }
 
@@ -3984,11 +3998,17 @@ async function readRequestBodyTextMaybeGzip(request) {
   return new TextDecoder().decode(bytes);
 }
 
+const VALID_CLOUD_UID_RX = /^(?:u|g)_[a-zA-Z0-9_-]{8,44}$/;
+
 async function authenticateCloudRequest(request, env) {
   const auth = request.headers.get("Authorization") || "";
   if (!auth.startsWith("Bearer ")) return null;
   const secret = await getJwtSecret(env);
-  return await verifyJwt(auth.slice(7).trim(), secret);
+  const payload = await verifyJwt(auth.slice(7).trim(), secret);
+  if (!payload || typeof payload.uid !== "string" || !VALID_CLOUD_UID_RX.test(payload.uid)) {
+    return null;
+  }
+  return payload;
 }
 
 // =========================================================================
@@ -4102,8 +4122,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.29.0",
-            engine: "bordar-subs-unstoppable-v7.29.0",
+            version: "7.30.0",
+            engine: "bordar-subs-unstoppable-v7.30.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -4286,11 +4306,13 @@ export default {
           return jsonResponse({ error: "MISSING_TOKEN", message: "توکن ورود گوگل معتبر نیست." }, request, 400, 0);
         }
         const email = normalizeIdentifier(info.email || "");
+        const emailVerified = info.email_verified === true || info.email_verified === "true";
         const sub = String(info.sub || "").trim();
         if (!email && !sub) {
           return jsonResponse({ error: "INVALID_PROFILE", message: "اطلاعات حساب گوگل کامل نیست." }, request, 400, 0);
         }
-        const canonicalKey = email || sub;
+        // Only use email as canonical account key when verified by Google; otherwise bind strictly to immutable Google `sub`!
+        const canonicalKey = email && emailVerified ? email : sub || email;
         const hashHex = await sha1Hex(`madar_google_uid:${canonicalKey}`);
         const uidVal = `g_${hashHex.slice(0, 20)}`;
         const displayName = String(info.name || email.split("@")[0] || "کاربر مدار").trim().slice(0, 48);
@@ -4339,7 +4361,7 @@ export default {
           }
           return new Response(mem.raw, {
             status: 200,
-            headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-SB-Cloud": "RAM", ...corsHeaders(request) },
+            headers: privateNoStoreHeaders(request, { "X-SB-Cloud": "RAM" }),
           });
         }
 
@@ -4357,7 +4379,7 @@ export default {
         }
         return new Response(raw, {
           status: 200,
-          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-SB-Cloud": "KV", ...corsHeaders(request) },
+          headers: privateNoStoreHeaders(request, { "X-SB-Cloud": "KV" }),
         });
       }
 
@@ -4443,7 +4465,7 @@ export default {
         if (!raw) return jsonResponse({ error: "NOT_FOUND" }, request, 404, 0);
         return new Response(raw, {
           status: 200,
-          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...corsHeaders(request) },
+          headers: privateNoStoreHeaders(request),
         });
       }
 
@@ -5478,7 +5500,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.29.0",
+            workerVersion: "7.30.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,

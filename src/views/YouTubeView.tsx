@@ -1879,8 +1879,34 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       setSubsRefreshTick((t) => t + 1);
       ytSyncRefreshRef.current(detail);
     };
+    const onAccountReset = () => {
+      clearYouTubeClientCache();
+      try {
+        localStorage.removeItem(HOME_INSTANT_KEY);
+        localStorage.removeItem(HOME_MIXES_KEY);
+        localStorage.removeItem(SMART_PLAYLISTS_KEY);
+      } catch {}
+      homeLoadedSigRef.current = "";
+      setFeedVideos([]);
+      setSubsFeed([]);
+      setHomeMixes([]);
+      setSmartPlaylists([]);
+      setDiscoveredYtPlaylists([]);
+      setSearchChannels([]);
+      setSearchPlaylists([]);
+      setChannelData(null);
+      setWatchItem(null);
+      setWatchMeta(null);
+      setYtQueue(null);
+      setOauthConnected(false);
+      setPage("home");
+    };
     window.addEventListener("homa:yt-account-synced", onYtSynced);
-    return () => window.removeEventListener("homa:yt-account-synced", onYtSynced);
+    window.addEventListener("homa:account-reset", onAccountReset);
+    return () => {
+      window.removeEventListener("homa:yt-account-synced", onYtSynced);
+      window.removeEventListener("homa:account-reset", onAccountReset);
+    };
   }, []);
 
   // =========================================================================

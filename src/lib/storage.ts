@@ -22,6 +22,23 @@ import { safeJsonParse, stripDangerousKeys } from "./security";
 export const STORAGE_KEY = "sb_os_v2_state";
 export const LEGACY_STORAGE_KEY = "google_m3_second_brain_v7_24h";
 export const PERSONAL_TEMPLATE_ID = "tpl_personal_auto";
+export const OWNER_UID_KEY = "sb_local_owner_uid_v1";
+
+export function getLocalOwnerUid(): string {
+  try {
+    return (localStorage.getItem(OWNER_UID_KEY) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function setLocalOwnerUid(uidVal: string | null): void {
+  try {
+    const clean = (uidVal || "").trim();
+    if (clean) localStorage.setItem(OWNER_UID_KEY, clean);
+    else localStorage.removeItem(OWNER_UID_KEY);
+  } catch {}
+}
 
 export function blocksSignature(blocks: Array<{ start: string; end: string; title: string; type: string }>): string {
   return blocks
@@ -92,6 +109,21 @@ export async function idbSet(key: string, val: unknown): Promise<boolean> {
   });
 }
 
+export async function idbDelete(key: string): Promise<boolean> {
+  const db = await openIDB();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(DB_STORE, "readwrite");
+      tx.objectStore(DB_STORE).delete(key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
 // =========================================================================
 // DURABLE LOCAL YOUTUBE VAULT (Cloud-Free & Cache-Resilient!)
 // Stores ALL YouTube watch progress, Eye ("دیده شده") marks, history,
@@ -105,6 +137,7 @@ const YT_VAULT_KEY = "yt_local_snapshot_v1";
 const YT_VAULT_LS_KEY = "bordar_yt_local_vault_v1";
 
 export interface YouTubeLocalVault {
+  ownerUid?: string;
   updatedAt: number;
   youtubeHistory: MediaItem[];
   youtubeWatchLater: MediaItem[];
@@ -176,8 +209,25 @@ async function idbYtVaultSet(val: YouTubeLocalVault): Promise<boolean> {
   });
 }
 
+async function idbYtVaultClear(): Promise<boolean> {
+  const db = await openYouTubeVaultDB();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(YT_VAULT_STORE, "readwrite");
+      tx.objectStore(YT_VAULT_STORE).delete(YT_VAULT_KEY);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
 export function extractYouTubeVault(state: PlannerState): YouTubeLocalVault {
+  const curOwner = getLocalOwnerUid();
   return {
+    ...(curOwner ? { ownerUid: curOwner } : {}),
     updatedAt: Date.now(),
     youtubeHistory: Array.isArray(state.youtubeHistory) ? state.youtubeHistory.slice(0, 300) : [],
     youtubeWatchLater: Array.isArray(state.youtubeWatchLater) ? state.youtubeWatchLater.slice(0, 200) : [],
@@ -354,27 +404,28 @@ export function persistYouTubeVaultDebounced(state: PlannerState, delayMs = 550)
   }, delayMs);
 }
 
+function isVaultOwnedByCurrentAccount(v: YouTubeLocalVault | null): boolean {
+  if (!v || typeof v !== "object") return false;
+  const curOwner = getLocalOwnerUid();
+  if (!curOwner || !v.ownerUid) return true;
+  return v.ownerUid === curOwner;
+}
+
 export function loadYouTubeVaultFromLsSync(): YouTubeLocalVault | null {
   try {
     const raw = localStorage.getItem(YT_VAULT_LS_KEY);
     if (raw) {
       const parsed = safeJsonParse<YouTubeLocalVault>(raw);
-      if (parsed && typeof parsed === "object") return parsed;
+      if (parsed && typeof parsed === "object" && isVaultOwnedByCurrentAccount(parsed)) return parsed;
     }
   } catch {}
   return null;
 }
 
 export async function loadBestYouTubeVault(): Promise<YouTubeLocalVault | null> {
-  let lsVault: YouTubeLocalVault | null = null;
-  try {
-    const raw = localStorage.getItem(YT_VAULT_LS_KEY);
-    if (raw) {
-      const parsed = safeJsonParse<YouTubeLocalVault>(raw);
-      if (parsed && typeof parsed === "object") lsVault = parsed;
-    }
-  } catch {}
-  const idbVault = await idbYtVaultGet();
+  const lsVault = loadYouTubeVaultFromLsSync();
+  const rawIdb = await idbYtVaultGet();
+  const idbVault = rawIdb && isVaultOwnedByCurrentAccount(rawIdb) ? rawIdb : null;
   if (lsVault && idbVault) {
     return (Number(idbVault.updatedAt) || 0) > (Number(lsVault.updatedAt) || 0) ? idbVault : lsVault;
   }
@@ -1366,6 +1417,47 @@ export function persistStateDebounced(state: PlannerState, delayMs = 450) {
     _persistTimer = null;
     flushPendingLocalPersist();
   }, delayMs);
+}
+
+// Strict Multi-Tenant Account Isolation Wipe:
+// Cancels all pending debounced writes and clears ALL personal data, YouTube vaults, sync markers & caches
+// from both localStorage and IndexedDB so switching accounts on a shared browser NEVER leaks a single item!
+export async function wipeAllLocalAccountData(): Promise<void> {
+  if (_persistTimer) {
+    window.clearTimeout(_persistTimer);
+    _persistTimer = null;
+  }
+  _pendingPersistState = null;
+  if (_ytVaultTimer) {
+    window.clearTimeout(_ytVaultTimer);
+    _ytVaultTimer = null;
+  }
+  _pendingYtVaultState = null;
+
+  const keysToClear = [
+    STORAGE_KEY,
+    LEGACY_STORAGE_KEY,
+    YT_VAULT_LS_KEY,
+    OWNER_UID_KEY,
+    "sb_universal_last_sync_v1",
+    "sb_universal_remote_ts_v1",
+    "sb_universal_last_hash_v3",
+    "sb_universal_last_hash_v2",
+    "sb_google_sync_meta_v2",
+    "sb_yt_home_instant_v3",
+    "sb_yt_home_instant_v2",
+    "sb_yt_home_instant_v1",
+    "sb_yt_home_mixes_v1",
+    "sb_yt_smart_playlists_v1",
+    "sb_yt_hidden_playlists_v1",
+    "sb_yt_hide_home_playlists_v1",
+    "sb_os_v2_timer",
+  ];
+  try {
+    for (const k of keysToClear) localStorage.removeItem(k);
+  } catch {}
+
+  await Promise.allSettled([idbDelete(STORAGE_KEY), idbYtVaultClear()]);
 }
 
 if (typeof window !== "undefined") {

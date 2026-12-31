@@ -48,9 +48,10 @@ import {
   preserveLocalYouTubeState,
   saveYouTubeVaultLocally,
   uid,
+  wipeAllLocalAccountData,
 } from "../lib/storage";
 import { connectYouTubeAccount, getStoredProfile, getYouTubeAccessToken, hasYouTubeAccess, initGoogleSync, scheduleGooglePush, signInGoogle, signOutGoogle, subscribeYouTubeAuth } from "../lib/googleSync";
-import { getUniversalUser, initUniversalAuth, loginUniversalAccount, logoutUniversalAccount, registerUniversalAccount, scheduleUniversalPush } from "../lib/universalAuth";
+import { flushUniversalCloudBeforeLogout, getUniversalUser, initUniversalAuth, loginUniversalAccount, logoutUniversalAccount, registerUniversalAccount, scheduleUniversalPush } from "../lib/universalAuth";
 import { playAlarmLoop, stopAlarm } from "../lib/audio";
 import { deleteLocalMediaFile } from "../lib/mediaVault";
 import { clearYouTubeClientCache, fetchYouTubeOAuthSync, sendYouTubeAccountAction, videoCardToMediaItem, type FullYouTubeAccountSyncResult } from "../lib/youtube";
@@ -222,7 +223,7 @@ interface PlannerStore {
   connectGoogleYouTube: () => Promise<{ ok: boolean; error?: string }>;
   registerUniversal: (input: { identifier: string; password: string; displayName?: string }) => Promise<{ ok: boolean; message: string }>;
   loginUniversal: (input: { identifier: string; password: string }) => Promise<{ ok: boolean; message: string }>;
-  logoutUniversal: () => void;
+  logoutUniversal: () => Promise<void>;
 
   // Data & Settings
   replaceAllData: (next: PlannerState, syncCloud?: boolean) => void;
@@ -672,9 +673,37 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         })
         .catch(() => {});
 
+      const resetLocalForAccountSwitch = async () => {
+        const keepTheme = get().data.settings.theme || "dark";
+        clearYouTubeClientCache();
+        await wipeAllLocalAccountData();
+        const fresh = createDefaultState();
+        fresh.settings.theme = keepTheme;
+        fresh.settings.onboarded = true;
+        applyThemeDom(keepTheme);
+        set((s) => ({
+          data: fresh,
+          undoStack: [],
+          conflictRemote: null,
+          mediaPlayer: {
+            ...s.mediaPlayer,
+            activeItem: null,
+            activePlaylistId: null,
+            activeQueue: [],
+            playing: false,
+            currentTime: 0,
+            duration: 0,
+          },
+        }));
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("homa:account-reset"));
+        }
+      };
+
       subscribeYouTubeAuth((connected) => set({ youtubeConnected: connected }));
       initUniversalAuth({
         getState: () => get().data,
+        resetLocalForAccountSwitch,
         replaceState: (next, syncToCloud = false) => {
           const rawNorm = normalizeState(next);
           const normalized = syncToCloud ? rawNorm : preserveLocalYouTubeState(get().data, rawNorm);
@@ -706,6 +735,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       });
       initGoogleSync({
         getState: () => get().data,
+        resetLocalForAccountSwitch,
         replaceState: (next, syncCloud = false) => get().replaceAllData(next, syncCloud),
         onStatusChange: (status, message, profile) => {
           set((s) => {
@@ -885,6 +915,85 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         return true;
       }
       return false;
+    },
+
+    async connectGoogleYouTube() {
+      const res = await connectYouTubeAccount();
+      if (res.ok) {
+        set({ youtubeConnected: true });
+        void get().syncYouTubeAccountNow({ interactive: false, showToast: true });
+      }
+      return res;
+    },
+
+    async registerUniversal(input) {
+      const res = await registerUniversalAccount(input);
+      if (res.ok && res.user) {
+        commit((d) => {
+          d.settings.onboarded = true;
+          if (!d.settings.displayName && res.user?.displayName) {
+            d.settings.displayName = res.user.displayName;
+          }
+        });
+        set({ universalUser: res.user, authModalOpen: false });
+      }
+      return { ok: res.ok, message: res.message };
+    },
+
+    async loginUniversal(input) {
+      const res = await loginUniversalAccount(input);
+      if (res.ok && res.user) {
+        commit((d) => {
+          d.settings.onboarded = true;
+          if (!d.settings.displayName && res.user?.displayName) {
+            d.settings.displayName = res.user.displayName;
+          }
+        }, { sync: false });
+        set({ universalUser: res.user, authModalOpen: false });
+      }
+      return { ok: res.ok, message: res.message };
+    },
+
+    async logoutUniversal() {
+      // 1. Flush the outgoing user's own pending changes to THEIR OWN cloud key BEFORE signing out!
+      await flushUniversalCloudBeforeLogout();
+      // 2. Sign out both Google & Universal sessions cleanly (silent so we show 1 clear Persian toast)
+      if (get().googleProfile) {
+        signOutGoogle(true);
+      }
+      logoutUniversalAccount(true);
+      // 3. Wipe ALL personal data from localStorage + IndexedDB + YouTube caches so next user starts 100% isolated!
+      const keepTheme = get().data.settings.theme || "dark";
+      clearYouTubeClientCache();
+      await wipeAllLocalAccountData();
+      const fresh = createDefaultState();
+      fresh.settings.theme = keepTheme;
+      fresh.settings.onboarded = true;
+      applyThemeDom(keepTheme);
+      _lastArenaBootSyncKey = "";
+      set((s) => ({
+        data: fresh,
+        undoStack: [],
+        conflictRemote: null,
+        googleProfile: null,
+        universalUser: null,
+        youtubeConnected: false,
+        syncStatus: "disconnected",
+        syncMessage: "ذخیره روی این دستگاه",
+        mediaPlayer: {
+          ...s.mediaPlayer,
+          activeItem: null,
+          activePlaylistId: null,
+          activeQueue: [],
+          playing: false,
+          currentTime: 0,
+          duration: 0,
+        },
+      }));
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("homa:account-reset"));
+      }
+      get().addToast("از حساب کاربری خارج شدید و اطلاعات این دستگاه برای حفظ حریم خصوصی پاکسازی شد.");
     },
 
     replaceAllData(next, syncCloud = true) {
