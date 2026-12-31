@@ -1325,7 +1325,8 @@ export const SUBTITLE_TRANSLATE_LANGUAGES: SubtitleTranslateLang[] = [
 export function buildSubtitleFetchUrl(
   baseTrackUrl: string,
   sourceCode: string,
-  translateLang: string
+  translateLang: string,
+  forNativeTrack = false
 ): string {
   if (!baseTrackUrl) return "";
   if (baseTrackUrl.startsWith("local://")) return baseTrackUrl;
@@ -1335,12 +1336,21 @@ export function buildSubtitleFetchUrl(
   try {
     const u = new URL(baseTrackUrl);
     if (u.pathname === "/api/subtitles") {
-      u.searchParams.set("sv", "3");
+      u.searchParams.set("sv", "4");
+      if (!forNativeTrack) {
+        // Return extracted cues in 0.4-2.5s (NEVER stall 11s translating 10-hour videos synchronously in Worker!)
+        // SmartMediaPlayer translates the exact current playback position progressively to fluent Persian in ~0.5s!
+        u.searchParams.set("raw", "1");
+        u.searchParams.delete("tlang");
+      } else if (needTlang) {
+        u.searchParams.set("tlang", cleanTlang);
+      }
+    } else if (needTlang) {
+      u.searchParams.set("tlang", cleanTlang);
     }
-    if (needTlang) u.searchParams.set("tlang", cleanTlang);
     return u.toString();
   } catch {
-    if (!needTlang) return baseTrackUrl;
+    if (!needTlang || !forNativeTrack) return baseTrackUrl;
     const sep = baseTrackUrl.includes("?") ? "&" : "?";
     return `${baseTrackUrl}${sep}tlang=${encodeURIComponent(cleanTlang)}`;
   }
@@ -1352,7 +1362,7 @@ export async function fetchYouTubeCaptions(
 ): Promise<YouTubeSubtitleTrack[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
-  const ck = `captions16:${videoId}:${proxy}`;
+  const ck = `captions17:${videoId}:${proxy}`;
   const cached = cacheGet<YouTubeSubtitleTrack[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {
@@ -1442,12 +1452,12 @@ export interface SubtitleFetchResult {
 
 export async function fetchSubtitleCuesWithMeta(vttUrl: string): Promise<SubtitleFetchResult> {
   if (!vttUrl) return { cues: [], status: "empty" };
-  const ck = `vtt17:${vttUrl}`;
+  const ck = `vtt18:${vttUrl}`;
   const cached = cacheGet<SubtitleFetchResult>(ck);
   if (cached && (cached.cues.length > 0 || cached.status === "music-only")) return cached;
   try {
     const ctrl = new AbortController();
-    const tid = window.setTimeout(() => ctrl.abort(), 11000);
+    const tid = window.setTimeout(() => ctrl.abort(), 14000);
     try {
       const res = await fetch(vttUrl, { signal: ctrl.signal });
       if (!res.ok) return { cues: [], status: "empty" };
@@ -1488,7 +1498,7 @@ export async function fetchDirectFallbackSubtitles(
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
   const tlangParam = translateLang && translateLang !== "off" ? `&tlang=${encodeURIComponent(translateLang)}` : "";
-  return await fetchSubtitleCues(`${proxy}/api/subtitles?vid=${encodeURIComponent(videoId)}&sv=3${tlangParam}`);
+  return await fetchSubtitleCues(`${proxy}/api/subtitles?vid=${encodeURIComponent(videoId)}&sv=4&raw=1`);
 }
 
 function normalizeSubMarkerDigits(s: string): string {

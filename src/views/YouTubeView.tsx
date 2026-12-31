@@ -695,14 +695,17 @@ const CommentItemCard = memo<{
 const LiveChapterBar: React.FC<{
   chapters: YouTubeChapter[];
   onJump: (sec: number) => void;
-}> = ({ chapters, onJump }) => {
-  const currentTime = usePlannerStore((s) => s.mediaPlayer.currentTime);
+}> = memo(({ chapters, onJump }) => {
+  const activeIdx = usePlannerStore((s) => {
+    const t = s.mediaPlayer.currentTime || 0;
+    let idx = 0;
+    for (let i = 0; i < chapters.length; i++) {
+      if (t >= chapters[i].timeSec) idx = i;
+      else break;
+    }
+    return idx;
+  });
   if (!chapters.length) return null;
-
-  let activeIdx = 0;
-  for (let i = 0; i < chapters.length; i++) {
-    if (currentTime >= chapters[i].timeSec) activeIdx = i;
-  }
 
   return (
     <section className="rounded-2xl surface-card p-4 flex flex-col gap-2.5">
@@ -741,7 +744,12 @@ const LiveChapterBar: React.FC<{
       </div>
     </section>
   );
-};
+});
+
+const LiveCaptureSecText: React.FC<{ capturedSec: number | null }> = memo(({ capturedSec }) => {
+  const liveSec = usePlannerStore((s) => (capturedSec !== null ? capturedSec : Math.floor(s.mediaPlayer.currentTime || 0)));
+  return <>{formatDuration(liveSec) || "0:00"}</>;
+});
 
 const VideoNotesStudio: React.FC<{
   videoId: string;
@@ -764,9 +772,9 @@ const VideoNotesStudio: React.FC<{
   onExportVault,
   onJump,
 }) => {
-  const currentTime = usePlannerStore((s) => s.mediaPlayer.currentTime);
   const [noteText, setNoteText] = useState("");
-  const effectiveSec = capturedSec !== null ? capturedSec : Math.floor(currentTime || 0);
+  const getLiveSec = () =>
+    capturedSec !== null ? capturedSec : Math.floor(usePlannerStore.getState().mediaPlayer.currentTime || 0);
 
   return (
     <section className="rounded-2xl surface-card p-4 flex flex-col gap-3">
@@ -791,7 +799,7 @@ const VideoNotesStudio: React.FC<{
         onSubmit={(e) => {
           e.preventDefault();
           if (!noteText.trim()) return;
-          onAddNote(videoId, effectiveSec, noteText);
+          onAddNote(videoId, getLiveSec(), noteText);
           setNoteText("");
           onCaptureCurrent(null);
         }}
@@ -804,7 +812,7 @@ const VideoNotesStudio: React.FC<{
           className="h-9 px-3 rounded-xl bg-surface-2 border border-line text-xs font-en font-bold text-accent shrink-0 tabular-nums"
           dir="ltr"
         >
-          {formatDuration(effectiveSec) || "0:00"}
+          <LiveCaptureSecText capturedSec={capturedSec} />
         </button>
         <input
           value={noteText}
@@ -3245,17 +3253,15 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     [toggleWatchLater, data.settings.ytProxyUrl]
   );
 
-  // Hover prefetches Worker metadata + debounced (220ms) 0-ad direct stream into shared RAM cache
-  // (Zero YouTube ad-endpoint spam on casual mouse sweeps, 0ms ad-free launch when clicked!)
+  // Ultra-lightweight debounced hover prefetch (metadata ONLY after 380ms intent — ZERO `/api/streams` storm!)
   const handleHoverPrefetch = useCallback(
     (vid: string) => {
       if (!vid) return;
-      prefetchWatchDetails(vid, data.settings.ytProxyUrl);
       if (hoverStreamTimerRef.current) window.clearTimeout(hoverStreamTimerRef.current);
       hoverStreamTimerRef.current = window.setTimeout(() => {
         hoverStreamTimerRef.current = null;
-        void prefetchAdFreeStream(vid, data.settings.ytProxyUrl);
-      }, 220);
+        prefetchWatchDetails(vid, data.settings.ytProxyUrl);
+      }, 380);
     },
     [data.settings.ytProxyUrl]
   );
@@ -3264,7 +3270,6 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     (vid: string) => {
       if (!vid) return;
       prefetchWatchDetails(vid, data.settings.ytProxyUrl);
-      void prefetchAdFreeStream(vid, data.settings.ytProxyUrl);
       if (page !== "watch") {
         setStandbyPreCue({ vid, immediate: true });
       }

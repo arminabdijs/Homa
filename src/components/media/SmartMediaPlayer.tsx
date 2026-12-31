@@ -337,7 +337,7 @@ const CinemaProgressBar: React.FC<{
   onSeek: (sec: number) => void;
   onScrubChange?: (scrubbing: boolean) => void;
 }> = ({ fallbackDuration, bufferedSec, chapters, loopA, loopB, onSeek, onScrubChange }) => {
-  const currentTime = usePlannerStore((s) => s.mediaPlayer.currentTime);
+  const currentTime = usePlannerStore((s) => Math.floor(s.mediaPlayer.currentTime || 0));
   const duration = usePlannerStore((s) => s.mediaPlayer.duration);
   const trackRef = useRef<HTMLDivElement>(null);
 
@@ -483,7 +483,7 @@ const PlayerTimeAndChapter: React.FC<{
   fallbackDuration: number;
   chapters: YouTubeChapter[];
 }> = ({ fallbackDuration, chapters }) => {
-  const currentTime = usePlannerStore((s) => s.mediaPlayer.currentTime);
+  const currentTime = usePlannerStore((s) => Math.floor(s.mediaPlayer.currentTime || 0));
   const duration = usePlannerStore((s) => s.mediaPlayer.duration);
   const dur = duration || fallbackDuration || 0;
 
@@ -922,6 +922,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [currentQualityLabel, setCurrentQualityLabel] = useState<string>("");
   const availableEmbedQualitiesRef = useRef<string[]>([]);
   const lastQualityEnforceAtRef = useRef<number>(0);
+  const qualityEnforceCountRef = useRef<number>(0);
   const [forceNativeCaptions, setForceNativeCaptions] = useState<boolean>(false);
   const [preferHls, setPreferHls] = useState<boolean>(false);
   const [fallbackIdx, setFallbackIdx] = useState<number>(0);
@@ -1331,13 +1332,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     sendYtCommand("setOption", ["cc", "track", {}]);
   };
 
-  // Enforce strict step-down Quality Lock on YouTube Official Embed (`setPlaybackQualityRange` + `setPlaybackQuality`)
-  const applyEmbedQualityLock = (availOverride?: string[]) => {
+  // Enforce step-down Quality Lock on YouTube Embed WITHOUT infinite re-buffering loops (max 2 auto applies per video!)
+  const applyEmbedQualityLock = (availOverride?: string[], manual = false) => {
     const mode = qualityLockRef.current;
     if (mode === "auto") return;
+    if (!manual && qualityEnforceCountRef.current >= 2) return;
     const avail = availOverride && availOverride.length ? availOverride : availableEmbedQualitiesRef.current;
     const targetCode = pickCascadeEmbedQuality(avail, mode);
     if (!targetCode) return;
+    if (!manual) qualityEnforceCountRef.current++;
     lastQualityEnforceAtRef.current = Date.now();
     sendYtCommand("setPlaybackQualityRange", [targetCode, targetCode]);
     sendYtCommand("setPlaybackQuality", [targetCode]);
@@ -1353,8 +1356,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         sendYtCommand("setPlaybackQualityRange", ["tiny", "hd1080"]);
         sendYtCommand("setPlaybackQuality", ["default"]);
       } else {
-        applyEmbedQualityLock();
-        window.setTimeout(() => applyEmbedQualityLock(), 600);
+        qualityEnforceCountRef.current = 0;
+        applyEmbedQualityLock(undefined, true);
+        window.setTimeout(() => applyEmbedQualityLock(undefined, true), 600);
       }
     } else if (ytStream?.qualities?.length && !useHlsPlayback) {
       const picked = pickBestQualityForTarget(ytStream.qualities, qualityLockToMaxHeight(next));
@@ -1693,6 +1697,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setNativeCaptionFallback(false);
     setForceNativeCaptions(false);
     availableEmbedQualitiesRef.current = [];
+    qualityEnforceCountRef.current = 0;
     setCurrentQualityLabel("");
     setSubtitleCues([]);
     setOriginalSubtitleCues([]);
@@ -2750,13 +2755,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           const qCode = info.playbackQuality;
           const lbl = EMBED_QUALITY_LABELS[qCode] || "";
           if (lbl) setCurrentQualityLabel((prev) => (prev === lbl ? prev : lbl));
-          const mode = qualityLockRef.current;
-          if (mode !== "auto" && hasRealVideoStartedRef.current) {
-            const wanted = pickCascadeEmbedQuality(availableEmbedQualitiesRef.current, mode);
-            if (wanted && qCode !== wanted && Date.now() - lastQualityEnforceAtRef.current > 2500) {
-              applyEmbedQualityLock();
-            }
-          }
         }
 
         // ZERO-POISONING AD DETECTOR:

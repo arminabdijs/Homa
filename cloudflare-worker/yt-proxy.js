@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.35.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.36.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -2045,11 +2045,12 @@ function buildTranscriptParamsPb(videoId, lang = "en", isAsr = false) {
   encodePbStr(inner, 3, "");
   let innerBin = "";
   for (let i = 0; i < inner.length; i++) innerBin += String.fromCharCode(inner[i]);
-  const innerB64 = btoa(innerBin);
+  // CRITICAL: YouTube's `get_transcript` outer field 2 is percent-encoded base64 (e.g. `CgNhc3ISAmVuGgA%3D`)!
+  const innerEncoded = encodeURIComponent(btoa(innerBin));
 
   const outer = [];
   encodePbStr(outer, 1, videoId);
-  encodePbStr(outer, 2, innerB64);
+  encodePbStr(outer, 2, innerEncoded);
   encodePbVarint(outer, (3 << 3) | 0);
   encodePbVarint(outer, 1);
   encodePbStr(outer, 5, "engagement-panel-searchable-transcript-search-panel");
@@ -2065,10 +2066,54 @@ async function fetchYouTubeTranscriptCues(videoId, env, diag = null, preferredLa
     const webVer = rtCfg.webVersion || "2.20250925.01.00";
     const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
-    // Fast-path: race direct synthetic protobuf `get_transcript` (manual + ASR) BEFORE paying a `next` RTT!
+    // Fast-path: race direct synthetic protobuf `get_transcript` across WEB + ANDROID (strictly <= 3 sockets!)
     const pref = (preferredLang || "").split("-")[0].toLowerCase();
     const synthLang = pref && pref !== "auto" && pref !== "local" ? pref : "en";
-    const callDirectSynth = async (tag, lang, isAsr) => {
+    const callDirectSynthWeb = async (tag, lang, isAsr) => {
+      const p = buildTranscriptParamsPb(videoId, lang, isAsr);
+      const res = await fetchWithTimeout(
+        "https://www.youtube.com/youtubei/v1/get_transcript?prettyPrint=false",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Accept-Language": "en-US,en;q=0.9",
+            Origin: "https://www.youtube.com",
+            "X-Origin": "https://www.youtube.com",
+            "X-Youtube-Bootstrap-Logged-In": "false",
+            Referer: watchUrl,
+            Cookie: YT_CONSENT_COOKIE,
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            "X-YouTube-Client-Name": "1",
+            "X-YouTube-Client-Version": webVer,
+          },
+          body: JSON.stringify({
+            params: p,
+            context: {
+              client: {
+                clientName: "WEB",
+                clientVersion: webVer,
+                clientScreen: "WATCH",
+                originalUrl: watchUrl,
+                hl: "en",
+                gl: "US",
+              },
+            },
+          }),
+        },
+        2200
+      );
+      if (!res.ok) {
+        if (diag) diag[`${tag}Err`] = `HTTP ${res.status}`;
+        throw new Error(`${tag} HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      const cues = parseTranscriptResponseCues(data);
+      if (diag) diag[`${tag}Cues`] = cues.length;
+      if (!cues.length) throw new Error(`${tag} 0 cues`);
+      return cues;
+    };
+    const callDirectSynthAnd = async (tag, lang, isAsr) => {
       const p = buildTranscriptParamsPb(videoId, lang, isAsr);
       const res = await fetchWithTimeout(
         "https://www.youtube.com/youtubei/v1/get_transcript?prettyPrint=false",
@@ -2094,7 +2139,7 @@ async function fetchYouTubeTranscriptCues(videoId, env, diag = null, preferredLa
             },
           }),
         },
-        2400
+        2200
       );
       if (!res.ok) {
         if (diag) diag[`${tag}Err`] = `HTTP ${res.status}`;
@@ -2108,9 +2153,9 @@ async function fetchYouTubeTranscriptCues(videoId, env, diag = null, preferredLa
     };
     try {
       const synthWin = await Promise.any([
-        callDirectSynth("synthMan", synthLang, false),
-        callDirectSynth("synthAsr", synthLang, true),
-        ...(synthLang !== "en" ? [callDirectSynth("synthEnAsr", "en", true)] : []),
+        callDirectSynthWeb("synthWebAsr", synthLang, true),
+        callDirectSynthWeb("synthWebMan", synthLang, false),
+        callDirectSynthAnd("synthAndAsr", synthLang, true),
       ]);
       if (synthWin && synthWin.length) return synthWin;
     } catch {}
@@ -4213,8 +4258,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.35.0",
-            engine: "bordar-subs-unstoppable-v7.35.0",
+            version: "7.36.0",
+            engine: "bordar-subs-unstoppable-v7.36.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -5363,7 +5408,7 @@ export default {
       }
 
       // Shared Clean Two-Phase Subtitle Pipeline (Phase A: Extract <=3 sockets -> Phase B: Translate ONCE <=3 sockets!)
-      const resolveSubtitlePipeline = async (rawTarget, vid, tlang, cTag, diagOut = null) => {
+      const resolveSubtitlePipeline = async (rawTarget, vid, tlang, cTag, diagOut = null, rawMode = false) => {
         const tStart = Date.now();
         const matchedUa =
           cTag === "ios"
@@ -5419,16 +5464,17 @@ export default {
         const hasBudget = (minMs = 900) => Date.now() + minMs < extractDeadline;
         const trDiag = diagOut ? (diagOut.trDiag = {}) : null;
 
-        // STAGE 1 (t=0ms): Race direct `timedtext` (json3 + public timedtext) IN PARALLEL with `get_transcript` (immune to `exp=xpe`!)
+        // STAGE 1A (t=0ms, <= 3 sockets): Direct `timedtext` (json3 + srv3) + Public unauthenticated timedtext
         if (rawTarget && isYtTimedText) {
+          const pubLang = srcLang || "en";
           const s1Jobs = [
-            fetchTimedText(rawTarget, "json3", false, 2200, false).then((txt) => {
+            fetchTimedText(rawTarget, "json3", false, 2000, false).then((txt) => {
               const p = parseTimedTextPayloadRaw(txt);
               if (p.musicOnly) sawMusicOnly = true;
               if (!p.cues.length) throw new Error("0 json3 cues");
               return { cues: p.cues, engine: "timedtext-json3" };
             }),
-            fetchTimedText(rawTarget, "srv3", false, 2200, false).then((txt) => {
+            fetchTimedText(rawTarget, "srv3", false, 2000, false).then((txt) => {
               const p = parseTimedTextPayloadRaw(txt);
               if (p.musicOnly) sawMusicOnly = true;
               if (!p.cues.length) throw new Error("0 srv3 cues");
@@ -5437,11 +5483,17 @@ export default {
           ];
           if (/^[a-zA-Z0-9_-]{11}$/.test(vid)) {
             s1Jobs.push(
-              fetchYouTubeTranscriptCues(vid, effEnv, trDiag, srcLang || "en").then((trCues) => {
-                if (!Array.isArray(trCues) || !trCues.length) throw new Error("0 tr cues");
-                const cleanTr = dedupeAndSmoothCues(trCues);
-                if (!cleanTr.length) { sawMusicOnly = true; throw new Error("music-only tr"); }
-                return { cues: cleanTr, engine: "innertube-transcript" };
+              fetchWithTimeout(
+                `https://www.youtube.com/api/timedtext?v=${encodeURIComponent(vid)}&lang=${encodeURIComponent(pubLang)}&fmt=json3`,
+                { headers: webSubHeaders },
+                1900
+              ).then(async (res) => {
+                if (!res.ok) throw new Error("pub err");
+                const txt = await res.text();
+                const p = parseTimedTextPayloadRaw(txt);
+                if (p.musicOnly) sawMusicOnly = true;
+                if (!p.cues.length) throw new Error("0 pub");
+                return { cues: p.cues, engine: "timedtext-public" };
               })
             );
           }
@@ -5450,6 +5502,20 @@ export default {
             sourceCues = win1.cues;
             engineUsed = win1.engine;
           } catch {}
+        }
+
+        // STAGE 1B (<= 3 sockets): Official InnerTube `get_transcript` (immune to `exp=xpe`!)
+        if (!sourceCues.length && !sawMusicOnly && hasBudget(2000) && /^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+          const trCues = await fetchYouTubeTranscriptCues(vid, effEnv, trDiag, srcLang || "en").catch(() => []);
+          if (Array.isArray(trCues) && trCues.length) {
+            const cleanTr = dedupeAndSmoothCues(trCues);
+            if (cleanTr.length) {
+              sourceCues = cleanTr;
+              engineUsed = "innertube-transcript";
+            } else {
+              sawMusicOnly = true;
+            }
+          }
         } else if (rawTarget) {
           const directTxt = await fetchTimedText(rawTarget, null, false, 2600, false).catch(() => "");
           const p = parseTimedTextPayloadRaw(directTxt);
@@ -5544,7 +5610,7 @@ export default {
         // ---------------- PHASE B: SINGLE CLEAN FLUENT TRANSLATION (<= 3 CONCURRENT POSTs) ----------------
         let finalCues = coalesceShortCues(sourceCues);
         let didTranslate = alreadyTargetTranslated;
-        const needTranslate = Boolean(tlang && tlang !== "off" && !alreadyTargetTranslated);
+        const needTranslate = Boolean(!rawMode && tlang && tlang !== "off" && !alreadyTargetTranslated && finalCues.length <= 70);
 
         if (needTranslate) {
           const tailStart = Math.max(0, finalCues.length - Math.min(20, Math.ceil(finalCues.length / 3)));
@@ -5600,7 +5666,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.35.0",
+            workerVersion: "7.36.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,
@@ -5636,7 +5702,8 @@ export default {
         }
 
         return cachedGet(request, ctx, 86400, async () => {
-          const { finalVtt, didTranslate, engineUsed, status, ms } = await resolveSubtitlePipeline(rawTarget, vid, tlang, cTag, null);
+          const rawMode = url.searchParams.get("raw") === "1";
+          const { finalVtt, didTranslate, engineUsed, status, ms } = await resolveSubtitlePipeline(rawTarget, vid, tlang, cTag, null, rawMode);
           if (!finalVtt) {
             return new Response("WEBVTT\n\n", {
               status: 200,
