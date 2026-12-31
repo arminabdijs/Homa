@@ -1457,7 +1457,7 @@ export async function fetchSubtitleCuesWithMeta(vttUrl: string): Promise<Subtitl
   if (cached && (cached.cues.length > 0 || cached.status === "music-only")) return cached;
   try {
     const ctrl = new AbortController();
-    const tid = window.setTimeout(() => ctrl.abort(), 14000);
+    const tid = window.setTimeout(() => ctrl.abort(), 8500);
     try {
       const res = await fetch(vttUrl, { signal: ctrl.signal });
       if (!res.ok) return { cues: [], status: "empty" };
@@ -1976,6 +1976,7 @@ export async function translateSubtitleCuesProgressively(
     sourceCode?: string;
     cacheKey?: string;
     priorityTimeSec?: number;
+    maxBatches?: number;
     onProgress?: (translatedCues: SubtitleCue[], origCues: SubtitleCue[], done: boolean) => void;
     isCancelled?: () => boolean;
   }
@@ -2037,10 +2038,17 @@ export async function translateSubtitleCuesProgressively(
       order.push(bIdx);
     }
   };
-  pushIdx(prioBatchIdx);
-  pushIdx(prioBatchIdx + 1);
-  pushIdx(0);
-  for (let i = 0; i < batches.length; i++) pushIdx(i);
+  // Windowed On-Demand Ordering: translate current window first (+next 4 batches ~= 12-15 minutes),
+  // NEVER fire 350 nonstop translation requests on a 16-hour video!
+  const maxBatches = Math.max(2, Math.min(batches.length, opts?.maxBatches ?? 5));
+  for (let offset = 0; offset < maxBatches; offset++) {
+    pushIdx(prioBatchIdx + offset);
+  }
+  if (order.length < maxBatches && prioBatchIdx > 0) {
+    pushIdx(prioBatchIdx - 1);
+  }
+  const activeOrder = order.slice(0, maxBatches);
+  const coversEntireVideo = activeOrder.length >= batches.length;
 
   const result: SubtitleCue[] = merged.map((c) => ({ ...c }));
   let translatedBatches = 0;
@@ -2049,7 +2057,6 @@ export async function translateSubtitleCuesProgressively(
     if (opts?.isCancelled?.()) return;
     const b = batches[bIdx];
     const texts = b.items.map((x) => x.text);
-    // Per-batch guard: skip already-Persian batches in 0ms (handles partial Worker translation cleanly!)
     if (isTextsAlreadyInTargetLangClient(texts, tl, "")) {
       if (isFa) {
         for (let k = 0; k < b.items.length; k++) {
@@ -2070,25 +2077,25 @@ export async function translateSubtitleCuesProgressively(
     if (changed) translatedBatches++;
   };
 
-  // Wave 0: translate priority batch(es) IMMEDIATELY so user sees fluent Persian in ~0.6s!
-  const firstWaveCount = Math.min(2, order.length);
-  await Promise.all(order.slice(0, firstWaveCount).map((bIdx) => runBatch(bIdx)));
+  // Wave 0: translate current timestamp batch IMMEDIATELY (~0.5s!)
+  const firstWaveCount = Math.min(2, activeOrder.length);
+  await Promise.all(activeOrder.slice(0, firstWaveCount).map((bIdx) => runBatch(bIdx)));
   if (opts?.isCancelled?.()) return { cues: result, origCues: merged };
 
-  const allDoneAfterFirst = firstWaveCount >= order.length;
+  const allDoneAfterFirst = firstWaveCount >= activeOrder.length;
   opts?.onProgress?.(splitLongTranslatedCuesClient(result), merged, allDoneAfterFirst);
 
-  // Remaining batches: smooth waves of 2 across the ENTIRE video!
-  for (let pos = firstWaveCount; pos < order.length; pos += 2) {
+  // Wave 1..2: finish ONLY the remaining batches inside the active ~12-min window (max 3 extra batches!)
+  for (let pos = firstWaveCount; pos < activeOrder.length; pos += 2) {
     if (opts?.isCancelled?.()) return { cues: result, origCues: merged };
-    const wave = order.slice(pos, pos + 2);
+    const wave = activeOrder.slice(pos, pos + 2);
     await Promise.all(wave.map((bIdx) => runBatch(bIdx)));
     if (opts?.isCancelled?.()) return { cues: result, origCues: merged };
-    opts?.onProgress?.(splitLongTranslatedCuesClient(result), merged, pos + 2 >= order.length);
+    opts?.onProgress?.(splitLongTranslatedCuesClient(result), merged, pos + 2 >= activeOrder.length);
   }
 
   const finalSplit = splitLongTranslatedCuesClient(result);
-  if (fullCacheKey && translatedBatches > 0) {
+  if (fullCacheKey && coversEntireVideo && translatedBatches > 0) {
     cacheSet(fullCacheKey, finalSplit, 20 * 60 * 1000);
   }
   return { cues: finalSplit, origCues: merged };
@@ -2127,10 +2134,10 @@ export async function fetchBrowserDirectSubtitles(
   };
 
   const runners: Array<Promise<{ cues: SubtitleCue[]; code: string }>> = [
-    ...PUBLIC_INVIDIOUS_INSTANCES.map(async (base) => {
+    ...PUBLIC_INVIDIOUS_INSTANCES.slice(0, 2).map(async (base) => {
       const d = await fetchJsonTimeout<{ captions?: Array<{ url?: string; label?: string; language_code?: string; languageCode?: string }> }>(
         `${base}/api/v1/captions/${encodeURIComponent(videoId)}`,
-        4500
+        2800
       );
       const list = (d?.captions || [])
         .filter((c) => c?.url)
@@ -2145,10 +2152,10 @@ export async function fetchBrowserDirectSubtitles(
       if (!cues.length) throw new Error("0 inv cues");
       return { cues, code: picked.code };
     }),
-    ...PUBLIC_PIPED_INSTANCES.map(async (base) => {
+    ...PUBLIC_PIPED_INSTANCES.slice(0, 1).map(async (base) => {
       const d = await fetchJsonTimeout<{ subtitles?: Array<{ url?: string; code?: string; autoGenerated?: boolean }> }>(
         `${base}/streams/${encodeURIComponent(videoId)}`,
-        4500
+        2800
       );
       const list = (d?.subtitles || [])
         .filter((s) => s?.url && s?.code)

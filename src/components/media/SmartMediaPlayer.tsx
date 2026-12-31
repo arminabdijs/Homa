@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import type HlsType from "hls.js";
 import {
   BookmarkPlus,
@@ -526,6 +526,8 @@ function findActiveCueText(list: SubtitleCue[], t: number): string {
   return idx >= 0 && t <= list[idx].end + 0.12 ? list[idx].text : "";
 }
 
+const EMPTY_SUBTITLE_CUES: SubtitleCue[] = [];
+
 const BilingualSubtitleOverlay: React.FC<{
   cues: SubtitleCue[];
   secondaryCues?: SubtitleCue[];
@@ -544,7 +546,7 @@ const BilingualSubtitleOverlay: React.FC<{
   offsetSec?: number;
   forceRtl?: boolean;
   loading?: boolean;
-}> = ({
+}> = memo(({
   cues,
   secondaryCues = [],
   enabled,
@@ -694,7 +696,7 @@ const BilingualSubtitleOverlay: React.FC<{
       </div>
     </div>
   );
-};
+});
 
 /* =========================================================================
    2. MAIN UNIFIED CINEMA MEDIA PLAYER (v34 — v30 Design Perfected!)
@@ -1153,6 +1155,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   nativeCaptionFallbackRef.current = nativeCaptionFallback;
   const rawLocalSubCuesRef = useRef<{ vid: string; cues: SubtitleCue[]; code?: string } | null>(null);
   const subTransJobIdRef = useRef(0);
+  const activeRawCuesForWindowRef = useRef<{ vid: string; cues: SubtitleCue[]; origCues: SubtitleCue[]; targetLang: string; sourceCode: string; cacheTag: string; lastWinSec: number } | null>(null);
 
   const updateSubtitlesEnabled = (next: boolean) => {
     setSubtitlesEnabled(next);
@@ -1225,10 +1228,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     }
     let firstChunkDelivered = false;
+    const startPrioritySec = curTimeRef.current || 0;
+    activeRawCuesForWindowRef.current = {
+      vid: item.videoId || "local",
+      cues,
+      origCues,
+      targetLang: tl,
+      sourceCode: opts?.sourceCode || "",
+      cacheTag: opts?.cacheTag || item.videoId || "local",
+      lastWinSec: startPrioritySec,
+    };
     await translateSubtitleCuesProgressively(cues, tl, ytProxyUrl, {
       sourceCode: opts?.sourceCode,
       cacheKey: opts?.cacheTag || item.videoId || "local",
-      priorityTimeSec: curTimeRef.current || 0,
+      priorityTimeSec: startPrioritySec,
+      maxBatches: 5,
       isCancelled: isStale,
       onProgress: (partialTranslated, cleanOrig, done) => {
         if (isStale()) return;
@@ -1345,7 +1359,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (!targetCode) return;
     if (!manual) qualityEnforceCountRef.current++;
     lastQualityEnforceAtRef.current = Date.now();
-    sendYtCommand("setPlaybackQualityRange", [targetCode, targetCode]);
+    // Set ceiling to exact targetCode (`<=720p` / `<=480p` / `<=360p`) & request targetCode without deadlocking DASH on slow connections!
+    const minFloor = mode === "720" ? "medium" : "tiny";
+    sendYtCommand("setPlaybackQualityRange", [minFloor, targetCode]);
     sendYtCommand("setPlaybackQuality", [targetCode]);
   };
 
@@ -1375,9 +1391,42 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (opt) addToast(`کیفیت پخش روی «${opt.shortLabel}» تنظیم شد.`);
   };
 
-  // Homa strictly renders 100% custom subtitles inside BilingualSubtitleOverlay (NEVER exposes YouTube's raw player chrome!)
-  const activateNativeYtCaptionFallback = (_srcCode = "", _targetLang = "fa") => {
-    return false;
+  // Residential-IP Caption Fallback: if YouTube blocks Cloudflare/mirror IPs for this video,
+  // seamlessly activate YouTube's built-in captions (auto-translated to Persian/targetLang) inside the iframe
+  // while keeping pointerEvents="none" and Homa's Cinema HUD intact!
+  const activateNativeYtCaptionFallback = (srcCode = "", targetLang = "fa") => {
+    if (!useOfficialEmbed) return false;
+    nativeCaptionFallbackRef.current = true;
+    setNativeCaptionFallback(true);
+    const tl = (targetLang || "").trim().toLowerCase();
+    const cleanSrc = srcCode && srcCode !== "auto" && srcCode !== "local" ? srcCode : "";
+    const applyTrack = () => {
+      if (!nativeCaptionFallbackRef.current) return;
+      sendYtCommand("loadModule", ["captions"]);
+      sendYtCommand("loadModule", ["cc"]);
+      const primaryCode = cleanSrc || (tl && tl !== "off" ? tl : "en");
+      const trackOpt: Record<string, unknown> = { languageCode: primaryCode };
+      if (tl && tl !== "off" && !primaryCode.toLowerCase().startsWith(tl)) {
+        trackOpt.translationLanguage = { languageCode: tl };
+      }
+      sendYtCommand("setOption", ["captions", "reload", true]);
+      sendYtCommand("setOption", ["captions", "track", trackOpt]);
+      sendYtCommand("setOption", ["cc", "track", trackOpt]);
+      if (!cleanSrc && tl && tl !== "off" && tl !== "en") {
+        window.setTimeout(() => {
+          if (nativeCaptionFallbackRef.current) {
+            const enOpt = { languageCode: "en", translationLanguage: { languageCode: tl } };
+            sendYtCommand("setOption", ["captions", "track", enOpt]);
+            sendYtCommand("setOption", ["cc", "track", enOpt]);
+          }
+        }, 280);
+      }
+      sendYtCommand("setOption", ["captions", "fontSize", 0]);
+    };
+    applyTrack();
+    window.setTimeout(applyTrack, 500);
+    window.setTimeout(applyTrack, 1500);
+    return true;
   };
 
   // Smart Cross-Platform Autoplay Nudge:
@@ -1713,6 +1762,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     captionsInflightRef.current = null;
     captionsDiscoveryDoneVidRef.current = "";
     subTransJobIdRef.current++;
+    activeRawCuesForWindowRef.current = null;
     setSubtitleTracks([]);
     setCaptionsFetched(false);
     setLoadingCaptions(false);
@@ -2289,7 +2339,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     warmIframeVidRef.current = item.videoId;
     const shouldStartMuted = Boolean(bootInStandby || muted || startEmbedMuted);
     embedStartedMutedRef.current = Boolean(muted || startEmbedMuted);
-    const vqParam = !isMobileTouchDevice && qualityLockRef.current !== "auto" ? qualityLockToEmbedCode(qualityLockRef.current) : undefined;
+    const vqParam = undefined;
     const ccLang = translateLang && translateLang !== "off" ? translateLang : "fa";
     const base = buildDirectEmbedUrl(
       item.videoId,
@@ -3701,6 +3751,31 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const handleSeek = (sec: number) => {
     const dur = getDurationSec();
     const clamped = Math.max(0, dur > 0 ? Math.min(dur, sec) : sec);
+    const winCtx = activeRawCuesForWindowRef.current;
+    if (
+      winCtx &&
+      subtitlesEnabled &&
+      !nativeCaptionFallbackRef.current &&
+      winCtx.vid === (item.videoId || "local") &&
+      winCtx.cues.length > 140 &&
+      Math.abs(clamped - winCtx.lastWinSec) > 210
+    ) {
+      winCtx.lastWinSec = clamped;
+      const seekJobId = ++subTransJobIdRef.current;
+      void translateSubtitleCuesProgressively(winCtx.cues, winCtx.targetLang, ytProxyUrl, {
+        sourceCode: winCtx.sourceCode,
+        cacheKey: winCtx.cacheTag,
+        priorityTimeSec: clamped,
+        maxBatches: 5,
+        isCancelled: () => subTransJobIdRef.current !== seekJobId,
+        onProgress: (partialTranslated, cleanOrig, done) => {
+          if (subTransJobIdRef.current !== seekJobId) return;
+          setSubtitleCues(partialTranslated.filter((c) => Boolean(c.text.trim())));
+          setOriginalSubtitleCues(winCtx.origCues.length ? winCtx.origCues : cleanOrig);
+          if (done) setSubTranslatingBg(false);
+        },
+      });
+    }
     const el = activeMediaEl();
     if (el) {
       el.currentTime = clamped;
@@ -5158,6 +5233,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         pointerEvents: "auto",
                         opacity: showEmbedPauseShield || autoNextCountdown !== null || (isAdPaused && isAdPlaying) ? 0 : 1,
                       }
+                    : nativeCaptionFallback
+                    ? {
+                        position: "absolute",
+                        inset: 0,
+                        width: "100%",
+                        height: "100%",
+                        pointerEvents:
+                          showStartupCurtain && startupNeedsTap && !stalledBlackScreen && !relayBypassing && !loading
+                            ? "auto"
+                            : "none",
+                        opacity: showEmbedPauseShield || autoNextCountdown !== null || (isAdPaused && isAdPlaying) ? 0 : 1,
+                      }
                     : {
                         position: "absolute",
                         left: 0,
@@ -5499,8 +5586,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
       <BilingualSubtitleOverlay
         cues={subtitleCues}
-        secondaryCues={subBilingual ? originalSubtitleCues : []}
-        enabled={subtitlesEnabled && (!useOfficialEmbed || hasRealVideoStarted) && !pipActive && !isAdPlaying && !isAdPaused && !adPassThrough}
+        secondaryCues={subBilingual ? originalSubtitleCues : EMPTY_SUBTITLE_CUES}
+        enabled={subtitlesEnabled && !nativeCaptionFallback && (!useOfficialEmbed || hasRealVideoStarted) && !pipActive && !isAdPlaying && !isAdPaused && !adPassThrough}
         size={subtitleSize}
         bgStyle={subtitleBg}
         textColor={subtitleColor}

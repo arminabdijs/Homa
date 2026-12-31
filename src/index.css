@@ -224,8 +224,6 @@
 
 .modal-overlay {
   background-color: var(--backdrop);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
 }
 
 .font-tnum {

@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.37.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.38.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -4263,8 +4263,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.37.0",
-            engine: "bordar-subs-unstoppable-v7.37.0",
+            version: "7.38.0",
+            engine: "bordar-subs-unstoppable-v7.38.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -5466,7 +5466,7 @@ export default {
         let engineUsed = "none";
 
         // ---------------- PHASE A: BALANCED 4-STAGE EXTRACTION (9.5s BUDGET, <= 3 SOCKETS/WAVE!) ----------------
-        const extractDeadline = Date.now() + 9500;
+        const extractDeadline = Date.now() + 5800;
         const hasBudget = (minMs = 900) => Date.now() + minMs < extractDeadline;
         const trDiag = diagOut ? (diagOut.trDiag = {}) : null;
 
@@ -5653,7 +5653,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.37.0",
+            workerVersion: "7.38.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,
