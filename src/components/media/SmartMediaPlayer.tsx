@@ -919,9 +919,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
   const [forceRelayForVid, setForceRelayForVid] = useState<string | null>(null);
   const [relayRetryTick, setRelayRetryTick] = useState<number>(0);
-  const [useNoCookieEmbed, setUseNoCookieEmbed] = useState<boolean>(false);
+  // Default to Privacy-Enhanced `youtube-nocookie.com` (drastically fewer ads than standard youtube.com & faster boot!)
+  const [useNoCookieEmbed, setUseNoCookieEmbed] = useState<boolean>(true);
   const [altEmbedMirrorIdx, setAltEmbedMirrorIdx] = useState<number>(-1);
   const noCookieTriedRef = useRef<boolean>(false);
+  const silentAdBypassVidRef = useRef<string>("");
+  const silentAdStreamRef = useRef<ResolvedYouTubeStream | null>(null);
   const relayOriginErrorRef = useRef<number | null>(null);
   const embedRetryCountRef = useRef<number>(0);
   const [relayBypassing, setRelayBypassing] = useState<boolean>(false);
@@ -1359,7 +1362,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     relayOriginErrorRef.current = null;
     embedRetryCountRef.current = 0;
     noCookieTriedRef.current = false;
-    setUseNoCookieEmbed(false);
+    setUseNoCookieEmbed(true);
+    silentAdBypassVidRef.current = "";
+    silentAdStreamRef.current = null;
     setAltEmbedMirrorIdx(-1);
     const keepNativeAudioOrRelay = Boolean(item.kind === "youtube" && item.videoId && relayFirstMode);
     if (keepNativeAudioOrRelay && item.videoId) {
@@ -1497,7 +1502,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         thumbnail: posterThumb,
         qualities: [],
         related: [],
-        embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, targetStart, undefined, startEmbedMuted),
+        embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, targetStart, undefined, startEmbedMuted, true),
       });
       setLoading(false);
 
@@ -1577,6 +1582,35 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (standby || item.kind !== "youtube" || !item.videoId || forceRelayForVid !== item.videoId) return;
     let cancelled = false;
     const vid = item.videoId;
+
+    const silentResolved =
+      silentAdStreamRef.current && silentAdStreamRef.current.videoId === vid
+        ? silentAdStreamRef.current
+        : null;
+    if (silentResolved) {
+      silentAdStreamRef.current = null;
+      setEmbedErrorCode(null);
+      setYtStream(silentResolved);
+      if (silentResolved.subtitles?.length) {
+        setSubtitleTracks(silentResolved.subtitles);
+        setCaptionsFetched(true);
+      }
+      if (mpAudioOnly && (silentResolved.audioUrl || silentResolved.videoUrl)) {
+        setPreferHls(false);
+        setSelectedQualityUrl(silentResolved.audioUrl || silentResolved.videoUrl || "");
+      } else if (silentResolved.hlsUrl) {
+        setPreferHls(true);
+      } else if (silentResolved.qualities?.length) {
+        const picked = pickBestQuality1080(silentResolved.qualities);
+        setSelectedQualityUrl(picked?.url || silentResolved.videoUrl || "");
+      } else if (silentResolved.videoUrl) {
+        setSelectedQualityUrl(silentResolved.videoUrl);
+      }
+      setRelayBypassing(false);
+      setLoading(false);
+      onResolvedStream?.(silentResolved);
+      return;
+    }
 
     if (preResolvedStream && preResolvedStream.videoId === vid && reloadTick === 0 && relayRetryTick === 0) {
       setYtStream(preResolvedStream);
@@ -1982,25 +2016,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [useOfficialEmbed, reloadTick, iframeEpoch, pipActive, useNoCookieEmbed, forceMutedEmbed]);
 
-  // Hyper-Fast Hover & PointerDown Pre-Cue Engine (ONLY when parked in standby):
-  // - On `pointerdown`: fires `cueVideoById` at 0ms (80-150ms BEFORE `click` fires!)
-  // - On hover: fires after just 90ms so DASH playback config is ALREADY in RAM before click!
+  // Instant PointerDown Pre-Cue Engine (ONLY on actual press in standby — 0ms head-start with ZERO hover ad-pacing spam!):
   useEffect(() => {
-    if (!standby || !preCueVideoId || !ytBridgeReady || !useOfficialEmbed) return;
+    if (!standby || !preCueImmediate || !preCueVideoId || !ytBridgeReady || !useOfficialEmbed) return;
     if (preCuedVidRef.current === preCueVideoId || warmIframeVidRef.current === preCueVideoId) return;
-    const runCue = () => {
-      if (!standbyRef.current || !ytBridgeReadyRef.current) return;
-      preCuedVidRef.current = preCueVideoId;
-      warmIframeVidRef.current = preCueVideoId;
-      sendYtCommand("mute");
-      sendYtCommand("cueVideoById", [{ videoId: preCueVideoId, startSeconds: 0 }]);
-    };
-    if (preCueImmediate) {
-      runCue();
-      return;
-    }
-    const tid = window.setTimeout(runCue, 90);
-    return () => window.clearTimeout(tid);
+    preCuedVidRef.current = preCueVideoId;
+    warmIframeVidRef.current = preCueVideoId;
+    sendYtCommand("mute");
+    sendYtCommand("cueVideoById", [{ videoId: preCueVideoId, startSeconds: 0 }]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [standby, preCueVideoId, preCueImmediate, ytBridgeReady, useOfficialEmbed]);
 
@@ -2142,10 +2165,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setIframeEpoch((e) => e + 1);
           return;
         }
-        // 2. YouTube Error 153 -> clean 1x retry via `youtube-nocookie.com` before Relay (ref-guarded, never loops!)
+        // 2. YouTube Error 153 -> clean 1x alternate host retry (`nocookie` <-> `youtube.com`) before Relay (ref-guarded, never loops!)
         if (code === 153 && !noCookieTriedRef.current) {
           noCookieTriedRef.current = true;
-          setUseNoCookieEmbed(true);
+          setUseNoCookieEmbed((prev) => !prev);
           setIframeEpoch((e) => e + 1);
           return;
         }
@@ -2457,14 +2480,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 3
         );
         const isLiveStream = Boolean(item.isLive || itemDurationRef.current === -1);
+        const isResumingMainPos = Boolean(
+          resumeStartRef.current > 5 && Math.abs(reportedCur - resumeStartRef.current) <= 4
+        );
         const isUnstartedSlotAd = Boolean(
           !isLiveStream &&
             !hasRealVideoStartedRef.current &&
+            !isResumingMainPos &&
             pState !== 1 &&
             pState !== 2 &&
-            reportedCur > 0.2 &&
+            reportedCur > 0.25 &&
             reportedCur < 120 &&
-            (loadedFrac <= 0.002 || curMovedForward)
+            curMovedForward &&
+            loadedFrac <= 0.002
         );
         const isZeroLoadedPreRollAd = Boolean(
           !isLiveStream &&
@@ -2548,6 +2576,37 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             adPeakCurLocal = Math.max(0, reportedCur);
             adKnownDurLocal = reportedDur > 0 && reportedDur <= 120 ? reportedDur : 0;
             adLastInfoTickRef.current = nowMs;
+            // SILENT AUTO AD-BYPASS (ZERO speed cost on ad-free videos, ZERO UI disruption if unavailable!):
+            // If a real pre-roll or mid-roll ad appears on nocookie embed, race our Cloudflare Worker silently
+            // for an ad-free direct stream; if it arrives while the ad is still playing, swap straight into Homa's
+            // native ad-free player at the exact second (skips the ad AND prevents all future mid-rolls on this video)!
+            const targetVid = item.videoId;
+            if (targetVid && !relayFirstMode && silentAdBypassVidRef.current !== targetVid && !standbyRef.current) {
+              silentAdBypassVidRef.current = targetVid;
+              resolveYouTubePlayable(targetVid, item.playlistId, "proxy", ytProxyUrl, false, false)
+                .then((resolved) => {
+                  const hasPlayable = Boolean(resolved.hlsUrl || resolved.videoUrl);
+                  if (
+                    !hasPlayable ||
+                    standbyRef.current ||
+                    !adActiveRef.current ||
+                    warmIframeVidRef.current !== targetVid
+                  ) {
+                    return;
+                  }
+                  const safeSec = Math.max(0, Math.floor(lastMainTimeRef.current || resumeStartRef.current || 0));
+                  resumeStartRef.current = safeSec;
+                  silentAdStreamRef.current = resolved;
+                  adActiveRef.current = false;
+                  setIsAdPlaying(false);
+                  setIsAdPaused(false);
+                  setStalledBlackScreen(false);
+                  setStartupNeedsTap(false);
+                  setMediaPlaying(true);
+                  setForceRelayForVid(targetVid);
+                })
+                .catch(() => {});
+            }
           } else {
             adExitCooldownUntil = nowMs + 2600;
             adExitGraceUntilRef.current = nowMs + 2600;

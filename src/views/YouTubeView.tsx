@@ -2564,14 +2564,13 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     [toggleWatchLater, data.settings.ytProxyUrl]
   );
 
+  // Hover prefetches Worker metadata ONLY (never spams YouTube's player/ad endpoint on casual mouse-over!)
+  // Actual 0ms player pre-cue fires on `onPointerDown` via `handlePointerPreCue` right as user clicks!
   const handleHoverPrefetch = useCallback(
     (vid: string) => {
       prefetchWatchDetails(vid, data.settings.ytProxyUrl);
-      if (page !== "watch" && vid) {
-        setStandbyPreCue((prev) => (prev.vid === vid ? prev : { vid, immediate: false }));
-      }
     },
-    [data.settings.ytProxyUrl, page]
+    [data.settings.ytProxyUrl]
   );
 
   const handlePointerPreCue = useCallback(
