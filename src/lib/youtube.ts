@@ -385,9 +385,11 @@ export function buildDirectEmbedUrl(
   startSec = 0,
   preferredQuality?: string,
   mute = false,
-  useNoCookie = false
+  useNoCookie = false,
+  ccLoadPolicy = false,
+  ccLangPref = ""
 ): string {
-  // Official www.youtube.com/embed (`controls=0&fs=0&cc_load_policy=0` -> 100% Madar Cinema HUD & Custom Subtitle Template ONLY!)
+  // Official www.youtube.com/embed (`controls=0&fs=0` -> Homa Cinema HUD + optional native residential-IP CC fallback!)
   const params = new URLSearchParams({
     enablejsapi: "1",
     controls: "0",
@@ -397,11 +399,14 @@ export function buildDirectEmbedUrl(
     disablekb: "1",
     rel: "0",
     hl: "fa",
-    cc_load_policy: "0",
+    cc_load_policy: ccLoadPolicy ? "1" : "0",
     iv_load_policy: "3",
     playsinline: "1",
     autoplay: autoplay ? "1" : "0",
   });
+  if (ccLoadPolicy && ccLangPref && ccLangPref !== "off") {
+    params.set("cc_lang_pref", ccLangPref);
+  }
   if (typeof window !== "undefined" && window.location?.origin) {
     params.set("origin", window.location.origin);
   }
@@ -1442,7 +1447,7 @@ export async function fetchSubtitleCuesWithMeta(vttUrl: string): Promise<Subtitl
   if (cached && (cached.cues.length > 0 || cached.status === "music-only")) return cached;
   try {
     const ctrl = new AbortController();
-    const tid = window.setTimeout(() => ctrl.abort(), 22000);
+    const tid = window.setTimeout(() => ctrl.abort(), 11000);
     try {
       const res = await fetch(vttUrl, { signal: ctrl.signal });
       if (!res.ok) return { cues: [], status: "empty" };

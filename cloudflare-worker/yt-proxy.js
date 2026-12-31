@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.33.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.34.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -2891,15 +2891,9 @@ async function fetchFederatedSubtitleCues(vid, preferredLang = "") {
     return await Promise.any(runners);
   };
 
-  for (const [invS, pipS] of [
-    [SERVER_INVIDIOUS_FALLBACKS.slice(0, 2), SERVER_PIPED_FALLBACKS.slice(0, 2)],
-    [SERVER_INVIDIOUS_FALLBACKS.slice(2, 5), SERVER_PIPED_FALLBACKS.slice(2, 4)],
-    [SERVER_INVIDIOUS_FALLBACKS.slice(5, 7), SERVER_PIPED_FALLBACKS.slice(4, 6)],
-  ]) {
-    try {
-      return await tryWave(invS, pipS);
-    } catch {}
-  }
+  try {
+    return await tryWave(SERVER_INVIDIOUS_FALLBACKS.slice(0, 2), SERVER_PIPED_FALLBACKS.slice(0, 1));
+  } catch {}
   return null;
 }
 
@@ -4138,8 +4132,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.33.0",
-            engine: "bordar-subs-unstoppable-v7.33.0",
+            version: "7.34.0",
+            engine: "bordar-subs-unstoppable-v7.34.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -5339,35 +5333,59 @@ export default {
         let alreadyTargetTranslated = false;
         let engineUsed = "none";
 
-        // ---------------- PHASE A: EXTRACT CLEAN SOURCE CUES (STRICTLY <= 3 SOCKETS PER WAVE) ----------------
-        // STAGE 1: Fast direct timedtext extraction (json3 + srv3 + unmodified rawTarget/vtt) — ZERO translation inside race!
+        // ---------------- PHASE A: FAST TIME-BOXED EXTRACTION (STRICT <= 6.5s BUDGET, <= 3 SOCKETS/WAVE!) ----------------
+        const extractDeadline = Date.now() + 6500;
+        const hasBudget = (minMs = 900) => Date.now() + minMs < extractDeadline;
+
+        // STAGE 1: Fast direct timedtext extraction + unauthenticated public timedtext fallback (bypasses `exp=xpe` on manual tracks!)
         if (rawTarget && isYtTimedText) {
-          try {
-            const win1 = await Promise.any([
-              fetchTimedText(rawTarget, "json3", false, 3200, false).then((txt) => {
+          const s1Jobs = [
+            fetchTimedText(rawTarget, "json3", false, 2400, false).then((txt) => {
+              const p = parseTimedTextPayloadRaw(txt);
+              if (p.musicOnly) sawMusicOnly = true;
+              if (!p.cues.length) throw new Error("0 json3 cues");
+              return { cues: p.cues, engine: "timedtext-json3" };
+            }),
+            fetchTimedText(rawTarget, "srv3", false, 2400, false).then((txt) => {
+              const p = parseTimedTextPayloadRaw(txt);
+              if (p.musicOnly) sawMusicOnly = true;
+              if (!p.cues.length) throw new Error("0 srv3 cues");
+              return { cues: p.cues, engine: "timedtext-xml" };
+            }),
+          ];
+          if (/^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+            const pubLang = srcLang || "en";
+            s1Jobs.push(
+              fetchWithTimeout(
+                `https://www.youtube.com/api/timedtext?v=${encodeURIComponent(vid)}&lang=${encodeURIComponent(pubLang)}&fmt=json3`,
+                { headers: webSubHeaders },
+                2200
+              ).then(async (res) => {
+                if (!res.ok) throw new Error("pub timedtext err");
+                const txt = await res.text();
                 const p = parseTimedTextPayloadRaw(txt);
                 if (p.musicOnly) sawMusicOnly = true;
-                if (!p.cues.length) throw new Error("0 json3 cues");
-                return { cues: p.cues, engine: "timedtext-json3" };
-              }),
-              fetchTimedText(rawTarget, "srv3", false, 3200, false).then((txt) => {
-                const p = parseTimedTextPayloadRaw(txt);
-                if (p.musicOnly) sawMusicOnly = true;
-                if (!p.cues.length) throw new Error("0 srv3 cues");
-                return { cues: p.cues, engine: "timedtext-xml" };
-              }),
-              fetchTimedText(rawTarget, null, false, 3200, cTag === "web").then((txt) => {
+                if (!p.cues.length) throw new Error("0 pub cues");
+                return { cues: p.cues, engine: "timedtext-public" };
+              })
+            );
+          } else {
+            s1Jobs.push(
+              fetchTimedText(rawTarget, null, false, 2400, cTag === "web").then((txt) => {
                 const p = parseTimedTextPayloadRaw(txt);
                 if (p.musicOnly) sawMusicOnly = true;
                 if (!p.cues.length) throw new Error("0 raw cues");
                 return { cues: p.cues, engine: "timedtext-raw" };
-              }),
-            ]);
+              })
+            );
+          }
+          try {
+            const win1 = await Promise.any(s1Jobs);
             sourceCues = win1.cues;
             engineUsed = win1.engine;
           } catch {}
         } else if (rawTarget) {
-          const directTxt = await fetchTimedText(rawTarget, null, false, 3400, false).catch(() => "");
+          const directTxt = await fetchTimedText(rawTarget, null, false, 2800, false).catch(() => "");
           const p = parseTimedTextPayloadRaw(directTxt);
           if (p.musicOnly) sawMusicOnly = true;
           if (p.cues.length) {
@@ -5376,15 +5394,13 @@ export default {
           }
         }
 
-        // Fast music-only exit: if YouTube served a real caption track that contained ONLY `[Music]`/`[Applause]` tags,
-        // stop immediately (~200ms) and report `status: "music-only"` instead of falsely flagging as restricted!
         if (!sourceCues.length && sawMusicOnly) {
           return { finalVtt: "", didTranslate: false, engineUsed: "music-only", status: "music-only", ms: Date.now() - tStart };
         }
 
-        // STAGE 1.5: Fresh multi-client re-fetch (Wave A: VR+vd, IOS+vd, AND -> Wave B: TV7, MWEB, VR-clean)
+        // STAGE 1.5: Fresh multi-client re-fetch (Wave A: VR+vd, IOS+vd, AND -> Wave B: TV7, MWEB, TV_SIMPLY #85)
         const freshDiag = diagOut ? (diagOut.freshDiag = {}) : null;
-        if (!sourceCues.length && /^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+        if (!sourceCues.length && hasBudget(1400) && /^[a-zA-Z0-9_-]{11}$/.test(vid)) {
           const freshHit = await fetchFreshClientSubtitleCues(vid, srcLang, tlang, freshDiag);
           if (freshHit?.musicOnly && !freshHit.cues.length) {
             return { finalVtt: "", didTranslate: false, engineUsed: "music-only", status: "music-only", ms: Date.now() - tStart };
@@ -5396,51 +5412,37 @@ export default {
           }
         }
 
-        // STAGE 2: Web-header VTT fallback + InnerTube `get_transcript`
+        // STAGE 2: InnerTube `get_transcript` + fast top-tier Federated mirror in parallel (strictly time-boxed!)
         const trDiag = diagOut ? (diagOut.trDiag = {}) : null;
-        if (!sourceCues.length) {
-          const [vttFallbackTxt, trCues] = await Promise.all([
-            rawTarget && isYtTimedText ? fetchTimedText(rawTarget, "vtt", false, 2600, true).catch(() => "") : Promise.resolve(""),
-            /^[a-zA-Z0-9_-]{11}$/.test(vid) ? fetchYouTubeTranscriptCues(vid, effEnv, trDiag).catch(() => []) : Promise.resolve([]),
-          ]);
-          const vp = parseTimedTextPayloadRaw(vttFallbackTxt);
-          if (vp.musicOnly) sawMusicOnly = true;
-          if (vp.cues.length) {
-            sourceCues = vp.cues;
-            engineUsed = "timedtext-vtt-web";
-          } else if (Array.isArray(trCues) && trCues.length) {
-            const cleanTr = dedupeAndSmoothCues(trCues);
-            if (cleanTr.length) {
-              sourceCues = cleanTr;
-              engineUsed = "innertube-transcript";
-            } else {
-              sawMusicOnly = true;
-            }
-          }
+        if (!sourceCues.length && hasBudget(1200) && /^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+          try {
+            const win2 = await Promise.any([
+              fetchYouTubeTranscriptCues(vid, effEnv, trDiag).then((trCues) => {
+                if (!Array.isArray(trCues) || !trCues.length) throw new Error("0 tr");
+                const cleanTr = dedupeAndSmoothCues(trCues);
+                if (!cleanTr.length) { sawMusicOnly = true; throw new Error("music-only tr"); }
+                return { cues: cleanTr, srcCode: effectiveSrcLang, engine: "innertube-transcript" };
+              }),
+              fetchFederatedSubtitleCues(vid, tlang).then((fed) => {
+                if (!fed || !fed.cues.length) throw new Error("0 fed");
+                const cleanFed = dedupeAndSmoothCues(fed.cues);
+                if (!cleanFed.length) { sawMusicOnly = true; throw new Error("music-only fed"); }
+                return { cues: cleanFed, srcCode: fed.srcCode || effectiveSrcLang, engine: fed.engine };
+              }),
+            ]);
+            sourceCues = win2.cues;
+            effectiveSrcLang = win2.srcCode || effectiveSrcLang;
+            engineUsed = win2.engine;
+          } catch {}
         }
 
         if (!sourceCues.length && sawMusicOnly) {
           return { finalVtt: "", didTranslate: false, engineUsed: "music-only", status: "music-only", ms: Date.now() - tStart };
         }
 
-        // STAGE 3: All 13 Federated Invidious/Piped mirrors
-        if (!sourceCues.length && /^[a-zA-Z0-9_-]{11}$/.test(vid)) {
-          const fed = await fetchFederatedSubtitleCues(vid, tlang);
-          if (fed && fed.cues.length) {
-            const cleanFed = dedupeAndSmoothCues(fed.cues);
-            if (cleanFed.length) {
-              sourceCues = cleanFed;
-              effectiveSrcLang = fed.srcCode || effectiveSrcLang;
-              engineUsed = fed.engine;
-            } else {
-              return { finalVtt: "", didTranslate: false, engineUsed: "music-only", status: "music-only", ms: Date.now() - tStart };
-            }
-          }
-        }
-
-        // STAGE 4: Last-resort YouTube native `tlang` on `rawTarget` (only if all untranslated attempts failed)
-        if (!sourceCues.length && rawTarget && isYtTimedText && tlang && tlang !== "off") {
-          const ytTrTxt = await fetchTimedText(rawTarget, "json3", true, 2600, false).catch(() => "");
+        // STAGE 3: Last-resort YouTube native `tlang` on `rawTarget` (only if budget remains)
+        if (!sourceCues.length && hasBudget(1000) && rawTarget && isYtTimedText && tlang && tlang !== "off") {
+          const ytTrTxt = await fetchTimedText(rawTarget, "json3", true, 2000, false).catch(() => "");
           const ytP = parseTimedTextPayloadRaw(ytTrTxt);
           if (ytP.musicOnly && !ytP.cues.length) {
             return { finalVtt: "", didTranslate: false, engineUsed: "music-only", status: "music-only", ms: Date.now() - tStart };
@@ -5515,7 +5517,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.33.0",
+            workerVersion: "7.34.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,

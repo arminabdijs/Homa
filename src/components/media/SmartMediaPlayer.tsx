@@ -31,6 +31,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Subtitles,
   Video,
   Volume2,
@@ -98,7 +99,8 @@ function buildSameOriginPipUrl(videoId: string, playlistId?: string, startSec = 
   return base.toString();
 }
 
-type SettingsPanel = "root" | "speed" | "subtitles" | "subtitle-translate";
+type SettingsPanel = "root" | "quality" | "speed" | "subtitles" | "subtitle-translate";
+type QualityLockMode = "1080" | "720" | "480" | "360" | "auto";
 type SubtitleSize = "sm" | "md" | "lg";
 type SubtitleBgStyle = "youtube" | "solid" | "outline";
 type SubtitleColor = "white" | "yellow" | "cyan" | "lime" | "amber" | "pink";
@@ -177,17 +179,61 @@ function loadSavedSubBg(): SubtitleBgStyle {
   return "youtube";
 }
 
-// Strict Step-Down Quality Lock: 1080p -> (only if missing) 720p -> (only if missing) 480p -> 360p -> 240p -> 144p
+const QUALITY_LOCK_KEY = "sb_yt_quality_lock_v1";
+
+function loadSavedQualityLock(): QualityLockMode {
+  try {
+    const v = localStorage.getItem(QUALITY_LOCK_KEY);
+    if (v === "1080" || v === "720" || v === "480" || v === "360" || v === "auto") return v;
+  } catch {}
+  return "1080";
+}
+
+const QUALITY_LOCK_OPTIONS: Array<{ mode: QualityLockMode; label: string; shortLabel: string; embedCode: string; height: number }> = [
+  { mode: "1080", label: "قفل 1080p (Full HD)", shortLabel: "قفل 1080p", embedCode: "hd1080", height: 1080 },
+  { mode: "720", label: "قفل 720p (HD)", shortLabel: "قفل 720p", embedCode: "hd720", height: 720 },
+  { mode: "480", label: "قفل 480p (اقتصادی)", shortLabel: "قفل 480p", embedCode: "large", height: 480 },
+  { mode: "360", label: "قفل 360p (اینترنت ضعیف)", shortLabel: "قفل 360p", embedCode: "medium", height: 360 },
+  { mode: "auto", label: "خودکار (هوشمند تا 1080p)", shortLabel: "خودکار", embedCode: "default", height: 1080 },
+];
+
+const EMBED_QUALITY_LABELS: Record<string, string> = {
+  highres: "4K",
+  hd2160: "2160p",
+  hd1440: "1440p",
+  hd1080: "1080p",
+  hd720: "720p",
+  large: "480p",
+  medium: "360p",
+  small: "240p",
+  tiny: "144p",
+};
+
+// Strict Step-Down Quality Lock: target -> next highest existing tier <= target (NEVER jumps above target, NEVER drops below!)
 const QUALITY_CASCADE_CODES = ["hd1080", "hd720", "large", "medium", "small", "tiny"] as const;
 const QUALITY_LADDER_TIERS = [1080, 720, 480, 360, 240, 144] as const;
-const TARGET_MAX_HEIGHT = 1080;
+
+function qualityLockToMaxHeight(mode: QualityLockMode): number {
+  if (mode === "720") return 720;
+  if (mode === "480") return 480;
+  if (mode === "360") return 360;
+  return 1080;
+}
+
+function qualityLockToEmbedCode(mode: QualityLockMode): string {
+  if (mode === "720") return "hd720";
+  if (mode === "480") return "large";
+  if (mode === "360") return "medium";
+  if (mode === "auto") return "default";
+  return "hd1080";
+}
 
 function classifyResolutionTier(width?: number, height?: number): number {
   const w = Number(width) || 0;
   const h = Number(height) || 0;
   const shortSide = w > 0 && h > 0 ? Math.min(w, h) : h;
   const longSide = w > 0 && h > 0 ? Math.max(w, h) : w;
-  if (shortSide > 1150 || longSide > 2100) return shortSide; // 1440p / 2160p (strictly excluded while <=1080 exists)
+  if (shortSide > 1150 || longSide > 2100) return shortSide;
   if (shortSide >= 960 || longSide >= 1800) return 1080;
   if (shortSide >= 640 || longSide >= 1200) return 720;
   if (shortSide >= 420 || longSide >= 800) return 480;
@@ -196,15 +242,22 @@ function classifyResolutionTier(width?: number, height?: number): number {
   return shortSide > 0 ? 144 : 0;
 }
 
-function pickCascadeEmbedQuality(available: string[]): string {
-  if (!Array.isArray(available) || !available.length) return "hd1080";
-  for (const code of QUALITY_CASCADE_CODES) {
+function pickCascadeEmbedQuality(available: string[], lockMode: QualityLockMode = "1080"): string {
+  if (lockMode === "auto") return "";
+  const startCode = qualityLockToEmbedCode(lockMode);
+  const startIdx = Math.max(0, QUALITY_CASCADE_CODES.indexOf(startCode as (typeof QUALITY_CASCADE_CODES)[number]));
+  const allowedCascade = QUALITY_CASCADE_CODES.slice(startIdx);
+  if (!Array.isArray(available) || !available.length) return startCode;
+  for (const code of allowedCascade) {
     if (available.includes(code)) return code;
   }
-  return "hd1080";
+  return startCode;
 }
 
-function pickBestHlsLevel1080(levels: Array<{ width?: number; height?: number; bitrate?: number }>): number {
+function pickBestHlsLevelForTarget(
+  levels: Array<{ width?: number; height?: number; bitrate?: number }>,
+  targetH = 1080
+): number {
   if (!levels.length) return -1;
   const parsed = levels
     .map((lv, index) => ({
@@ -214,38 +267,46 @@ function pickBestHlsLevel1080(levels: Array<{ width?: number; height?: number; b
     }))
     .filter((x) => x.tier > 0);
   if (!parsed.length) return -1;
-  // Walk strictly down: 1080 -> 720 -> 480 -> 360 -> 240 -> 144 (ONLY stepping down if higher tier does not exist!)
-  for (const step of QUALITY_LADDER_TIERS) {
+  const ladder = QUALITY_LADDER_TIERS.filter((t) => t <= targetH);
+  for (const step of ladder) {
     const matches = parsed.filter((x) => x.tier === step).sort((a, b) => b.bw - a.bw);
     if (matches.length) return matches[0].index;
   }
-  const lowerOrEq = parsed.filter((x) => x.tier <= TARGET_MAX_HEIGHT).sort((a, b) => (b.tier - a.tier) || (b.bw - a.bw));
+  const lowerOrEq = parsed.filter((x) => x.tier <= targetH).sort((a, b) => (b.tier - a.tier) || (b.bw - a.bw));
   if (lowerOrEq.length) return lowerOrEq[0].index;
   return parsed.sort((a, b) => a.tier - b.tier)[0].index;
 }
 
-function pickBestQuality1080(
-  qualities: Array<{ label: string; height?: number; url: string; hasAudio: boolean }>
+function pickBestQualityForTarget(
+  qualities: Array<{ label: string; height?: number; url: string; hasAudio: boolean }>,
+  targetH = 1080
 ): { label: string; height?: number; url: string; hasAudio: boolean } | null {
   if (!qualities.length) return null;
   const parsed = qualities.map((q) => ({
     q,
     tier: classifyResolutionTier(0, q.height || parseInt(q.label, 10) || 360),
   }));
-  for (const step of QUALITY_LADDER_TIERS) {
+  const ladder = QUALITY_LADDER_TIERS.filter((t) => t <= targetH);
+  for (const step of ladder) {
     const hit = parsed.find((x) => x.tier === step);
     if (hit) return hit.q;
   }
-  const lowerOrEq = parsed.filter((x) => x.tier > 0 && x.tier <= TARGET_MAX_HEIGHT).sort((a, b) => b.tier - a.tier);
+  const lowerOrEq = parsed.filter((x) => x.tier > 0 && x.tier <= targetH).sort((a, b) => b.tier - a.tier);
   if (lowerOrEq.length) return lowerOrEq[0].q;
   return parsed.sort((a, b) => a.tier - b.tier)[0].q;
 }
 
-function appendHlsTargetHeight(rawUrl: string, targetH: number): string {
-  if (!rawUrl || targetH <= 0) return rawUrl;
+function appendHlsQualityParam(rawUrl: string, lockMode: QualityLockMode): string {
+  if (!rawUrl) return rawUrl;
   try {
     const u = new URL(rawUrl, window.location.origin);
-    u.searchParams.set("maxH", String(targetH));
+    u.searchParams.delete("targetH");
+    u.searchParams.delete("maxH");
+    if (lockMode === "auto") {
+      u.searchParams.set("maxH", "1080");
+    } else {
+      u.searchParams.set("targetH", String(qualityLockToMaxHeight(lockMode)));
+    }
     return u.toString();
   } catch {
     return rawUrl;
@@ -856,6 +917,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [localUrl, setLocalUrl] = useState<string | null>(null);
   const [ytStream, setYtStream] = useState<ResolvedYouTubeStream | null>(null);
   const [selectedQualityUrl, setSelectedQualityUrl] = useState<string>("");
+  const [qualityLock, setQualityLock] = useState<QualityLockMode>(() => loadSavedQualityLock());
+  const qualityLockRef = useRef<QualityLockMode>(qualityLock);
+  qualityLockRef.current = qualityLock;
+  const [currentQualityLabel, setCurrentQualityLabel] = useState<string>("");
+  const availableEmbedQualitiesRef = useRef<string[]>([]);
+  const lastQualityEnforceAtRef = useRef<number>(0);
+  const [forceNativeCaptions, setForceNativeCaptions] = useState<boolean>(false);
   const [preferHls, setPreferHls] = useState<boolean>(false);
   const [fallbackIdx, setFallbackIdx] = useState<number>(0);
   const [muted, setMuted] = useState(false);
@@ -1146,6 +1214,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     if (!isStale()) {
       setSubTranslatingBg(true);
       setLoadingSubCues(true);
+      // Show cleaned source cues immediately so user NEVER stares at an empty screen while Persian waves stream in!
+      const instantSource = cues
+        .map((c) => ({ ...c, text: stripNonDialogueSubtitleTags(c.text) }))
+        .filter((c) => Boolean(c.text.trim()));
+      if (instantSource.length > 0) {
+        setSubtitleCues(instantSource);
+        setOriginalSubtitleCues(instantSource);
+      }
     }
     let firstChunkDelivered = false;
     await translateSubtitleCuesProgressively(cues, tl, ytProxyUrl, {
@@ -1248,51 +1324,80 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     } catch {}
   };
 
-  // Suppress YouTube's built-in captions whenever Bordar's custom overlay is handling subtitles (pass `force=true` when turning CC off)
+  // Suppress YouTube's built-in captions cleanly WITHOUT calling `unloadModule("captions")`
+  // (destroying the module permanently breaks subsequent caption fallback in YouTube's 2025/2026 embed player!).
   const killYtNativeCaptions = (force = false) => {
     if (!force && nativeCaptionFallbackRef.current) return;
     sendYtCommand("setOption", ["captions", "track", {}]);
     sendYtCommand("setOption", ["cc", "track", {}]);
-    sendYtCommand("unloadModule", ["captions"]);
-    sendYtCommand("unloadModule", ["cc"]);
   };
 
-  // Zero-Limitation Last-Resort Fallback: if YouTube blocks 100% of external APIs on a video playing inside the user's residential-IP embed iframe,
-  // activate YouTube's own built-in captions (auto-translated to target language) while keeping Bordar's Cinema HUD intact!
+  // Enforce strict step-down Quality Lock on YouTube Official Embed (`setPlaybackQualityRange` + `setPlaybackQuality`)
+  const applyEmbedQualityLock = (availOverride?: string[]) => {
+    const mode = qualityLockRef.current;
+    if (mode === "auto") return;
+    const avail = availOverride && availOverride.length ? availOverride : availableEmbedQualitiesRef.current;
+    const targetCode = pickCascadeEmbedQuality(avail, mode);
+    if (!targetCode) return;
+    lastQualityEnforceAtRef.current = Date.now();
+    sendYtCommand("setPlaybackQualityRange", [targetCode, targetCode]);
+    sendYtCommand("setPlaybackQuality", [targetCode]);
+  };
+
+  const updateQualityLock = (next: QualityLockMode) => {
+    qualityLockRef.current = next;
+    setQualityLock(next);
+    try { localStorage.setItem(QUALITY_LOCK_KEY, next); } catch {}
+    const opt = QUALITY_LOCK_OPTIONS.find((o) => o.mode === next);
+    if (useOfficialEmbed && ytBridgeReadyRef.current) {
+      if (next === "auto") {
+        sendYtCommand("setPlaybackQualityRange", ["tiny", "hd1080"]);
+        sendYtCommand("setPlaybackQuality", ["default"]);
+      } else {
+        applyEmbedQualityLock();
+        window.setTimeout(() => applyEmbedQualityLock(), 600);
+      }
+    } else if (ytStream?.qualities?.length && !useHlsPlayback) {
+      const picked = pickBestQualityForTarget(ytStream.qualities, qualityLockToMaxHeight(next));
+      if (picked?.url) {
+        resumeStartRef.current = Math.max(0, Math.floor(curTimeRef.current || 0));
+        setSelectedQualityUrl(picked.url);
+      }
+    } else if (useHlsPlayback) {
+      resumeStartRef.current = Math.max(0, Math.floor(curTimeRef.current || 0));
+    }
+    if (opt) addToast(`کیفیت پخش روی «${opt.shortLabel}» تنظیم شد.`);
+  };
+
+  // 100% Guaranteed Residential-IP Native Caption Fallback:
+  // If YouTube's datacenter POT blocks all external APIs for this video, seamlessly activate YouTube's own built-in captions
+  // using BOTH live `setOption` AND official `cc_load_policy=1&cc_lang_pref=...` embed reload at the EXACT current second!
   const activateNativeYtCaptionFallback = (srcCode = "", targetLang = "fa") => {
     if (!useOfficialEmbed) return false;
+    const alreadyActive = nativeCaptionFallbackRef.current;
     nativeCaptionFallbackRef.current = true;
     setNativeCaptionFallback(true);
     const tl = (targetLang || "").trim().toLowerCase();
     const cleanSrc = srcCode && srcCode !== "auto" && srcCode !== "local" ? srcCode : "";
     const applyTrack = () => {
       sendYtCommand("loadModule", ["captions"]);
-      sendYtCommand("loadModule", ["cc"]);
       const primaryCode = cleanSrc || (tl && tl !== "off" ? tl : "en");
       const trackOpt: Record<string, unknown> = { languageCode: primaryCode };
       if (tl && tl !== "off" && !primaryCode.toLowerCase().startsWith(tl)) {
         trackOpt.translationLanguage = { languageCode: tl };
       }
-      sendYtCommand("setOption", ["captions", "reload", true]);
       sendYtCommand("setOption", ["captions", "track", trackOpt]);
-      sendYtCommand("setOption", ["cc", "track", trackOpt]);
-      if (!cleanSrc && tl && tl !== "off" && tl !== "en") {
-        // Also request English -> targetLang auto-translate in case the video's native track is English
-        const enOpt: Record<string, unknown> = {
-          languageCode: "en",
-          translationLanguage: { languageCode: tl },
-        };
-        window.setTimeout(() => {
-          if (nativeCaptionFallbackRef.current) {
-            sendYtCommand("setOption", ["captions", "track", enOpt]);
-          }
-        }, 250);
-      }
       sendYtCommand("setOption", ["captions", "fontSize", 0]);
     };
     applyTrack();
-    window.setTimeout(() => { if (nativeCaptionFallbackRef.current) applyTrack(); }, 450);
-    window.setTimeout(() => { if (nativeCaptionFallbackRef.current) applyTrack(); }, 1400);
+    if (!alreadyActive && !forceNativeCaptions) {
+      // Save exact current second so `cc_load_policy=1` reload resumes seamlessly with 100% guaranteed YouTube captions!
+      const safeSec = Math.max(0, Math.floor(lastMainTimeRef.current || curTimeRef.current || resumeStartRef.current || 0));
+      resumeStartRef.current = safeSec;
+      setForceNativeCaptions(true);
+    } else {
+      window.setTimeout(() => { if (nativeCaptionFallbackRef.current) applyTrack(); }, 450);
+    }
     return true;
   };
 
@@ -1613,6 +1718,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setSubTranslatingBg(false);
     nativeCaptionFallbackRef.current = false;
     setNativeCaptionFallback(false);
+    setForceNativeCaptions(false);
+    availableEmbedQualitiesRef.current = [];
+    setCurrentQualityLabel("");
     setSubtitleCues([]);
     setOriginalSubtitleCues([]);
     setSelectedSubCode("");
@@ -1761,7 +1869,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       } else if (silentResolved.hlsUrl) {
         setPreferHls(true);
       } else if (silentResolved.qualities?.length) {
-        const picked = pickBestQuality1080(silentResolved.qualities);
+        const picked = pickBestQualityForTarget(silentResolved.qualities, qualityLockToMaxHeight(qualityLockRef.current));
         setSelectedQualityUrl(picked?.url || silentResolved.videoUrl || "");
       } else if (silentResolved.videoUrl) {
         setSelectedQualityUrl(silentResolved.videoUrl);
@@ -1780,7 +1888,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
       if (preResolvedStream.hlsUrl) setPreferHls(true);
       else if (preResolvedStream.qualities?.length) {
-        const picked = pickBestQuality1080(preResolvedStream.qualities);
+        const picked = pickBestQualityForTarget(preResolvedStream.qualities, qualityLockToMaxHeight(qualityLockRef.current));
         setSelectedQualityUrl(picked?.url || preResolvedStream.videoUrl || "");
       } else if (preResolvedStream.videoUrl) {
         setSelectedQualityUrl(preResolvedStream.videoUrl);
@@ -1821,7 +1929,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         } else if (resolved.hlsUrl) {
           setPreferHls(true);
         } else if (resolved.qualities?.length) {
-          const picked = pickBestQuality1080(resolved.qualities);
+          const picked = pickBestQualityForTarget(resolved.qualities, qualityLockToMaxHeight(qualityLockRef.current));
           setSelectedQualityUrl(picked?.url || resolved.videoUrl || "");
         } else if (resolved.videoUrl) {
           setSelectedQualityUrl(resolved.videoUrl);
@@ -2007,6 +2115,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       subTransJobIdRef.current++;
       nativeCaptionFallbackRef.current = false;
       setNativeCaptionFallback(false);
+      setForceNativeCaptions(false);
       killYtNativeCaptions(true);
       setSubTranslatingBg(false);
       setSubtitleCues([]);
@@ -2052,25 +2161,26 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           return;
         }
 
-        // Try alternate tracks from `subtitleTracks` if the selected track returned empty/music-only (e.g. auto vs manual track!)
-        const altTracks = subtitleTracks
-          .filter((t) => t.url && t.url !== activeSubtitleTrack?.url && !t.url.startsWith("local://"))
-          .slice(0, 2);
+        // Only try 1 alternate track if the primary track was music-only (when `status === "empty"`, the Worker
+        // already ran its full multi-client/transcript/federated pipeline for this videoId -> jump straight to fallback!)
         let sawMusicOnly = mainRes.status === "music-only";
-        for (const alt of altTracks) {
-          if (cancelled) return;
-          const altUrl = buildSubtitleFetchUrl(alt.url, alt.code, translateLang);
-          const altRes = await fetchSubtitleCuesWithMeta(altUrl);
-          if (cancelled) return;
-          if (altRes.cues.length > 0) {
-            await deliverCuesWithFluentTranslation(altRes.cues, [], translateLang, {
-              sourceCode: alt.code,
-              cacheTag: `yt:${item.videoId || ""}:${alt.code}`,
-              isCancelled: () => cancelled,
-            });
-            return;
+        if (sawMusicOnly) {
+          const alt = subtitleTracks.find(
+            (t) => t.url && t.url !== activeSubtitleTrack?.url && !t.url.startsWith("local://")
+          );
+          if (alt && !cancelled) {
+            const altUrl = buildSubtitleFetchUrl(alt.url, alt.code, translateLang);
+            const altRes = await fetchSubtitleCuesWithMeta(altUrl);
+            if (cancelled) return;
+            if (altRes.cues.length > 0) {
+              await deliverCuesWithFluentTranslation(altRes.cues, [], translateLang, {
+                sourceCode: alt.code,
+                cacheTag: `yt:${item.videoId || ""}:${alt.code}`,
+                isCancelled: () => cancelled,
+              });
+              return;
+            }
           }
-          if (altRes.status === "music-only") sawMusicOnly = true;
         }
 
         // If YouTube's track was successfully fetched and contained ONLY `[Music]`/`[Applause]` (e.g. EDM remix),
@@ -2166,18 +2276,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     warmIframeVidRef.current = item.videoId;
     const shouldStartMuted = Boolean(bootInStandby || muted);
     embedStartedMutedRef.current = Boolean(muted);
+    const vqParam = qualityLockRef.current !== "auto" ? qualityLockToEmbedCode(qualityLockRef.current) : undefined;
+    const ccLang = translateLang && translateLang !== "off" ? translateLang : "fa";
     const base = buildDirectEmbedUrl(
       item.videoId,
       item.playlistId,
       !bootInStandby,
       bootInStandby ? 0 : resumeStartRef.current,
-      undefined,
+      vqParam,
       shouldStartMuted,
-      useNoCookieEmbed
+      useNoCookieEmbed,
+      !bootInStandby && forceNativeCaptions,
+      ccLang
     );
     return `${base}&widgetid=${widgetIdRef.current}`;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [useOfficialEmbed, reloadTick, iframeEpoch, pipActive, useNoCookieEmbed, forceMutedEmbed]);
+  }, [useOfficialEmbed, reloadTick, iframeEpoch, pipActive, useNoCookieEmbed, forceMutedEmbed, forceNativeCaptions]);
 
   // Instant PointerDown Pre-Cue Engine (ONLY on actual press in standby — 0ms head-start with ZERO hover ad-pacing spam!):
   useEffect(() => {
@@ -2381,6 +2495,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (mpPlaybackRate && mpPlaybackRate !== 1) {
           sendYtCommand("setPlaybackRate", [Math.min(2, mpPlaybackRate)]);
         }
+        applyEmbedQualityLock();
         // Clean Non-Interruptive Autoplay Nudge:
         // Lets URL `autoplay=1` enter BUFFERING (3) / PLAYING (1) naturally without interrupting DASH seek!
         // Only fires a single nudge if player is still strictly idle (-1 / 5 / 2).
@@ -2458,7 +2573,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           stopBuffering();
           if (bufUnstickTimerRef.current) { window.clearTimeout(bufUnstickTimerRef.current); bufUnstickTimerRef.current = null; }
           killYtNativeCaptions();
-          window.setTimeout(killYtNativeCaptions, 1200);
+          applyEmbedQualityLock();
+          window.setTimeout(() => { killYtNativeCaptions(); applyEmbedQualityLock(); }, 1200);
           window.setTimeout(killYtNativeCaptions, 3000);
           if (autoplayFallbackTimerRef.current) { window.clearTimeout(autoplayFallbackTimerRef.current); autoplayFallbackTimerRef.current = null; }
           if (autoplayMuteDelayRef.current) { window.clearTimeout(autoplayMuteDelayRef.current); autoplayMuteDelayRef.current = null; }
@@ -2629,6 +2745,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         return;
       }
 
+      if (msg.event === "onPlaybackQualityChange" && typeof msg.info === "string" && !adActiveRef.current) {
+        const qCode = msg.info;
+        setCurrentQualityLabel(EMBED_QUALITY_LABELS[qCode] || qCode);
+        const mode = qualityLockRef.current;
+        if (mode !== "auto") {
+          const wanted = pickCascadeEmbedQuality(availableEmbedQualitiesRef.current, mode);
+          if (wanted && qCode !== wanted && Date.now() - lastQualityEnforceAtRef.current > 2200) {
+            applyEmbedQualityLock();
+          }
+        }
+        return;
+      }
+
       if (msg.event === "infoDelivery" && msg.info && typeof msg.info === "object") {
         const info = msg.info as {
           currentTime?: number;
@@ -2648,10 +2777,26 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           setYtPlayerState(info.playerState);
         }
         if (Array.isArray(info.availableQualityLevels) && info.availableQualityLevels.length > 0 && !adActiveRef.current) {
-          const bestCode = pickCascadeEmbedQuality(info.availableQualityLevels);
-          if (bestCode && bestCode !== bestCascadeCodeLocal) {
-            bestCascadeCodeLocal = bestCode;
-            void bestCode;
+          availableEmbedQualitiesRef.current = info.availableQualityLevels;
+          const mode = qualityLockRef.current;
+          if (mode !== "auto") {
+            const bestCode = pickCascadeEmbedQuality(info.availableQualityLevels, mode);
+            if (bestCode && bestCode !== bestCascadeCodeLocal) {
+              bestCascadeCodeLocal = bestCode;
+              applyEmbedQualityLock(info.availableQualityLevels);
+            }
+          }
+        }
+        if (typeof info.playbackQuality === "string" && info.playbackQuality && !adActiveRef.current) {
+          const qCode = info.playbackQuality;
+          const lbl = EMBED_QUALITY_LABELS[qCode] || "";
+          if (lbl) setCurrentQualityLabel((prev) => (prev === lbl ? prev : lbl));
+          const mode = qualityLockRef.current;
+          if (mode !== "auto" && hasRealVideoStartedRef.current) {
+            const wanted = pickCascadeEmbedQuality(availableEmbedQualitiesRef.current, mode);
+            if (wanted && qCode !== wanted && Date.now() - lastQualityEnforceAtRef.current > 2500) {
+              applyEmbedQualityLock();
+            }
           }
         }
 
@@ -3130,30 +3275,38 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const { default: Hls } = await import("hls.js");
       if (cancelled) return;
 
-      const lockedHlsUrl = appendHlsTargetHeight(hlsUrl, TARGET_MAX_HEIGHT);
+      const curLockMode = qualityLockRef.current;
+      const lockedHlsUrl = appendHlsQualityParam(hlsUrl, curLockMode);
+      const targetH = qualityLockToMaxHeight(curLockMode);
       if (Hls.isSupported()) {
         const hls = new Hls({
           enableWorker: true,
           lowLatencyMode: false,
-          capLevelToPlayerSize: true,
+          capLevelToPlayerSize: curLockMode === "auto",
           startLevel: -1,
           startFragPrefetch: true,
-          abrEwmaDefaultEstimate: 1200000,
+          abrEwmaDefaultEstimate: curLockMode === "auto" ? 1200000 : 5000000,
           abrBandWidthFactor: 0.85,
           abrBandWidthUpFactor: 0.7,
           backBufferLength: 25,
-          maxBufferLength: 16,
-          maxMaxBufferLength: 36,
+          maxBufferLength: 18,
+          maxMaxBufferLength: 40,
           maxBufferHole: 0.5,
         });
         hlsRef.current = hls;
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
           if (cancelled) return;
-          // Fast ABR ceiling <= 1080p: starts rapidly at 480p/720p (~350ms) and smoothly ramps up without buffering stalls!
-          const capIdx = pickBestHlsLevel1080(data.levels || []);
-          if (capIdx >= 0) {
-            hls.autoLevelCapping = capIdx;
+          const bestIdx = pickBestHlsLevelForTarget(data.levels || [], targetH);
+          if (bestIdx >= 0) {
+            hls.autoLevelCapping = bestIdx;
+            if (curLockMode !== "auto") {
+              hls.currentLevel = bestIdx;
+              hls.nextLevel = bestIdx;
+              hls.loadLevel = bestIdx;
+            }
+            const lv = (data.levels || [])[bestIdx];
+            if (lv?.height) setCurrentQualityLabel(`${classifyResolutionTier(lv.width, lv.height)}p`);
           }
 
           if (resumeStartRef.current > 2) {
@@ -3212,7 +3365,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         hlsRef.current = null;
       }
     };
-  }, [useHlsPlayback, ytStream?.hlsUrl, ytStream?.videoUrl]);
+  }, [useHlsPlayback, ytStream?.hlsUrl, ytStream?.videoUrl, qualityLock]);
 
   const activeMediaEl = (): HTMLMediaElement | null => videoRef.current || audioRef.current;
 
@@ -3968,73 +4121,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     await openOsDocumentPip();
   };
 
-  // 100% Madar Custom Subtitle Overlay Toggle (NEVER loads YouTube's built-in captions!)
-  const handleToggleCC = async () => {
+  // Unified Subtitle Toggle: cleanly turns CC off OR triggers the single unified discovery/fallback pipeline (ZERO race!)
+  const handleToggleCC = () => {
     if (subtitlesEnabled) {
       nativeCaptionFallbackRef.current = false;
       setNativeCaptionFallback(false);
+      setForceNativeCaptions(false);
       killYtNativeCaptions(true);
       updateSubtitlesEnabled(false);
       return;
     }
     killYtNativeCaptions(true);
-
+    captionsDiscoveryDoneVidRef.current = "";
     updateSubtitlesEnabled(true);
-    const tracks = await ensureCaptionsLoaded();
-    if (tracks.length > 0) {
-      const pref =
-        (selectedSubCode ? tracks.find((t) => t.code === selectedSubCode) : null) ||
-        pickBestSubtitleTrack(tracks, translateLang);
-      if (pref) setSelectedSubCode(pref.code);
-      return;
-    }
-
-    if (item.videoId) {
-      setLoadingSubCues(true);
-      try {
-        let directCues: SubtitleCue[] = [];
-        let origCues: SubtitleCue[] = [];
-        let fbCode = "";
-        try {
-          const winFb = await Promise.any([
-            fetchBrowserDirectSubtitles(item.videoId, translateLang, ytProxyUrl).then((br) => {
-              if (!br.cues.length) throw new Error("0 br");
-              return { cues: br.cues, origCues: br.origCues, code: br.code || "" };
-            }),
-            fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl).then((wc) => {
-              if (!wc.length) throw new Error("0 worker");
-              return { cues: wc, origCues: [] as SubtitleCue[], code: "" };
-            }),
-          ]);
-          directCues = winFb.cues;
-          origCues = winFb.origCues;
-          fbCode = winFb.code;
-        } catch {}
-        if (directCues.length > 0) {
-          rawLocalSubCuesRef.current = { vid: item.videoId, cues: directCues, code: fbCode || "auto" };
-          setSubtitleTracks([{
-            code: "auto",
-            label: "زیرنویس خودکار",
-            isAuto: true,
-            isTranslatable: true,
-            url: "local://direct",
-          }]);
-          setSelectedSubCode("auto");
-          setCaptionsFetched(true);
-          setLocalSubNonce((n) => n + 1);
-          return;
-        }
-      } finally {
-        setLoadingSubCues(false);
-      }
-    }
-
-    if (useOfficialEmbed && activateNativeYtCaptionFallback("", translateLang)) {
-      addToast("در حال نمایش زیرنویس مستقیم پلیر یوتیوب برای این ویدیو.");
-      return;
-    }
-    updateSubtitlesEnabled(false);
-    addToast("زیرنویسی برای این ویدیو یافت نشد — می‌توانید از منوی زیرنویس فایل .srt/.vtt بارگذاری کنید.", { type: "warn" });
+    setLocalSubNonce((n) => n + 1);
   };
 
   // Only unclip iframe during an active/paused ad or manual mode — ZERO startup resize = ZERO black screen!
@@ -4960,8 +5060,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
                       if (!nativeCaptionFallbackRef.current) {
                         win.postMessage(JSON.stringify({ event: "command", func: "setOption", args: ["captions", "track", {}], id: widgetIdRef.current }), "*");
-                        win.postMessage(JSON.stringify({ event: "command", func: "unloadModule", args: ["captions"], id: widgetIdRef.current }), "*");
-                        win.postMessage(JSON.stringify({ event: "command", func: "unloadModule", args: ["cc"], id: widgetIdRef.current }), "*");
+                        win.postMessage(JSON.stringify({ event: "command", func: "setOption", args: ["cc", "track", {}], id: widgetIdRef.current }), "*");
                       }
                     } catch {}
                   };
@@ -5448,6 +5547,26 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           )}
           {settingsPanel === "root" && (
             <div className="flex flex-col text-xs">
+              {isYouTube && (
+                <button
+                  type="button"
+                  onClick={() => setSettingsPanel("quality")}
+                  className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition"
+                >
+                  <span className="inline-flex items-center gap-2 font-bold">
+                    <SlidersHorizontal className="w-4 h-4 text-accent" />
+                    <span>کیفیت (قفل کیفیت)</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[11px] text-white/75">
+                    <span>
+                      {QUALITY_LOCK_OPTIONS.find((o) => o.mode === qualityLock)?.shortLabel || "قفل 1080p"}
+                      {currentQualityLabel ? ` · ${currentQualityLabel}` : ""}
+                    </span>
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setSettingsPanel("speed")}
@@ -5612,6 +5731,41 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </span>
                 <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-en text-white/75">?</kbd>
               </button>
+            </div>
+          )}
+
+          {settingsPanel === "quality" && (
+            <div className="flex flex-col text-xs">
+              <button
+                type="button"
+                onClick={() => setSettingsPanel("root")}
+                className="px-3.5 py-2 border-b border-white/10 flex items-center gap-1.5 font-bold"
+              >
+                <ChevronRight className="w-4 h-4" />
+                <span>قفل کیفیت ویدیو</span>
+              </button>
+              <div className="px-3.5 py-1.5 text-[10.5px] text-white/60 border-b border-white/10 leading-5">
+                با انتخاب قفل کیفیت، پخش‌کننده بالاترین کیفیت موجود تا همان سقف را قفل می‌کند (اگر 1080p نباشد خودکار 720p و بعد 480p).
+              </div>
+              {QUALITY_LOCK_OPTIONS.map((opt) => {
+                const isAct = qualityLock === opt.mode;
+                return (
+                  <button
+                    key={opt.mode}
+                    type="button"
+                    onClick={() => {
+                      updateQualityLock(opt.mode);
+                      setSettingsPanel("root");
+                    }}
+                    className="px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition"
+                  >
+                    <span className={clsx("font-bold", isAct ? "text-accent" : "text-white/90")}>
+                      {opt.label}
+                    </span>
+                    {isAct && <Check className="w-4 h-4 text-accent shrink-0" />}
+                  </button>
+                );
+              })}
             </div>
           )}
 
