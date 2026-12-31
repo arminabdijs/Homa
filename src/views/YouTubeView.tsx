@@ -1861,10 +1861,14 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
 
   // Whenever authoritative YouTube Account Sync finishes (from Topbar, Settings, or YouTubeView),
   // clear all stale caches and refresh Subscriptions Feed, Home Feed, Mixes & Smart Playlists immediately!
-  const ytSyncRefreshRef = useRef<(freshSeeds: string[]) => void>(() => {});
+  const ytSyncRefreshRef = useRef<(detail: { manual?: boolean; changed?: boolean; freshSeeds?: string[] }) => void>(() => {});
   useEffect(() => {
     const onYtSynced = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ freshSeeds?: string[] }>).detail || {};
+      const detail = (ev as CustomEvent<{ manual?: boolean; changed?: boolean; freshSeeds?: string[] }>).detail || {};
+      const isManual = Boolean(detail.manual);
+      const hasChanges = Boolean(detail.changed);
+      // Silent background boot sync with ZERO changes: NEVER wipe caches or interrupt the user's current feed!
+      if (!isManual && !hasChanges) return;
       clearYouTubeClientCache();
       try {
         localStorage.removeItem(HOME_INSTANT_KEY);
@@ -1873,7 +1877,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       } catch {}
       setSubsFeed([]);
       setSubsRefreshTick((t) => t + 1);
-      ytSyncRefreshRef.current(Array.isArray(detail.freshSeeds) ? detail.freshSeeds : []);
+      ytSyncRefreshRef.current(detail);
     };
     window.addEventListener("homa:yt-account-synced", onYtSynced);
     return () => window.removeEventListener("homa:yt-account-synced", onYtSynced);
@@ -2164,7 +2168,12 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     return () => window.clearTimeout(id);
   }, [query, data.settings.ytProxyUrl]);
 
+  // Monotonic request ID prevents any slower/earlier Home feed fetch (e.g. boot For-You) from overwriting a newly clicked chip (like Random)!
+  const homeFeedReqIdRef = useRef<number>(0);
+
   const loadRandomFeed = async (reg = region) => {
+    const reqId = ++homeFeedReqIdRef.current;
+    homeLoadedSigRef.current = `${reg}|${data.settings.ytProxyUrl || ""}|${hasPersonalProfile ? 1 : 0}`;
     setActiveChipId("random-discover");
     setActiveFeedMode({ kind: "random" });
     setFeedPageIdx(1);
@@ -2176,15 +2185,17 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     setSearchPlaylists([]);
     try {
       const res = await buildRandomDiscoveryFeed(reg, data.settings.ytProxyUrl);
+      if (homeFeedReqIdRef.current !== reqId) return;
       setRandomTopics(res.pickedTopics);
       setFeedVideos(res.items);
       if (!res.items.length) setFeedError("ارتباط با سرور یوتیوب برقرار نشد.");
     } finally {
-      setLoadingFeed(false);
+      if (homeFeedReqIdRef.current === reqId) setLoadingFeed(false);
     }
   };
 
   const loadForYouFeed = async (reg = region, silentIfHasCache = false) => {
+    const reqId = ++homeFeedReqIdRef.current;
     setActiveChipId("for-you");
     setActiveFeedMode({ kind: "for-you" });
     setFeedPageIdx(1);
@@ -2196,6 +2207,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     setSearchPlaylists([]);
     try {
       const res = await buildUniversalForYouWithMixes(tasteInput, reg, data.settings.ytProxyUrl);
+      if (homeFeedReqIdRef.current !== reqId) return;
       if (res.mixes.length > 0) {
         setHomeMixes(res.mixes);
         saveInstantMixesCache(res.mixes);
@@ -2208,11 +2220,13 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         setFeedError("ویدیویی برای نمایش دریافت نشد.");
       }
     } finally {
-      setLoadingFeed(false);
+      if (homeFeedReqIdRef.current === reqId) setLoadingFeed(false);
     }
   };
 
   const loadStandardCategory = async (catId: string, reg = region) => {
+    const reqId = ++homeFeedReqIdRef.current;
+    homeLoadedSigRef.current = `${reg}|${data.settings.ytProxyUrl || ""}|${hasPersonalProfile ? 1 : 0}`;
     setActiveChipId(catId);
     setFeedPageIdx(1);
     setFeedContinuation("");
@@ -2225,6 +2239,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       if (!cat || !cat.query) {
         setActiveFeedMode({ kind: "trending" });
         const res = await fetchTrendingVideos(reg, data.settings.ytProxyUrl);
+        if (homeFeedReqIdRef.current !== reqId) return;
         setFeedVideos(res.items);
         setFeedContinuation(res.continuation || "");
         setFeedHasMore(true);
@@ -2232,13 +2247,14 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       } else {
         setActiveFeedMode({ kind: "query", query: cat.query });
         const res = await searchYouTubeFull(cat.query, "videos", data.settings.ytProxyUrl);
+        if (homeFeedReqIdRef.current !== reqId) return;
         setFeedVideos(res.items);
         setFeedContinuation(res.continuation || "");
         setFeedHasMore(Boolean(res.continuation) || res.items.length >= 12);
         if (!res.items.length) setFeedError("نتیجه‌ای دریافت نشد.");
       }
     } finally {
-      setLoadingFeed(false);
+      if (homeFeedReqIdRef.current === reqId) setLoadingFeed(false);
     }
   };
 
@@ -2255,8 +2271,11 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       return;
     }
     if (chip.kind === "liked") {
+      ++homeFeedReqIdRef.current;
+      homeLoadedSigRef.current = `${region}|${data.settings.ytProxyUrl || ""}|${hasPersonalProfile ? 1 : 0}`;
       setActiveFeedMode({ kind: "liked" });
       setFeedHasMore(false);
+      setLoadingFeed(false);
       setFeedVideos(
         data.youtubeLikedVideos.map((it) => ({
           videoId: it.videoId || it.id,
@@ -2274,12 +2293,15 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       return;
     }
 
+    const reqId = ++homeFeedReqIdRef.current;
+    homeLoadedSigRef.current = `${region}|${data.settings.ytProxyUrl || ""}|${hasPersonalProfile ? 1 : 0}`;
     setLoadingFeed(true);
     try {
       if (chip.kind === "subs-latest") {
         setActiveFeedMode({ kind: "subs-latest" });
         const rssIds = data.youtubeSubscriptions.slice(0, 24).map((s) => s.channelId);
         const fastRss = rssIds.length ? await fetchSubscriptionsBatchFeed(rssIds, data.settings.ytProxyUrl, false) : [];
+        if (homeFeedReqIdRef.current !== reqId) return;
         if (fastRss.length > 0) {
           const enriched = fastRss.map((v) => {
             const subMeta = v.channelId ? subById.get(v.channelId) : undefined;
@@ -2299,6 +2321,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
               fetchYouTubeChannel(s.channelId, data.settings.ytProxyUrl, { tab: "videos" }).then((ch) => ({ channelId: s.channelId, ch }))
             )
           );
+          if (homeFeedReqIdRef.current !== reqId) return;
           const allVids: YouTubeVideoCard[] = [];
           const seen = new Set<string>();
           const conts: Array<{ channelId: string; token: string }> = [];
@@ -2319,6 +2342,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       } else if (chip.kind === "channel" && chip.channelId) {
         setActiveFeedMode({ kind: "channel", channelId: chip.channelId });
         const ch = await fetchYouTubeChannel(chip.channelId, data.settings.ytProxyUrl, { tab: "videos" });
+        if (homeFeedReqIdRef.current !== reqId) return;
         const vids = ch?.videos || [];
         setFeedVideos(vids);
         setFeedContinuation(ch?.videosContinuation || "");
@@ -2327,18 +2351,20 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       } else if (chip.kind === "query" && chip.query) {
         setActiveFeedMode({ kind: "query", query: chip.query });
         const res = await searchYouTubeFull(chip.query, "videos", data.settings.ytProxyUrl);
+        if (homeFeedReqIdRef.current !== reqId) return;
         setFeedVideos(res.items);
         setFeedContinuation(res.continuation || "");
         setFeedHasMore(Boolean(res.continuation) || res.items.length >= 12);
       }
     } finally {
-      setLoadingFeed(false);
+      if (homeFeedReqIdRef.current === reqId) setLoadingFeed(false);
     }
   };
 
   // TRUE INFINITE SCROLL LOADER FOR HOME
   const loadMoreHomeFeed = useCallback(async () => {
     if (loadingMoreFeed || loadingFeed || !feedHasMore) return;
+    const reqId = homeFeedReqIdRef.current;
     setLoadingMoreFeed(true);
     try {
       const existingIds = new Set(feedVideos.map((v) => v.videoId));
@@ -2418,6 +2444,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         }
       }
 
+      if (homeFeedReqIdRef.current !== reqId) return;
       if (nextItems.length > 0) {
         const orderedNext = sortVideosNewestFirst(nextItems);
         syncYouTubeWatchedCards(orderedNext, false);
@@ -2443,12 +2470,17 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     }
   }, [page, initialBootWatchItem, playMediaItem]);
 
-  // Boot Home ONLY when actually viewing Home (never starve Watch page video bandwidth with 36 Home thumbnails!)
+  // Boot Home ONLY when actually viewing Home (never starve Watch page video bandwidth & NEVER hijack user-selected chips like Random!)
   const homeLoadedSigRef = useRef("");
   useEffect(() => {
     if (page !== "home") return;
     const sig = `${region}|${data.settings.ytProxyUrl || ""}|${hasPersonalProfile ? 1 : 0}`;
-    if (homeLoadedSigRef.current === sig && feedVideos.length > 0) return;
+    if (homeLoadedSigRef.current === sig) return;
+    // If user already manually chose a non-default Home chip (e.g. Random / Category / Mixes), record sig without overwriting their feed!
+    if (homeLoadedSigRef.current !== "" && activeChipId !== "for-you" && activeChipId !== "all") {
+      homeLoadedSigRef.current = sig;
+      return;
+    }
     homeLoadedSigRef.current = sig;
     if (hasPersonalProfile) loadForYouFeed(region, true);
     else loadRandomFeed(region);
@@ -2785,22 +2817,30 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     return out;
   }, [data.youtubeSubscriptions, liveSubOrder]);
 
-  // Direct 60fps Mouse Drag-and-Drop on subscription pills (9px crisp click threshold + live swap + horizontal/vertical edge auto-scroll!)
-  const handleSubChipPointerDown = useCallback(
-    (e: React.PointerEvent<HTMLButtonElement>, sub: { channelId: string; name: string; avatar?: string }) => {
-      if (e.button !== 0 || e.pointerType === "touch") return;
-      const startX = e.clientX;
-      const startY = e.clientY;
+  // Unified 60fps Mouse + Mobile Touch Drag-and-Drop on subscription pills:
+  // - Desktop Mouse/Pen: drags immediately after 9px movement
+  // - Mobile Touch: 250ms long-press activates drag mode (with haptic pulse, non-passive scroll lock & lifted ghost above finger!)
+  //   while quick tap opens the channel and immediate swipe scrolls natively!
+  const startSubChipDragSession = useCallback(
+    (
+      startX: number,
+      startY: number,
+      isTouch: boolean,
+      sub: { channelId: string; name: string; avatar?: string }
+    ) => {
       const initialOrder = (data.youtubeSubscriptions || []).map((s) => s.channelId);
       let active = false;
+      let finished = false;
       let curX = startX;
       let curY = startY;
       let scrollRaf: number | null = null;
+      let holdTimer: number | null = null;
+      const ghostOffsetY = isTouch ? -44 : 0;
 
       const updateGhostPos = (x: number, y: number) => {
         const g = dragGhostRef.current;
         if (g) {
-          g.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0) translate(-50%, -50%) scale(1.04)`;
+          g.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y + ghostOffsetY)}px, 0) translate(-50%, -50%) scale(1.05)`;
         }
       };
 
@@ -2817,11 +2857,11 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           const cid = el.dataset.subCid || "";
           if (!cid) continue;
           const r = el.getBoundingClientRect();
-          if (x >= r.left - 4 && x <= r.right + 4 && y >= r.top - 8 && y <= r.bottom + 8) {
+          if (x >= r.left - 6 && x <= r.right + 6 && y >= r.top - 10 && y <= r.bottom + 10) {
             targetCid = cid;
             break;
           }
-          if (y >= r.top - 16 && y <= r.bottom + 16) {
+          if (y >= r.top - 22 && y <= r.bottom + 22) {
             const cx = (r.left + r.right) / 2;
             const d = Math.abs(x - cx);
             if (d < bestDist) {
@@ -2851,7 +2891,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       };
 
       const stepEdgeScroll = () => {
-        if (!active) {
+        if (!active || finished) {
           stopEdgeScroll();
           return;
         }
@@ -2859,19 +2899,19 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         if (container) {
           const r = container.getBoundingClientRect();
           if (container.scrollWidth > container.clientWidth + 4) {
-            const edge = 64;
+            const edge = isTouch ? 56 : 64;
             if (curX < r.left + edge) {
               const ratio = Math.min(1, (r.left + edge - curX) / edge);
-              container.scrollLeft -= Math.max(4, Math.round(ratio * 16));
+              container.scrollLeft -= Math.max(4, Math.round(ratio * 15));
               hitTestAndReorder(curX, curY);
             } else if (curX > r.right - edge) {
               const ratio = Math.min(1, (curX - (r.right - edge)) / edge);
-              container.scrollLeft += Math.max(4, Math.round(ratio * 16));
+              container.scrollLeft += Math.max(4, Math.round(ratio * 15));
               hitTestAndReorder(curX, curY);
             }
           }
           if (container.scrollHeight > container.clientHeight + 4) {
-            const vEdge = 42;
+            const vEdge = 44;
             if (curY < r.top + vEdge) {
               container.scrollTop -= 8;
               hitTestAndReorder(curX, curY);
@@ -2884,36 +2924,43 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         scrollRaf = window.requestAnimationFrame(stepEdgeScroll);
       };
 
-      const onMove = (mv: PointerEvent) => {
-        curX = mv.clientX;
-        curY = mv.clientY;
-        if (!active) {
-          if (Math.hypot(curX - startX, curY - startY) < 9) return;
-          active = true;
-          liveSubOrderRef.current = initialOrder;
-          setLiveSubOrder(initialOrder);
-          setDraggingSub({ channelId: sub.channelId, name: sub.name, avatar: sub.avatar });
-          document.body.style.userSelect = "none";
-          document.body.style.cursor = "grabbing";
-          window.requestAnimationFrame(() => updateGhostPos(curX, curY));
-          scrollRaf = window.requestAnimationFrame(stepEdgeScroll);
-          return;
+      const activateDrag = () => {
+        if (active || finished) return;
+        active = true;
+        liveSubOrderRef.current = initialOrder;
+        setLiveSubOrder(initialOrder);
+        setDraggingSub({ channelId: sub.channelId, name: sub.name, avatar: sub.avatar });
+        document.body.style.userSelect = "none";
+        document.body.style.cursor = "grabbing";
+        if (isTouch && typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          try { navigator.vibrate(18); } catch {}
         }
-        mv.preventDefault();
-        updateGhostPos(curX, curY);
-        hitTestAndReorder(curX, curY);
+        window.requestAnimationFrame(() => updateGhostPos(curX, curY));
+        scrollRaf = window.requestAnimationFrame(stepEdgeScroll);
       };
 
-      const finish = () => {
+      const cleanup = () => {
+        if (finished) return;
+        finished = true;
+        if (holdTimer !== null) {
+          window.clearTimeout(holdTimer);
+          holdTimer = null;
+        }
         stopEdgeScroll();
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", finish);
-        window.removeEventListener("pointercancel", finish);
+        if (isTouch) {
+          window.removeEventListener("touchmove", onTouchMove);
+          window.removeEventListener("touchend", cleanup);
+          window.removeEventListener("touchcancel", cleanup);
+        } else {
+          window.removeEventListener("pointermove", onPointerMove);
+          window.removeEventListener("pointerup", cleanup);
+          window.removeEventListener("pointercancel", cleanup);
+        }
         if (active) {
           document.body.style.userSelect = "";
           document.body.style.cursor = "";
           suppressSubClickRef.current = true;
-          window.setTimeout(() => { suppressSubClickRef.current = false; }, 140);
+          window.setTimeout(() => { suppressSubClickRef.current = false; }, 220);
           const finalOrder = liveSubOrderRef.current;
           liveSubOrderRef.current = null;
           setDraggingSub(null);
@@ -2924,11 +2971,69 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         }
       };
 
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", finish);
-      window.addEventListener("pointercancel", finish);
+      const onPointerMove = (mv: PointerEvent) => {
+        curX = mv.clientX;
+        curY = mv.clientY;
+        if (!active) {
+          if (Math.hypot(curX - startX, curY - startY) < 9) return;
+          activateDrag();
+          return;
+        }
+        mv.preventDefault();
+        updateGhostPos(curX, curY);
+        hitTestAndReorder(curX, curY);
+      };
+
+      const onTouchMove = (tv: TouchEvent) => {
+        const t = tv.touches[0];
+        if (!t) return;
+        curX = t.clientX;
+        curY = t.clientY;
+        if (!active) {
+          // User swiped to scroll BEFORE long-press triggered -> cancel hold cleanly so native scroll stays silky smooth!
+          if (Math.hypot(curX - startX, curY - startY) > 10) {
+            cleanup();
+          }
+          return;
+        }
+        if (tv.cancelable) tv.preventDefault();
+        updateGhostPos(curX, curY);
+        hitTestAndReorder(curX, curY);
+      };
+
+      if (isTouch) {
+        holdTimer = window.setTimeout(() => {
+          holdTimer = null;
+          activateDrag();
+        }, 250);
+        window.addEventListener("touchmove", onTouchMove, { passive: false });
+        window.addEventListener("touchend", cleanup, { passive: true });
+        window.addEventListener("touchcancel", cleanup, { passive: true });
+      } else {
+        window.addEventListener("pointermove", onPointerMove);
+        window.addEventListener("pointerup", cleanup);
+        window.addEventListener("pointercancel", cleanup);
+      }
     },
     [data.youtubeSubscriptions, reorderYouTubeSubscriptions]
+  );
+
+  const handleSubChipPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>, sub: { channelId: string; name: string; avatar?: string }) => {
+      if (e.pointerType === "touch") return;
+      if (e.button !== 0) return;
+      startSubChipDragSession(e.clientX, e.clientY, false, sub);
+    },
+    [startSubChipDragSession]
+  );
+
+  const handleSubChipTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLButtonElement>, sub: { channelId: string; name: string; avatar?: string }) => {
+      const t = e.touches[0];
+      if (!t || e.touches.length > 1) return;
+      startSubChipDragSession(t.clientX, t.clientY, true, sub);
+    },
+    [startSubChipDragSession]
   );
 
   const jumpToSecond = useCallback((sec: number) => {
@@ -3858,15 +3963,18 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     );
   };
 
-  ytSyncRefreshRef.current = (freshSeeds: string[]) => {
-    homeLoadedSigRef.current = "";
+  ytSyncRefreshRef.current = (detail) => {
+    const freshSeeds = Array.isArray(detail?.freshSeeds) ? detail.freshSeeds : [];
     if (freshSeeds.length) {
       void refreshAutoYouTubeMixes(freshSeeds, true).catch(() => {});
     } else {
       void refreshAutoYouTubeMixes([], true).catch(() => {});
     }
     void refreshSmartPlaylists(true).catch(() => {});
-    if (page === "home") {
+    // Only auto-refresh Home if user is currently on the default "For You" tab — NEVER overwrite Random Discovery or Categories!
+    const onDefaultForYou = activeChipId === "for-you" || activeFeedMode.kind === "for-you";
+    if (page === "home" && onDefaultForYou) {
+      homeLoadedSigRef.current = "";
       window.setTimeout(() => {
         if (hasPersonalProfile) void loadForYouFeed(region, false);
         else void loadRandomFeed(region);
@@ -4252,7 +4360,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                 <button
                   type="button"
                   disabled={loadingFeed}
-                  onClick={async () => { clearYouTubeClientCache(); if (oauthConnected || googleProfile) { await runFullYouTubeAccountSync(true, true); } else if (hasPersonalProfile) { await loadForYouFeed(region, false); } else { await loadRandomFeed(region); } }}
+                  onClick={async () => { clearYouTubeClientCache(); if (activeChipId === "random-discover") { await loadRandomFeed(region); } else if (oauthConnected || googleProfile) { await runFullYouTubeAccountSync(true, true); } else if (hasPersonalProfile) { await loadForYouFeed(region, false); } else { await loadRandomFeed(region); } }}
                   className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
                 >
                   {hasPersonalProfile ? (
@@ -6405,8 +6513,11 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                           key={sub.channelId}
                           type="button"
                           data-sub-cid={sub.channelId}
-                          title="کلیک برای مشاهده کامل کانال · بکشید تا جایگاهش تغییر کند"
+                          title="کلیک برای مشاهده کامل کانال · بکشید (در گوشی نگه دارید و بکشید) تا جایگاهش تغییر کند"
+                          style={{ WebkitTouchCallout: "none", WebkitUserSelect: "none" }}
+                          onContextMenu={(e) => e.preventDefault()}
                           onPointerDown={(e) => handleSubChipPointerDown(e, sub)}
+                          onTouchStart={(e) => handleSubChipTouchStart(e, sub)}
                           onClick={() => {
                             if (suppressSubClickRef.current) return;
                             openChannel(sub.channelId, true);

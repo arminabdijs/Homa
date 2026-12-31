@@ -1,7 +1,7 @@
 import { bridgeGoogleIdTokenToCloud, bridgeGoogleToUniversalCloud, logoutUniversalAccount } from "./universalAuth";
 import type { CloudSnapshot, GoogleProfile, PlannerState, SyncMeta, SyncStatus } from "../types/planner";
 import { todayKey } from "./jalali";
-import { mergeStates, normalizeState, preserveLocalYouTubeState, stripYouTubeForCloud } from "./storage";
+import { mergeStates, normalizeState, prepareStateForCloud, preserveLocalYouTubeState } from "./storage";
 import {
   decryptPayload,
   encryptPayload,
@@ -480,7 +480,7 @@ export async function pushToGoogleNow(force = false) {
   const token = await getValidToken(false, false);
   if (!token) return;
   try {
-    const state = stripYouTubeForCloud(callbacks.getState());
+    const state = prepareStateForCloud(callbacks.getState());
     const contentHash = await sha256Hex(JSON.stringify({ ...state, updatedAt: 0 }));
     if (!force && contentHash === lastUploadedHash) {
       emitStatus("synced", "همگام‌سازی خودکار فعال");
@@ -513,7 +513,7 @@ export function scheduleGooglePush() {
     return;
   }
   const rawMin = callbacks?.getState()?.settings?.cloudSyncIntervalMin;
-  const intervalMin = rawMin === 0 || rawMin === 30 || rawMin === 60 || rawMin === 120 ? rawMin : 30;
+  const intervalMin = rawMin === 0 || rawMin === 5 || rawMin === 15 || rawMin === 30 || rawMin === 60 || rawMin === 120 ? rawMin : 15;
   if (intervalMin === 0) {
     if (pushTimer) { window.clearTimeout(pushTimer); pushTimer = null; }
     return;

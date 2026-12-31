@@ -253,23 +253,31 @@ export async function buildUniversalForYouFeed(
 /**
  * Random Discovery Feed for guests / brand-new users with zero signals yet!
  */
+let _lastRandomLabels: string[] = [];
+
 export async function buildRandomDiscoveryFeed(
   region: string,
   userProxyUrl?: string
 ): Promise<{ items: YouTubeVideoCard[]; pickedTopics: string[] }> {
-  const chosen = shuffleArray(CURATED_INTEREST_TOPICS).slice(0, 3);
+  const prevSet = new Set(_lastRandomLabels);
+  const freshPool = CURATED_INTEREST_TOPICS.filter((t) => !prevSet.has(t.label));
+  const poolToPick = freshPool.length >= 2 ? freshPool : CURATED_INTEREST_TOPICS;
+  const chosen = shuffleArray(poolToPick).slice(0, 2);
+  _lastRandomLabels = chosen.map((c) => c.label);
+
+  // Strictly 3 parallel calls (2 random topics + Trending) so browser/worker connections never saturate!
   const [trendRes, ...topicRes] = await Promise.all([
     fetchTrendingVideos(region, userProxyUrl).catch(() => ({ items: [] as YouTubeVideoCard[] })),
     ...chosen.map((t) =>
       searchYouTubeFull(t.query, "videos", userProxyUrl)
-        .then((r) => r.items.slice(0, 10))
+        .then((r) => r.items.slice(0, 14))
         .catch(() => [] as YouTubeVideoCard[])
     ),
   ]);
 
   const buckets: YouTubeVideoCard[][] = [
-    shuffleArray(trendRes.items).slice(0, 10),
-    ...topicRes.map((list) => shuffleArray(list)),
+    ...topicRes.map((list) => list.slice(0, 14)),
+    trendRes.items.slice(0, 12),
   ].filter((b) => b.length > 0);
 
   const seen = new Set<string>();
@@ -285,12 +293,25 @@ export async function buildRandomDiscoveryFeed(
     }
   }
 
+  // Safety fallback if first wave returned empty (transient network blip)
+  if (mixed.length === 0) {
+    const fallbackTopic = shuffleArray(CURATED_INTEREST_TOPICS)[0];
+    const fb = await searchYouTubeFull(fallbackTopic?.query || "popular tech music documentary 2026", "videos", userProxyUrl)
+      .then((r) => r.items)
+      .catch(() => [] as YouTubeVideoCard[]);
+    for (const v of fb) {
+      if (v && v.videoId && !seen.has(v.videoId)) {
+        seen.add(v.videoId);
+        mixed.push(v);
+      }
+    }
+  }
+
   return {
     items: sortVideosNewestFirst(mixed).slice(0, 32),
     pickedTopics: chosen.map((c) => c.label),
   };
 }
-
 
 export async function fetchMoreForYouVideos(
   input: UniversalTasteInput,

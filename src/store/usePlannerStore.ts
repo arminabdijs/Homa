@@ -361,7 +361,10 @@ interface PlannerStore {
     }>,
     appendToHistory?: boolean
   ) => number;
-  mergeFullYouTubeAccountSync: (res: FullYouTubeAccountSyncResult) => {
+  mergeFullYouTubeAccountSync: (
+    res: FullYouTubeAccountSyncResult,
+    opts?: { manual?: boolean }
+  ) => {
     addedSubs: number;
     removedSubs: number;
     addedPlaylists: number;
@@ -446,7 +449,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     const prev = get().data;
     const next = fastClonePlannerState(prev);
     updater(next);
-    if (!opts.ytVault) {
+    if (!opts.ytVault || opts.sync !== false) {
       next.updatedAt = Date.now();
     }
     const sel = next.selectedDate || todayKey();
@@ -676,6 +679,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           const rawNorm = normalizeState(next);
           const normalized = syncToCloud ? rawNorm : preserveLocalYouTubeState(get().data, rawNorm);
           persistStateLocally(normalized);
+          if (hasAnyYouTubeData(normalized)) saveYouTubeVaultLocally(normalized);
           applyThemeDom(normalized.settings.theme);
           setPreferredTimezone(normalized.settings.timezone || "auto");
           set({ data: normalized });
@@ -889,6 +893,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       applyThemeDom(normalized.settings.theme);
       set({ data: normalized });
       persistStateLocally(normalized);
+      if (hasAnyYouTubeData(normalized)) saveYouTubeVaultLocally(normalized);
       if (syncCloud) {
         scheduleUniversalPush();
         scheduleGooglePush();
@@ -1885,20 +1890,35 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
     recordYouTubeHistory(item) {
       commit((d) => {
+        const now = Date.now();
         const keyMatch = (x: MediaItem) =>
           item.videoId ? x.videoId === item.videoId : x.id === item.id;
         const existing = d.youtubeHistory.find(keyMatch);
         const merged: MediaItem = {
           ...item,
           notes: item.notes ?? existing?.notes ?? "",
-          updatedAt: Date.now(),
+          updatedAt: now,
         };
+        if (d.deletedIds) {
+          const nextDel = { ...d.deletedIds };
+          if (merged.id) delete nextDel[merged.id];
+          if (item.videoId) delete nextDel[`ytw_${item.videoId}`];
+          d.deletedIds = nextDel;
+        }
         d.youtubeHistory = [merged, ...d.youtubeHistory.filter((x) => !keyMatch(x))].slice(0, 300);
-      }, { sync: false, ytVault: true });
+      }, { sync: true, ytVault: true });
     },
 
     clearYouTubeHistory() {
-      commit((d) => { d.youtubeHistory = []; }, { undoLabel: "پاکسازی تاریخچه پخش", sync: false, ytVault: true });
+      commit((d) => {
+        const now = Date.now();
+        const nextDel = { ...(d.deletedIds || {}) };
+        for (const h of d.youtubeHistory || []) {
+          if (h?.id) nextDel[h.id] = now;
+        }
+        d.deletedIds = nextDel;
+        d.youtubeHistory = [];
+      }, { undoLabel: "پاکسازی تاریخچه پخش", sync: true, ytVault: true });
       get().addToast("تاریخچه پخش پاک شد.", { canUndo: true });
     },
     toggleYouTubeSubscription(channel) {
@@ -1919,9 +1939,14 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             subscribedAt: now,
             updatedAt: now,
           };
+          if (d.deletedIds?.[channel.channelId]) {
+            const nextDel = { ...d.deletedIds };
+            delete nextDel[channel.channelId];
+            d.deletedIds = nextDel;
+          }
           d.youtubeSubscriptions = [entry, ...d.youtubeSubscriptions].map((s, idx) => ({ ...s, priorityOrder: idx }));
         }
-      }, { sync: false, ytVault: true });
+      }, { sync: true, ytVault: true });
       get().addToast(exists ? `عضویت در «${channel.name}» لغو شد و در یوتیوب ثبت گردید.` : `در کانال «${channel.name}» عضو شدید و در یوتیوب ثبت گردید.`);
       sendYouTubeAccountAction(
         { action: exists ? "unsubscribe" : "subscribe", channelId: channel.channelId },
@@ -1967,9 +1992,14 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           d.youtubeWatchLater = d.youtubeWatchLater.filter((x) => (x.videoId || x.id) !== key);
           if (removed) d.deletedIds = { ...(d.deletedIds || {}), [removed.id]: now };
         } else {
+          if (d.deletedIds?.[item.id]) {
+            const nextDel = { ...d.deletedIds };
+            delete nextDel[item.id];
+            d.deletedIds = nextDel;
+          }
           d.youtubeWatchLater = [{ ...item, updatedAt: now }, ...d.youtubeWatchLater];
         }
-      }, { sync: false, ytVault: true });
+      }, { sync: true, ytVault: true });
       get().addToast(exists ? "از «تماشای بعدی» حذف شد و در یوتیوب ثبت گردید." : "به «تماشای بعدی» اضافه شد و در یوتیوب ثبت گردید.");
       if (item.videoId) {
         sendYouTubeAccountAction(
@@ -1989,9 +2019,14 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           d.youtubeLikedVideos = d.youtubeLikedVideos.filter((x) => (x.videoId || x.id) !== key);
           if (removed) d.deletedIds = { ...(d.deletedIds || {}), [removed.id]: now };
         } else {
+          if (d.deletedIds?.[item.id]) {
+            const nextDel = { ...d.deletedIds };
+            delete nextDel[item.id];
+            d.deletedIds = nextDel;
+          }
           d.youtubeLikedVideos = [{ ...item, updatedAt: now }, ...d.youtubeLikedVideos];
         }
-      }, { sync: false, ytVault: true });
+      }, { sync: true, ytVault: true });
       get().addToast(exists ? "لایک ویدیو برداشته شد و در یوتیوب ثبت گردید." : "ویدیو پسندیده شد و در یوتیوب ثبت گردید.");
       if (item.videoId) {
         sendYouTubeAccountAction(
@@ -2010,7 +2045,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         d.youtubeInterests = exists
           ? cur.filter((x) => x.toLowerCase() !== clean.toLowerCase())
           : [clean, ...cur].slice(0, 16);
-      }, { sync: false, ytVault: true });
+      }, { sync: true, ytVault: true });
     },
 
     toggleSavedYouTubePlaylist(pl) {
@@ -2034,9 +2069,14 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             addedAt: now,
             updatedAt: now,
           };
+          if (d.deletedIds?.[entry.id]) {
+            const nextDel = { ...d.deletedIds };
+            delete nextDel[entry.id];
+            d.deletedIds = nextDel;
+          }
           d.youtubeSavedPlaylists = [entry, ...d.youtubeSavedPlaylists];
         }
-      }, { sync: false, ytVault: true });
+      }, { sync: true, ytVault: true });
       get().addToast(exists ? "پلی‌لیست از کتابخانه شما حذف شد." : "پلی‌لیست در بخش پلی‌لیست‌های شما ذخیره شد.");
     },
 
@@ -2053,8 +2093,18 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       if (cur && Math.abs(cur.progressSec - cleanProg) < 10 && (cur.durationSec || 0) === cleanDur && !completionChanged) return;
 
       const now = Date.now();
+      const nextDeleted = prevData.deletedIds?.[`ytw_${videoId}`]
+        ? (() => {
+            const copy = { ...(prevData.deletedIds || {}) };
+            delete copy[`ytw_${videoId}`];
+            return copy;
+          })()
+        : prevData.deletedIds;
+      const shouldScheduleCloud = Boolean(!cur || completionChanged || Math.abs(cleanProg - (cur.progressSec || 0)) >= 30);
       const next: PlannerState = {
         ...prevData,
+        ...(shouldScheduleCloud ? { updatedAt: now } : {}),
+        ...(nextDeleted !== prevData.deletedIds ? { deletedIds: nextDeleted } : {}),
         youtubeWatchProgress: {
           ...(prevData.youtubeWatchProgress || {}),
           [videoId]: {
@@ -2069,9 +2119,13 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         },
       };
       set({ data: next });
-      // Save exclusively to durable local IndexedDB vault (ZERO Cloudflare KV writes!)
       persistYouTubeVaultDebounced(next, completionChanged ? 120 : 650);
       persistStateDebounced(next, 1200);
+      // Coalesced cloud sync (0 KV writes during playback — batches into 1 single compressed write on leave/interval!)
+      if (shouldScheduleCloud) {
+        scheduleUniversalPush();
+        scheduleGooglePush();
+      }
     },
 
     importTakeoutHistory(entries) {
@@ -2113,7 +2167,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         d.youtubeHistory = [...d.youtubeHistory, ...newHistItems]
           .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
           .slice(0, 150);
-      }, { sync: false, ytVault: true });
+      }, { sync: true, ytVault: true });
       get().addToast(`${addedCount || entries.length} ویدیوی دیده‌شده از تاریخچه یوتیوب شما در حافظه پایدار ذخیره شد!`);
       return addedCount || entries.length;
     },
@@ -2133,7 +2187,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         if (!d.youtubeVideoNotes) d.youtubeVideoNotes = {};
         const list = d.youtubeVideoNotes[videoId] || [];
         d.youtubeVideoNotes[videoId] = [...list, note].sort((a, b) => a.timeSec - b.timeSec);
-      }, { sync: false, ytVault: true });
+      }, { sync: true, ytVault: true });
       get().addToast("یادداشت زمانی روی ویدیو ثبت شد.");
     },
 
@@ -2141,7 +2195,8 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       commit((d) => {
         if (!d.youtubeVideoNotes?.[videoId]) return;
         d.youtubeVideoNotes[videoId] = d.youtubeVideoNotes[videoId].filter((n) => n.id !== noteId);
-      }, { sync: false, ytVault: true });
+        d.deletedIds = { ...(d.deletedIds || {}), [noteId]: Date.now() };
+      }, { sync: true, ytVault: true });
     },
 
     exportVideoNotesToVault(videoTitle, videoId) {
@@ -2190,10 +2245,16 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       const now = Date.now();
       commit((d) => {
         if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
+        const nextDel = { ...(d.deletedIds || {}) };
         if (currentlyWatched) {
           delete d.youtubeWatchProgress[vid];
+          nextDel[`ytw_${vid}`] = now;
+          for (const h of d.youtubeHistory || []) {
+            if (h.videoId === vid && h.id) nextDel[h.id] = now;
+          }
           d.youtubeHistory = d.youtubeHistory.filter((h) => h.videoId !== vid);
         } else {
+          delete nextDel[`ytw_${vid}`];
           const dur = item.durationSec || 0;
           d.youtubeWatchProgress[vid] = {
             videoId: vid,
@@ -2206,11 +2267,12 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           // Also clear subscription unread badge if this was the channel's newest video
           d.youtubeSubscriptions = (d.youtubeSubscriptions || []).map((sub) =>
             sub.latestVideoId === vid
-              ? { ...sub, lastSeenVideoId: vid, hasNewContent: false, newCount: 0 }
+              ? { ...sub, lastSeenVideoId: vid, hasNewContent: false, newCount: 0, updatedAt: now }
               : sub
           );
         }
-      }, { sync: false, ytVault: true });
+        d.deletedIds = nextDel;
+      }, { sync: true, ytVault: true });
       get().addToast(currentlyWatched ? "نشان «دیده شده» برداشته شد." : "به عنوان «دیده شده» علامت‌گذاری شد.");
 
     },
@@ -2304,10 +2366,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
                 lastSeenVideoId: finalVid || s.latestVideoId,
                 hasNewContent: false,
                 newCount: 0,
+                updatedAt: Date.now(),
               }
             : s
         );
-      }, { sync: false, ytVault: true });
+      }, { sync: true, ytVault: true });
     },
 
     markAllSubscriptionsSeen() {
@@ -2319,8 +2382,9 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           lastSeenVideoId: s.latestVideoId || s.lastSeenVideoId,
           hasNewContent: false,
           newCount: 0,
+          updatedAt: Date.now(),
         }));
-      }, { sync: false, ytVault: true });
+      }, { sync: true, ytVault: true });
       get().addToast("نشان «جدید» تمام کانال‌های اشتراکی پاک شد.");
     },
 
@@ -2397,7 +2461,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       return updatedCount;
     },
 
-    mergeFullYouTubeAccountSync(res) {
+    mergeFullYouTubeAccountSync(res, opts = {}) {
       if (!res?.ok) {
         return { addedSubs: 0, removedSubs: 0, addedPlaylists: 0, removedPlaylists: 0, addedLikes: 0, removedLikes: 0, addedHistory: 0 };
       }
@@ -2629,7 +2693,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         }
 
         d.deletedIds = nextDeleted;
-      }, { sync: false, ytVault: true });
+      }, { sync: true, ytVault: true });
 
       // Flush updated YouTube vault IMMEDIATELY to localStorage & IndexedDB so removed items can NEVER resurrect on reload!
       saveYouTubeVaultLocally(get().data);
@@ -2640,9 +2704,18 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       );
 
       if (typeof window !== "undefined") {
+        const changed =
+          addedSubs > 0 ||
+          removedSubs > 0 ||
+          addedPlaylists > 0 ||
+          removedPlaylists > 0 ||
+          addedLikes > 0 ||
+          removedLikes > 0;
         window.dispatchEvent(
           new CustomEvent("homa:yt-account-synced", {
             detail: {
+              manual: Boolean(opts?.manual),
+              changed,
               addedSubs,
               removedSubs,
               addedPlaylists,
@@ -2673,10 +2746,10 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           return false;
         }
         set({ youtubeConnected: true });
-        clearYouTubeClientCache();
+        if (showToast) clearYouTubeClientCache();
         const synced = await fetchYouTubeOAuthSync(tok, get().data.settings.ytProxyUrl);
         if (synced?.ok) {
-          const stRes = get().mergeFullYouTubeAccountSync(synced);
+          const stRes = get().mergeFullYouTubeAccountSync(synced, { manual: showToast });
           if (showToast) {
             const diffNotes: string[] = [];
             if (stRes.removedSubs > 0) diffNotes.push(`${toFaDigits(stRes.removedSubs)} اشتراک حذف‌شده پاک شد`);

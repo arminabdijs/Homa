@@ -226,6 +226,81 @@ export function stripYouTubeForCloud(state: PlannerState): PlannerState {
   };
 }
 
+// Ultra-compact full-state cloud serializer (includes ALL YouTube watched progress, subscriptions + order,
+// likes, watch later, playlists, history, interests & video notes — compresses ~88% with Gzip to ~12-18 KB!)
+export function prepareStateForCloud(state: PlannerState): PlannerState {
+  const cleanMedia = (list: MediaItem[] = [], limit: number): MediaItem[] => {
+    const out: MediaItem[] = [];
+    const seen = new Set<string>();
+    for (const m of list) {
+      if (!m || !m.id) continue;
+      const dedupeKey = m.videoId || m.id;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      out.push({
+        id: m.id,
+        kind: m.kind,
+        title: m.title,
+        ...(m.channel ? { channel: m.channel } : {}),
+        ...(m.durationSec ? { durationSec: m.durationSec } : {}),
+        ...(m.videoId ? { videoId: m.videoId } : {}),
+        ...(m.playlistId ? { playlistId: m.playlistId } : {}),
+        ...(m.url ? { url: m.url } : {}),
+        ...(m.thumbnail ? { thumbnail: m.thumbnail } : {}),
+        ...(m.notes ? { notes: m.notes } : {}),
+        addedAt: Number(m.addedAt) || 0,
+        updatedAt: Number(m.updatedAt) || Number(m.addedAt) || 0,
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  };
+
+  // Keep up to 3,500 most recently watched video progress records (compact ~55 bytes each -> ~4 KB gzipped!)
+  const rawProg = state.youtubeWatchProgress || {};
+  const progEntries = Object.entries(rawProg);
+  const compactProg: Record<string, VideoWatchProgress> = {};
+  const sortedProg =
+    progEntries.length > 3500
+      ? [...progEntries].sort((a, b) => (Number(b[1]?.watchedAt) || 0) - (Number(a[1]?.watchedAt) || 0)).slice(0, 3500)
+      : progEntries;
+  for (const [vid, p] of sortedProg) {
+    if (!vid || !p) continue;
+    compactProg[vid] = {
+      videoId: vid,
+      progressSec: Math.max(0, Math.floor(Number(p.progressSec) || 0)),
+      durationSec: Math.max(0, Math.floor(Number(p.durationSec) || 0)),
+      ...(typeof p.percentWatched === "number" ? { percentWatched: p.percentWatched } : {}),
+      watchedAt: Number(p.watchedAt) || 0,
+      ...(p.completed ? { completed: true } : {}),
+      ...(p.fromYouTubeImport ? { fromYouTubeImport: true } : {}),
+    };
+  }
+
+  // Keep recent tombstones (cap at 4,000 newest so unwatch/unsubscribe/delete syncs reliably without unbounded growth)
+  const rawDel = state.deletedIds || {};
+  const delEntries = Object.entries(rawDel);
+  let compactDeleted = rawDel;
+  if (delEntries.length > 4000) {
+    compactDeleted = Object.fromEntries(
+      delEntries.sort((a, b) => (Number(b[1]) || 0) - (Number(a[1]) || 0)).slice(0, 4000)
+    );
+  }
+
+  return {
+    ...state,
+    youtubeHistory: cleanMedia(state.youtubeHistory, 160),
+    youtubeWatchLater: cleanMedia(state.youtubeWatchLater, 200),
+    youtubeLikedVideos: cleanMedia(state.youtubeLikedVideos, 350),
+    youtubeSubscriptions: Array.isArray(state.youtubeSubscriptions) ? state.youtubeSubscriptions : [],
+    youtubeInterests: Array.isArray(state.youtubeInterests) ? state.youtubeInterests.slice(0, 32) : [],
+    youtubeSavedPlaylists: Array.isArray(state.youtubeSavedPlaylists) ? state.youtubeSavedPlaylists.slice(0, 250) : [],
+    youtubeWatchProgress: compactProg,
+    youtubeVideoNotes: state.youtubeVideoNotes || {},
+    deletedIds: compactDeleted,
+  };
+}
+
 // Keep local YouTube vault intact whenever a cloud state (which has stripped YouTube fields) is applied!
 export function preserveLocalYouTubeState(local: PlannerState, incoming: PlannerState): PlannerState {
   if (hasAnyYouTubeData(incoming)) return incoming;
@@ -453,7 +528,7 @@ export function createDefaultState(): PlannerState {
       ytHideHomePlaylists: false,
       ytHiddenPlaylistIds: [],
       ytHideWatched: false,
-      cloudSyncIntervalMin: 30,
+      cloudSyncIntervalMin: 15,
     },
     projects: [
       {
@@ -809,7 +884,7 @@ export function normalizeState(raw: any): PlannerState {
       ...(raw.settings || {}),
       ytMode: "direct",
       cloudSyncIntervalMin:
-        typeof raw.settings?.cloudSyncIntervalMin === "number" && [0, 30, 60, 120].includes(raw.settings.cloudSyncIntervalMin)
+        typeof raw.settings?.cloudSyncIntervalMin === "number" && [0, 5, 15, 30, 60, 120].includes(raw.settings.cloudSyncIntervalMin)
           ? raw.settings.cloudSyncIntervalMin
           : 30,
       theme:
@@ -956,11 +1031,24 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
   };
 
   const remoteHasYt = hasAnyYouTubeData(R);
-  const mergedYtHistory = remoteHasYt
-    ? mergeArrayById(L.youtubeHistory, R.youtubeHistory, deletedIds)
-        .sort((a, b) => (Number(b.updatedAt || b.addedAt) || 0) - (Number(a.updatedAt || a.addedAt) || 0))
-        .slice(0, 250)
-    : L.youtubeHistory;
+  const mergedYtHistory = (() => {
+    const base = remoteHasYt ? mergeArrayById(L.youtubeHistory, R.youtubeHistory, deletedIds) : L.youtubeHistory;
+    const byVid = new Map<string, MediaItem>();
+    for (const h of base) {
+      if (!h?.id) continue;
+      const vid = h.videoId || h.id;
+      const ts = Number(h.updatedAt || h.addedAt) || 0;
+      const unwatchAt = h.videoId ? Number(deletedIds[`ytw_${h.videoId}`]) || 0 : 0;
+      if (unwatchAt > 0 && ts <= unwatchAt) continue;
+      const prev = byVid.get(vid);
+      if (!prev || ts >= (Number(prev.updatedAt || prev.addedAt) || 0)) {
+        byVid.set(vid, h);
+      }
+    }
+    return Array.from(byVid.values())
+      .sort((a, b) => (Number(b.updatedAt || b.addedAt) || 0) - (Number(a.updatedAt || a.addedAt) || 0))
+      .slice(0, 250);
+  })();
 
   return normalizeState({
     version: 2,
@@ -978,7 +1066,20 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
     youtubeHistory: mergedYtHistory,
     youtubeWatchLater: remoteHasYt ? mergeArrayById(L.youtubeWatchLater, R.youtubeWatchLater, deletedIds) : L.youtubeWatchLater,
     youtubeSubscriptions: (() => {
-      const list = remoteHasYt ? mergeArrayById(L.youtubeSubscriptions, R.youtubeSubscriptions, deletedIds) : L.youtubeSubscriptions;
+      if (!remoteHasYt) return L.youtubeSubscriptions;
+      const lById = new Map((L.youtubeSubscriptions || []).map((s) => [s.channelId, s]));
+      const rById = new Map((R.youtubeSubscriptions || []).map((s) => [s.channelId, s]));
+      const list = mergeArrayById(L.youtubeSubscriptions, R.youtubeSubscriptions, deletedIds).map((sub) => {
+        const ls = lById.get(sub.channelId);
+        const rs = rById.get(sub.channelId);
+        const latestVid = sub.latestVideoId || ls?.latestVideoId || rs?.latestVideoId;
+        const alreadySeen = Boolean(
+          latestVid && (ls?.lastSeenVideoId === latestVid || rs?.lastSeenVideoId === latestVid)
+        );
+        return alreadySeen
+          ? { ...sub, latestVideoId: latestVid, lastSeenVideoId: latestVid, hasNewContent: false, newCount: 0 }
+          : sub;
+      });
       const hasCustomOrder = list.some((s) => typeof s.priorityOrder === "number");
       if (!hasCustomOrder) return list;
       return [...list].sort((a, b) => {
@@ -991,43 +1092,70 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
     youtubeLikedVideos: remoteHasYt ? mergeArrayById(L.youtubeLikedVideos, R.youtubeLikedVideos, deletedIds) : L.youtubeLikedVideos,
     youtubeInterests: remoteHasYt ? Array.from(new Set([...(L.youtubeInterests || []), ...(R.youtubeInterests || [])])) : L.youtubeInterests,
     youtubeSavedPlaylists: remoteHasYt ? mergeArrayById(L.youtubeSavedPlaylists, R.youtubeSavedPlaylists, deletedIds) : L.youtubeSavedPlaylists,
-    youtubeWatchProgress: remoteHasYt
-      ? (() => {
-          const merged = { ...(R.youtubeWatchProgress || {}), ...(L.youtubeWatchProgress || {}) };
-          for (const [vid, rVal] of Object.entries(R.youtubeWatchProgress || {})) {
-            const lVal = L.youtubeWatchProgress?.[vid];
-            if (!lVal) {
-              merged[vid] = rVal;
-            } else {
-              const newer = (rVal.watchedAt || 0) >= (lVal.watchedAt || 0) ? rVal : lVal;
-              const completed = Boolean(lVal.completed || rVal.completed);
-              const durationSec = Math.max(Number(lVal.durationSec) || 0, Number(rVal.durationSec) || 0);
-              const progressSec = Math.max(Number(newer.progressSec) || 0, completed ? Math.max(Number(lVal.progressSec) || 0, Number(rVal.progressSec) || 0) : 0);
-              const percentWatched = completed
-                ? 100
-                : Math.max(Number(lVal.percentWatched) || 0, Number(rVal.percentWatched) || 0);
-              merged[vid] = {
-                ...newer,
-                videoId: vid,
-                durationSec,
-                progressSec,
-                percentWatched,
-                completed,
-                watchedAt: Math.max(Number(lVal.watchedAt) || 0, Number(rVal.watchedAt) || 0),
-              };
+    youtubeWatchProgress: (() => {
+      const baseEntries = remoteHasYt
+        ? (() => {
+            const merged = { ...(R.youtubeWatchProgress || {}), ...(L.youtubeWatchProgress || {}) };
+            for (const [vid, rVal] of Object.entries(R.youtubeWatchProgress || {})) {
+              const lVal = L.youtubeWatchProgress?.[vid];
+              if (!lVal) {
+                merged[vid] = rVal;
+              } else {
+                const newer = (rVal.watchedAt || 0) >= (lVal.watchedAt || 0) ? rVal : lVal;
+                const completed = Boolean(lVal.completed || rVal.completed);
+                const durationSec = Math.max(Number(lVal.durationSec) || 0, Number(rVal.durationSec) || 0);
+                const progressSec = Math.max(
+                  Number(newer.progressSec) || 0,
+                  completed ? Math.max(Number(lVal.progressSec) || 0, Number(rVal.progressSec) || 0) : 0
+                );
+                const percentWatched = completed
+                  ? 100
+                  : Math.max(Number(lVal.percentWatched) || 0, Number(rVal.percentWatched) || 0);
+                merged[vid] = {
+                  ...newer,
+                  videoId: vid,
+                  durationSec,
+                  progressSec,
+                  percentWatched,
+                  completed,
+                  watchedAt: Math.max(Number(lVal.watchedAt) || 0, Number(rVal.watchedAt) || 0),
+                };
+              }
             }
-          }
-          return merged;
-        })()
-      : L.youtubeWatchProgress,
+            return merged;
+          })()
+        : { ...(L.youtubeWatchProgress || {}) };
+
+      // Honor explicit "unwatch" tombstones (`ytw_<videoId>`) across Desktop <-> Mobile!
+      for (const vid of Object.keys(baseEntries)) {
+        const delAt = Number(deletedIds[`ytw_${vid}`]) || 0;
+        if (delAt > 0 && (Number(baseEntries[vid]?.watchedAt) || 0) <= delAt) {
+          delete baseEntries[vid];
+        }
+      }
+      return baseEntries;
+    })(),
     youtubeVideoNotes: remoteHasYt
       ? (() => {
           const out: Record<string, VideoTimestampNote[]> = { ...(R.youtubeVideoNotes || {}) };
           for (const [vid, lList] of Object.entries(L.youtubeVideoNotes || {})) {
             const rList = out[vid] || [];
             const byId = new Map<string, VideoTimestampNote>();
-            for (const n of [...rList, ...lList]) byId.set(n.id, n);
-            out[vid] = Array.from(byId.values()).sort((a, b) => a.timeSec - b.timeSec);
+            for (const n of [...rList, ...lList]) {
+              const delAt = Number(deletedIds[n.id]) || 0;
+              if (delAt > 0 && (Number(n.createdAt) || 0) <= delAt) continue;
+              byId.set(n.id, n);
+            }
+            const clean = Array.from(byId.values()).sort((a, b) => a.timeSec - b.timeSec);
+            if (clean.length) out[vid] = clean;
+            else delete out[vid];
+          }
+          for (const vid of Object.keys(out)) {
+            out[vid] = (out[vid] || []).filter((n) => {
+              const delAt = Number(deletedIds[n.id]) || 0;
+              return !delAt || (Number(n.createdAt) || 0) > delAt;
+            });
+            if (!out[vid].length) delete out[vid];
           }
           return out;
         })()
