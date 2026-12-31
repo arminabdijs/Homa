@@ -245,7 +245,7 @@ function appendHlsTargetHeight(rawUrl: string, targetH: number): string {
   if (!rawUrl || targetH <= 0) return rawUrl;
   try {
     const u = new URL(rawUrl, window.location.origin);
-    u.searchParams.set("targetH", String(targetH));
+    u.searchParams.set("maxH", String(targetH));
     return u.toString();
   } catch {
     return rawUrl;
@@ -1499,7 +1499,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         : null) || sharedCachedAdFree;
     const hasWarmAdFree = Boolean(warmAdFreeStream);
     const keepNativeAudioOrRelay = Boolean(
-      item.kind === "youtube" && item.videoId && (relayFirstMode || hasWarmAdFree)
+      item.kind === "youtube" && item.videoId && relayFirstMode
     );
     if (warmAdFreeStream) {
       silentAdStreamRef.current = warmAdFreeStream;
@@ -1886,7 +1886,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
         })
         .catch(() => {});
-    }, 700);
+    }, 2200);
     return () => window.clearTimeout(tid);
   }, [subtitlesEnabled, hasRealVideoStarted, item.videoId, captionsFetched, ytProxyUrl]);
 
@@ -2201,14 +2201,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           }
         })
         .catch(() => {});
-    }, 120);
+    }, 4500);
     return () => window.clearTimeout(tid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [standby, useOfficialEmbed, relayFirstMode, item.videoId, ytProxyUrl]);
 
   const upcomingSig = upcomingVideoIds.join(",");
   useEffect(() => {
-    if (standby || !hasRealVideoStarted || relayFirstMode) return;
+    if (standby || !hasRealVideoStarted || !relayFirstMode) return;
     const queueIds = upcomingVideoIds.length
       ? upcomingVideoIds
       : nextVideoId
@@ -2249,7 +2249,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (!cancelled) sponsorSegmentsRef.current = segs;
         })
         .catch(() => {});
-    }, 600);
+    }, 1800);
     return () => {
       cancelled = true;
       window.clearTimeout(tid);
@@ -2361,26 +2361,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         // Lets URL `autoplay=1` enter BUFFERING (3) / PLAYING (1) naturally without interrupting DASH seek!
         // Only fires a single nudge if player is still strictly idle (-1 / 5 / 2).
         if (!userExplicitlyPausedRef.current && mpPlayingRef.current) {
+          if (stateRef.current === -1 || stateRef.current === 5 || stateRef.current === 2) {
+            sendYtCommand("playVideo");
+          }
           if (autoplayFallbackTimerRef.current) window.clearTimeout(autoplayFallbackTimerRef.current);
           autoplayFallbackTimerRef.current = window.setTimeout(() => {
-            if (userExplicitlyPausedRef.current || hasRealVideoStartedRef.current || adActiveRef.current) return;
-            if (stateRef.current === -1 || stateRef.current === 5 || stateRef.current === 2) {
-              startupPlayAttemptRef.current++;
-              sendYtCommand("playVideo");
+            autoplayFallbackTimerRef.current = null;
+            if (
+              !userExplicitlyPausedRef.current &&
+              !hasRealVideoStartedRef.current &&
+              !adActiveRef.current &&
+              stateRef.current !== 1 &&
+              stateRef.current !== 3
+            ) {
+              triggerStaggeredMutedAutoplay();
             }
-            autoplayFallbackTimerRef.current = window.setTimeout(() => {
-              autoplayFallbackTimerRef.current = null;
-              if (
-                !userExplicitlyPausedRef.current &&
-                !hasRealVideoStartedRef.current &&
-                !adActiveRef.current &&
-                stateRef.current !== 1 &&
-                stateRef.current !== 3
-              ) {
-                triggerStaggeredMutedAutoplay();
-              }
-            }, 650);
-          }, 220);
+          }, 420);
         }
         return;
       }
@@ -2522,8 +2518,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             // - Distinguish `lastLoadedFracLocal === -1` (unreported by YouTube -> NOT an ad!) from explicit `0` (IMA ad)!
             // - Confirm at 0ms if buffered/verified; if unreported (`-1`), confirm after 150ms unless an explicit ad signal arrives!
             const explicitZeroLoadNow = lastLoadedFracLocal >= 0 && lastLoadedFracLocal <= 0.001;
-            if (confirmedMainVidLocal || lastLoadedFracLocal > 0.001) {
-              confirmedMainVidLocal = true;
+            if (confirmedMainVidLocal && curTimeRef.current >= 0.35) {
               markRealVideoStarted();
             } else if (!explicitZeroLoadNow) {
               window.setTimeout(() => {
@@ -2532,7 +2527,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   confirmedMainVidLocal = true;
                   markRealVideoStarted();
                 }
-              }, 150);
+              }, 380);
             }
           }
         } else if (st === 2) {
@@ -2632,9 +2627,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           const bestCode = pickCascadeEmbedQuality(info.availableQualityLevels);
           if (bestCode && bestCode !== bestCascadeCodeLocal) {
             bestCascadeCodeLocal = bestCode;
-            if (hasRealVideoStartedRef.current) {
-              sendYtCommand("setPlaybackQuality", [bestCode]);
-            }
+            void bestCode;
           }
         }
 
@@ -2992,16 +2985,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 reportedCur - lastPlayingCurLocal < 3.5;
               lastPlayingCurLocal = reportedCur;
               playingConfirmedTicks++;
-              if (smoothAdvance || (validResumePos && reportedCur > 0.05) || playingConfirmedTicks >= 2) {
+              if (smoothAdvance || (validResumePos && reportedCur >= 0.35) || playingConfirmedTicks >= 2) {
                 confirmedMainVidLocal = true;
                 setStalledBlackScreen(false);
                 markRealVideoStarted();
                 stopBuffering();
                 if (!mpPlayingRef.current) setMediaPlaying(true);
-                if (!lockedQualityApplied && bestCascadeCodeLocal && reportedCur > (resumeStartRef.current || 0) + 1.5) {
-                  lockedQualityApplied = true;
-                  sendYtCommand("setPlaybackQuality", [bestCascadeCodeLocal]);
-                }
               }
             } else if (delta > 0.08 && delta < 2.2 && pState !== 2 && pState !== 0 && pState !== 5 && pState !== -1 && !isShortAdDuration && !isZeroLoadedPreRollAd && !isUnstartedSlotAd && hasBufferOrUnreported) {
               // Smooth real-time frame advance (0.08s..2.2s) even if playerState omitted on this tick
@@ -3120,26 +3109,27 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const lockedHlsUrl = appendHlsTargetHeight(hlsUrl, TARGET_MAX_HEIGHT);
       if (Hls.isSupported()) {
         const hls = new Hls({
-          enableWorker: false,
+          enableWorker: true,
           lowLatencyMode: false,
-          capLevelToPlayerSize: false,
+          capLevelToPlayerSize: true,
           startLevel: -1,
-          abrEwmaDefaultEstimate: 8000000,
-          backBufferLength: 35,
-          maxBufferLength: 20,
-          maxMaxBufferLength: 45,
+          startFragPrefetch: true,
+          abrEwmaDefaultEstimate: 1200000,
+          abrBandWidthFactor: 0.85,
+          abrBandWidthUpFactor: 0.7,
+          backBufferLength: 25,
+          maxBufferLength: 16,
+          maxMaxBufferLength: 36,
+          maxBufferHole: 0.5,
         });
         hlsRef.current = hls;
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
           if (cancelled) return;
-          // Strict lock: 1080 -> (only if missing) 720 -> (only if missing) 480 -> 360 -> 240 -> 144!
-          const bestIdx = pickBestHlsLevel1080(data.levels || []);
-          if (bestIdx >= 0) {
-            hls.autoLevelCapping = bestIdx;
-            hls.currentLevel = bestIdx;
-            hls.nextLevel = bestIdx;
-            hls.loadLevel = bestIdx;
+          // Fast ABR ceiling <= 1080p: starts rapidly at 480p/720p (~350ms) and smoothly ramps up without buffering stalls!
+          const capIdx = pickBestHlsLevel1080(data.levels || []);
+          if (capIdx >= 0) {
+            hls.autoLevelCapping = capIdx;
           }
 
           if (resumeStartRef.current > 2) {
@@ -4024,7 +4014,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // Only unclip iframe during an active/paused ad or manual mode — ZERO startup resize = ZERO black screen!
   const adPassThrough = Boolean(useOfficialEmbed && isAdPlaying && ytPlayerState === 1 && !isAdPaused);
   // Only unclip the bottom-right Skip Ad hitbox once a real playing ad reaches Skip readiness (>=4s)!
-  const adSkipInteractive = Boolean(adPassThrough && adElapsedSec >= 4);
+  const adSkipInteractive = Boolean(adPassThrough && adElapsedSec >= 5);
 
   useEffect(() => {
     if (compact || standby) return;
@@ -4954,14 +4944,22 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 }}
                 style={
                   adSkipInteractive
-                    ? { position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "auto" }
+                    ? {
+                        position: "absolute",
+                        inset: 0,
+                        width: "100%",
+                        height: "100%",
+                        pointerEvents: "auto",
+                        opacity: showStartupCurtain || showEmbedPauseShield || autoNextCountdown !== null || (isAdPaused && isAdPlaying) ? 0 : 1,
+                      }
                     : {
                         position: "absolute",
                         left: 0,
                         width: "100%",
-                        top: "-180px",
-                        height: "calc(100% + 360px)",
+                        top: "-220px",
+                        height: "calc(100% + 440px)",
                         pointerEvents: "none",
+                        opacity: showStartupCurtain || showEmbedPauseShield || autoNextCountdown !== null || (isAdPaused && isAdPlaying) ? 0 : 1,
                       }
                 }
                 className="border-0 block"
@@ -5138,10 +5136,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
             {adPassThrough && (
               <>
-                {/* Opaque Top Chrome Mask (100% hides YouTube title, channel icon, Watch Later & Share!) */}
+                {/* 100% Solid Opaque Top Chrome Mask (ZERO YouTube title, channel icon, Watch Later or Share bleed!) */}
                 <div
                   dir="rtl"
-                  className="absolute top-0 inset-x-0 z-30 h-16 px-3 pt-2.5 bg-gradient-to-b from-[#0a0b0e] via-[#0a0b0e]/95 to-transparent flex items-start justify-between gap-2 pointer-events-none"
+                  className="absolute top-0 inset-x-0 z-30 h-[62px] px-3 pt-2.5 bg-[#0a0b0e] border-b border-white/10 flex items-start justify-between gap-2 pointer-events-none"
                 >
                   <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
                     {item.videoId && (
@@ -5198,11 +5196,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   </div>
                 </div>
 
-                {/* Opaque Bottom-Left Corner Mask + Ad Countdown (100% covers YouTube watermark logo while keeping bottom-right Skip button unobstructed!) */}
+                {/* 100% Solid Bottom-Right Logo Strip Mask (hides bottom YouTube watermark while keeping Skip button above it 100% clickable!) */}
+                <div className="pointer-events-none absolute bottom-0 right-0 z-30 w-36 h-9 bg-[#0a0b0e]" />
+
+                {/* 100% Solid Opaque Bottom-Left Corner Mask + Ad Countdown */}
                 <div
                   dir="rtl"
                   className={clsx(
-                    "pointer-events-none absolute bottom-0 left-0 z-30 min-w-[168px] h-11 px-3 flex items-center gap-2 rounded-tr-2xl border-t border-r text-white shadow-lg transition-all",
+                    "pointer-events-none absolute bottom-0 left-0 z-30 min-w-[204px] h-12 px-3.5 flex items-center gap-2 rounded-tr-2xl border-t border-r text-white shadow-lg transition-all",
                     adElapsedSec >= 5
                       ? "bg-[#0a0b0e] border-amber-400/55"
                       : "bg-[#0a0b0e] border-white/15"
@@ -5255,15 +5256,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               />
             )}
 
-            {/* Clean Minimal Pause Shield (masks YouTube pause shelf; Play button elevated cleanly above subtitles!) */}
+            {/* 100% Opaque Homa Pause Shield (ZERO YouTube pause shelf, red button or "More Videos" bleed!) */}
             {showEmbedPauseShield && (
               <div
                 onClick={handleStageClick}
                 onPointerDown={handleStagePointerDown}
                 onPointerUp={handleStagePointerUp}
                 onMouseMove={handleMouseMove}
-                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-black/74 backdrop-blur-[5px] animate-fade"
+                className="absolute inset-0 z-20 cursor-pointer flex items-center justify-center bg-[#0a0b0e] overflow-hidden animate-fade"
               >
+                {posterThumb && (
+                  <img
+                    src={posterThumb}
+                    alt=""
+                    className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-35 blur-[2px] scale-[1.02]"
+                  />
+                )}
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/35 to-black/55" />
                 <button
                   type="button"
                   aria-label="ادامه پخش"
@@ -5892,9 +5901,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           >
             <span className="w-2 h-2 border-t-2 border-r-2 border-white/70 rounded-tr-[3px]" />
           </div>
-          {/* Subtle dim mask when paused inside floating PiP so YouTube pause shelf stays 100% hidden */}
-          {useOfficialEmbed && hasRealVideoStarted && (!mpPlaying || ytPlayerState === 0) && (
-            <div className="pointer-events-none absolute inset-0 z-25 bg-[#07080c]/72 backdrop-blur-[4px] transition-opacity" />
+          {/* 100% opaque mask when paused inside floating PiP so YouTube pause shelf stays 100% invisible */}
+          {useOfficialEmbed && hasRealVideoStarted && (!mpPlaying || ytPlayerState === 0 || ytPlayerState === 2) && (
+            <div className="pointer-events-none absolute inset-0 z-25 bg-[#0a0b0e] overflow-hidden">
+              {posterThumb && (
+                <img src={posterThumb} alt="" className="w-full h-full object-cover opacity-35 blur-[1px]" />
+              )}
+            </div>
           )}
 
           <div

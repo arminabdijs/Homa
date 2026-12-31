@@ -2859,32 +2859,31 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     [data.youtubeSubscriptions, reorderYouTubeSubscriptions]
   );
 
-  // Unified 60fps Pointer Drag-and-Drop for Subscription Chips:
-  // - Desktop Mouse/Pen: works directly anytime after 9px movement
-  // - Mobile Touch: works at 0ms instant drag inside "مرتب‌سازی" mode (`touch-action: none`, ZERO browser scroll hijack & ZERO `touchcancel`!)
-  const handleSubChipPointerDown = useCallback(
-    (e: React.PointerEvent<HTMLElement>, sub: { channelId: string; name: string; avatar?: string }) => {
-      const isTouch = e.pointerType === "touch";
-      if (!isTouch && e.button !== 0) return;
-      if (isTouch && !subsReorderMode) return;
-      if ((e.target as HTMLElement | null)?.closest("[data-sub-nudge]")) return;
-
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const pointerId = e.pointerId;
-      const targetEl = e.currentTarget;
+  // Bulletproof 60fps Subscription Drag-and-Drop for BOTH Mobile Touch & Desktop Mouse:
+  // - ZERO `setPointerCapture` on moving DOM nodes (prevents Android/iOS `pointercancel` on first swap!)
+  // - Native `touchstart` + non-passive `touchmove` (`preventDefault()`) works in Sort Mode (0ms) AND via 280ms long-press outside Sort Mode!
+  // - Desktop Mouse works directly after 8px movement anytime!
+  const startSubscriptionDrag = useCallback(
+    (
+      startX: number,
+      startY: number,
+      isTouch: boolean,
+      immediateTouch: boolean,
+      sub: { channelId: string; name: string; avatar?: string }
+    ) => {
       const initialOrder = (data.youtubeSubscriptions || []).map((s) => s.channelId);
       let active = false;
       let finished = false;
       let curX = startX;
       let curY = startY;
       let scrollRaf: number | null = null;
-      const ghostOffsetY = isTouch ? -42 : 0;
+      let holdTimer: number | null = null;
+      const ghostOffsetY = isTouch ? -24 : 0;
 
       const updateGhostPos = (x: number, y: number) => {
         const g = dragGhostRef.current;
         if (g) {
-          g.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y + ghostOffsetY)}px, 0) translate(-50%, -50%) scale(1.05)`;
+          g.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y + ghostOffsetY)}px, 0) translate(-50%, -50%) scale(1.06)`;
         }
       };
 
@@ -2892,6 +2891,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         const container = subsStripRef.current;
         const order = liveSubOrderRef.current;
         if (!container || !order) return;
+        const testY = y + (isTouch ? -12 : 0);
         const chips = container.querySelectorAll<HTMLElement>("[data-sub-cid]");
         let targetCid = "";
         let bestDist = Infinity;
@@ -2901,11 +2901,11 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           const cid = el.dataset.subCid || "";
           if (!cid) continue;
           const r = el.getBoundingClientRect();
-          if (x >= r.left - 6 && x <= r.right + 6 && y >= r.top - 10 && y <= r.bottom + 10) {
+          if (x >= r.left - 8 && x <= r.right + 8 && testY >= r.top - 12 && testY <= r.bottom + 12) {
             targetCid = cid;
             break;
           }
-          if (y >= r.top - 22 && y <= r.bottom + 22) {
+          if (testY >= r.top - 26 && testY <= r.bottom + 26) {
             const cx = (r.left + r.right) / 2;
             const d = Math.abs(x - cx);
             if (d < bestDist) {
@@ -2943,7 +2943,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         if (container) {
           const r = container.getBoundingClientRect();
           if (container.scrollWidth > container.clientWidth + 4) {
-            const edge = 60;
+            const edge = 56;
             if (curX < r.left + edge) {
               const ratio = Math.min(1, (r.left + edge - curX) / edge);
               container.scrollLeft -= Math.max(4, Math.round(ratio * 15));
@@ -2955,7 +2955,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
             }
           }
           if (container.scrollHeight > container.clientHeight + 4) {
-            const vEdge = 44;
+            const vEdge = 46;
             if (curY < r.top + vEdge) {
               container.scrollTop -= 8;
               hitTestAndReorder(curX, curY);
@@ -2971,46 +2971,40 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       const activateDrag = () => {
         if (active || finished) return;
         active = true;
-        try { targetEl.setPointerCapture(pointerId); } catch {}
         liveSubOrderRef.current = initialOrder;
         setLiveSubOrder(initialOrder);
         setDraggingSub({ channelId: sub.channelId, name: sub.name, avatar: sub.avatar });
         document.body.style.userSelect = "none";
         document.body.style.cursor = "grabbing";
         if (isTouch && typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
-          try { navigator.vibrate(14); } catch {}
+          try { navigator.vibrate(18); } catch {}
         }
         window.requestAnimationFrame(() => updateGhostPos(curX, curY));
         scrollRaf = window.requestAnimationFrame(stepEdgeScroll);
       };
 
-      const onMove = (mv: PointerEvent) => {
-        if (mv.pointerId !== pointerId) return;
-        curX = mv.clientX;
-        curY = mv.clientY;
-        if (!active) {
-          if (Math.hypot(curX - startX, curY - startY) < (isTouch ? 5 : 9)) return;
-          activateDrag();
-        }
-        if (mv.cancelable) mv.preventDefault();
-        updateGhostPos(curX, curY);
-        hitTestAndReorder(curX, curY);
-      };
-
-      const finish = (ev?: PointerEvent) => {
-        if (ev && ev.pointerId !== pointerId) return;
+      const cleanup = () => {
         if (finished) return;
         finished = true;
+        if (holdTimer !== null) {
+          window.clearTimeout(holdTimer);
+          holdTimer = null;
+        }
         stopEdgeScroll();
-        try { targetEl.releasePointerCapture(pointerId); } catch {}
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", finish);
-        window.removeEventListener("pointercancel", finish);
+        if (isTouch) {
+          window.removeEventListener("touchmove", onTouchMove);
+          window.removeEventListener("touchend", cleanup);
+          window.removeEventListener("touchcancel", cleanup);
+        } else {
+          window.removeEventListener("pointermove", onPointerMove);
+          window.removeEventListener("pointerup", cleanup);
+          window.removeEventListener("pointercancel", cleanup);
+        }
         if (active) {
           document.body.style.userSelect = "";
           document.body.style.cursor = "";
           suppressSubClickRef.current = true;
-          window.setTimeout(() => { suppressSubClickRef.current = false; }, 180);
+          window.setTimeout(() => { suppressSubClickRef.current = false; }, 220);
           const finalOrder = liveSubOrderRef.current;
           liveSubOrderRef.current = null;
           setDraggingSub(null);
@@ -3021,14 +3015,73 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         }
       };
 
+      const onPointerMove = (mv: PointerEvent) => {
+        curX = mv.clientX;
+        curY = mv.clientY;
+        if (!active) {
+          if (Math.hypot(curX - startX, curY - startY) < 8) return;
+          activateDrag();
+        }
+        if (mv.cancelable) mv.preventDefault();
+        updateGhostPos(curX, curY);
+        hitTestAndReorder(curX, curY);
+      };
+
+      const onTouchMove = (tv: TouchEvent) => {
+        const t = tv.touches[0];
+        if (!t) return;
+        curX = t.clientX;
+        curY = t.clientY;
+        if (!active) {
+          if (Math.hypot(curX - startX, curY - startY) > 18) {
+            cleanup();
+          }
+          return;
+        }
+        if (tv.cancelable) tv.preventDefault();
+        updateGhostPos(curX, curY);
+        hitTestAndReorder(curX, curY);
+      };
+
       if (isTouch) {
-        activateDrag();
+        window.addEventListener("touchmove", onTouchMove, { passive: false });
+        window.addEventListener("touchend", cleanup, { passive: true });
+        window.addEventListener("touchcancel", cleanup, { passive: true });
+        if (immediateTouch) {
+          activateDrag();
+        } else {
+          holdTimer = window.setTimeout(() => {
+            holdTimer = null;
+            activateDrag();
+          }, 280);
+        }
+      } else {
+        window.addEventListener("pointermove", onPointerMove);
+        window.addEventListener("pointerup", cleanup);
+        window.addEventListener("pointercancel", cleanup);
       }
-      window.addEventListener("pointermove", onMove, { passive: false });
-      window.addEventListener("pointerup", finish);
-      window.addEventListener("pointercancel", finish);
     },
-    [data.youtubeSubscriptions, reorderYouTubeSubscriptions, subsReorderMode]
+    [data.youtubeSubscriptions, reorderYouTubeSubscriptions]
+  );
+
+  const handleSubChipPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLElement>, sub: { channelId: string; name: string; avatar?: string }) => {
+      if (e.pointerType === "touch") return;
+      if (e.button !== 0) return;
+      if ((e.target as HTMLElement | null)?.closest("[data-sub-nudge]")) return;
+      startSubscriptionDrag(e.clientX, e.clientY, false, false, sub);
+    },
+    [startSubscriptionDrag]
+  );
+
+  const handleSubChipTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLElement>, sub: { channelId: string; name: string; avatar?: string }) => {
+      const t = e.touches[0];
+      if (!t || e.touches.length > 1) return;
+      if ((e.target as HTMLElement | null)?.closest("[data-sub-nudge]")) return;
+      startSubscriptionDrag(t.clientX, t.clientY, true, subsReorderMode, sub);
+    },
+    [startSubscriptionDrag, subsReorderMode]
   );
 
   const jumpToSecond = useCallback((sec: number) => {
@@ -6493,9 +6546,12 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                 <div className="flex items-start justify-between gap-2 flex-wrap">
                   <div
                     ref={subsStripRef}
+                    style={subsReorderMode || draggingSub ? { touchAction: "none" } : undefined}
                     className={clsx(
                       "flex items-center gap-2 flex-1 min-w-0 pb-1 select-none",
-                      subsExpanded || subsReorderMode
+                      subsReorderMode || draggingSub
+                        ? "flex-wrap max-h-[320px] overflow-y-auto pr-0.5 touch-none"
+                        : subsExpanded
                         ? "flex-wrap max-h-[300px] overflow-y-auto pr-0.5"
                         : "overflow-x-auto no-scrollbar"
                     )}
@@ -6518,8 +6574,9 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                               ? { touchAction: "none", WebkitTouchCallout: "none", WebkitUserSelect: "none" }
                               : { WebkitTouchCallout: "none", WebkitUserSelect: "none" }
                           }
-                          onContextMenu={subsReorderMode ? (e) => e.preventDefault() : undefined}
+                          onContextMenu={(e) => e.preventDefault()}
                           onPointerDown={(e) => handleSubChipPointerDown(e, sub)}
+                          onTouchStart={(e) => handleSubChipTouchStart(e, sub)}
                           onClick={() => {
                             if (subsReorderMode || suppressSubClickRef.current) return;
                             openChannel(sub.channelId, true);

@@ -674,6 +674,13 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           const vaultStrictlyNewer = (Number(idbVault.updatedAt) || 0) > (Number(cur.updatedAt) || 0) + 1500;
           if (!hasAnyYouTubeData(cur) || idbProgCount > curProgCount || vaultStrictlyNewer) {
             const mergedProg = { ...(idbVault.youtubeWatchProgress || {}), ...(cur.youtubeWatchProgress || {}) };
+            const delMap = cur.deletedIds || {};
+            for (const vid of Object.keys(mergedProg)) {
+              const delAt = Number(delMap[`ytw_${vid}`]) || 0;
+              if (delAt > 0 && (Number(mergedProg[vid]?.watchedAt) || 0) <= delAt) {
+                delete mergedProg[vid];
+              }
+            }
             const adoptLists = !hasAnyYouTubeData(cur) || vaultStrictlyNewer;
             const nextState: PlannerState = {
               ...cur,

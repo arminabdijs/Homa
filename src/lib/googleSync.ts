@@ -519,11 +519,13 @@ export function scheduleGooglePush() {
     if (pushTimer) { window.clearTimeout(pushTimer); pushTimer = null; }
     return;
   }
-  if (pushTimer) return;
-  const intervalMs = intervalMin * 60 * 1000;
+  if (pushTimer) {
+    window.clearTimeout(pushTimer);
+    pushTimer = null;
+  }
   const lastAt = getSyncMeta().lastSyncedAt || 0;
-  const elapsed = lastAt > 0 ? Date.now() - lastAt : 0;
-  const delayMs = lastAt > 0 ? Math.max(60000, intervalMs - elapsed) : intervalMs;
+  const elapsed = lastAt > 0 ? Date.now() - lastAt : 999999;
+  const delayMs = Math.max(12000, 35000 - elapsed);
   pushTimer = window.setTimeout(() => {
     pushTimer = null;
     pushToGoogleNow(false);

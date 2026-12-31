@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.31.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.32.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -4132,8 +4132,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.31.0",
-            engine: "bordar-subs-unstoppable-v7.31.0",
+            version: "7.32.0",
+            engine: "bordar-subs-unstoppable-v7.32.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -5509,7 +5509,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.31.0",
+            workerVersion: "7.32.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,
@@ -6162,11 +6162,11 @@ export default {
         };
 
         const targetH = parseInt(url.searchParams.get("targetH") || "0", 10) || 0;
+        const maxH = parseInt(url.searchParams.get("maxH") || "0", 10) || 0;
         let rawLines = text.split(/\r?\n/);
 
-        // Strict step-down quality lock (1080 -> 720 -> 480 -> 360 -> 240 -> 144):
-        // Keeps ONLY the highest existing tier <= targetH (never picks >targetH like 4K/1440p, never drops on slow bandwidth!)
-        if (targetH > 0 && text.includes("#EXT-X-STREAM-INF")) {
+        // Fast ABR ceiling (`maxH=1080`) keeps all <=1080p tiers so playback starts in ~350ms & ramps smoothly!
+        if ((targetH > 0 || maxH > 0) && text.includes("#EXT-X-STREAM-INF")) {
           const classifyTier = (w, h) => {
             const shortSide = w > 0 && h > 0 ? Math.min(w, h) : h;
             const longSide = w > 0 && h > 0 ? Math.max(w, h) : w;
@@ -6197,23 +6197,32 @@ export default {
             }
           }
           if (variants.length > 0) {
-            const ladder = [1080, 720, 480, 360, 240, 144].filter((t) => t <= targetH);
-            let best = null;
-            for (const step of ladder) {
-              const matches = variants.filter((v) => v.tier === step);
-              if (matches.length > 0) {
-                matches.sort((a, b) => b.bw - a.bw);
-                best = matches[0];
-                break;
+            if (maxH > 0 && targetH <= 0) {
+              const allowed = variants.filter((v) => v.tier === 0 || v.tier <= maxH);
+              const kept = allowed.length > 0 ? allowed : [variants.sort((a, b) => (a.tier - b.tier) || (a.bw - b.bw))[0]];
+              const outLines = [...headerLines];
+              for (const v of kept) {
+                outLines.push(v.inf, v.uri);
               }
-            }
-            if (!best) {
-              // Fallback: highest available <= targetH, else lowest available above targetH
-              const under = variants.filter((v) => v.tier > 0 && v.tier <= targetH).sort((a, b) => (b.tier - a.tier) || (b.bw - a.bw));
-              best = under[0] || variants.sort((a, b) => (a.tier - b.tier) || (b.bw - a.bw))[0];
-            }
-            if (best) {
-              rawLines = [...headerLines, best.inf, best.uri];
+              rawLines = outLines;
+            } else {
+              const ladder = [1080, 720, 480, 360, 240, 144].filter((t) => t <= targetH);
+              let best = null;
+              for (const step of ladder) {
+                const matches = variants.filter((v) => v.tier === step);
+                if (matches.length > 0) {
+                  matches.sort((a, b) => b.bw - a.bw);
+                  best = matches[0];
+                  break;
+                }
+              }
+              if (!best) {
+                const under = variants.filter((v) => v.tier > 0 && v.tier <= targetH).sort((a, b) => (b.tier - a.tier) || (b.bw - a.bw));
+                best = under[0] || variants.sort((a, b) => (a.tier - b.tier) || (b.bw - a.bw))[0];
+              }
+              if (best) {
+                rawLines = [...headerLines, best.inf, best.uri];
+              }
             }
           }
         }
