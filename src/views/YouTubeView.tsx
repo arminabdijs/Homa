@@ -4181,12 +4181,12 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   };
 
   return (
-    <div className="max-w-[1480px] mx-auto flex flex-col gap-4 sm:gap-5">
+    <div className="@container max-w-[1480px] mx-auto flex flex-col gap-4 sm:gap-5">
       {/* =========================================================
           TOP YOUTUBE PRO STUDIO BAR (WITH BACK / FORWARD NAVIGATION!)
          ========================================================= */}
       <div className={clsx("flex flex-col gap-3", !active && "hidden")}>
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 xl:gap-3">
+        <div className="flex flex-col @[1080px]:flex-row @[1080px]:items-center justify-between gap-2.5 @[1080px]:gap-3">
           {/* Right: Back/Forward + Brand + Scrollable Tabs */}
           <div className="flex items-center gap-2 min-w-0 flex-1">
             {/* Full Browser-Grade Back · Refresh · Forward Controls */}
@@ -4196,7 +4196,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                 disabled={!canGoBack}
                 onClick={goBack}
                 title="بازگشت به صفحه/تب قبلی (Alt + →)"
-                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ink-1 hover:bg-surface-2 disabled:opacity-30 disabled:pointer-events-none transition"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-ink-1 hover:bg-surface-2 disabled:opacity-30 disabled:pointer-events-none transition"
               >
                 <ArrowRight className="w-4 h-4" />
               </button>
@@ -4205,7 +4205,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                 onClick={handleRefreshCurrentPage}
                 title="رفرش همین صفحه (بدون برگشت به خانه)"
                 aria-label="رفرش همین صفحه"
-                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ink-2 hover:text-ink-1 hover:bg-surface-2 transition"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-ink-2 hover:text-ink-1 hover:bg-surface-2 transition"
               >
                 <RefreshCw className={clsx("w-3.5 h-3.5", refreshingCurrentPage && "animate-spin text-accent")} />
               </button>
@@ -4214,7 +4214,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                 disabled={!canGoForward}
                 onClick={goForward}
                 title="رفتن به صفحه/تب بعدی (Alt + ←)"
-                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ink-1 hover:bg-surface-2 disabled:opacity-30 disabled:pointer-events-none transition"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-ink-1 hover:bg-surface-2 disabled:opacity-30 disabled:pointer-events-none transition"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
@@ -4232,7 +4232,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
               <span className="w-8 h-8 rounded-xl bg-red-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition">
                 <Youtube className="w-5 h-5" />
               </span>
-              <span className="text-sm font-bold text-ink-1 tracking-tight hidden 2xl:inline">YouTube</span>
+              <span className="text-sm font-bold text-ink-1 tracking-tight hidden @[1260px]:inline">YouTube</span>
             </button>
 
             <nav className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 flex-1 min-w-0">
@@ -4251,7 +4251,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                   type="button"
                   onClick={() => navigateTab(id)}
                   className={clsx(
-                    "relative inline-flex items-center gap-1.5 h-8.5 px-2.5 rounded-full text-[11.5px] sm:text-xs transition font-tnum whitespace-nowrap shrink-0",
+                    "relative inline-flex items-center gap-1.5 h-8 sm:h-9 px-2.5 rounded-full text-[11.5px] sm:text-xs transition font-tnum whitespace-nowrap shrink-0",
                     page === id
                       ? "bg-surface-2 text-ink-1 font-bold border border-line-strong"
                       : "text-ink-2 hover:bg-surface-2/60 hover:text-ink-1"
@@ -4271,7 +4271,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           </div>
 
           {/* Left: Modern Glass Pill Search Bar (Pins smoothly to top-center on scroll!) */}
-          <div className="w-full xl:w-[290px] 2xl:w-[390px] h-10 sm:h-11 shrink-0">
+          <div className="w-full @[1080px]:w-[320px] @[1260px]:w-[400px] h-10 sm:h-11 shrink-0">
             <div
               ref={searchBoxRef}
               style={
@@ -4433,7 +4433,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
            ========================================================= */}
         {page === "home" && (
           <div className="flex flex-col gap-3">
-            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2.5 rounded-2xl bg-surface border border-line">
+            <div className="flex flex-col @[1100px]:flex-row @[1100px]:items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2.5 rounded-2xl bg-surface border border-line">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="w-8 h-8 rounded-full bg-accent-soft border border-accent-border text-accent flex items-center justify-center shrink-0">
                   {hasPersonalProfile ? <Sparkles className="w-4 h-4" /> : <Shuffle className="w-4 h-4" />}
@@ -4458,7 +4458,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                       </button>
                     )}
                   </div>
-                  <div className="text-[11px] text-ink-3 truncate mt-0.5 font-tnum">
+                  <div className="text-[11px] text-ink-3 sm:truncate leading-4 mt-0.5 font-tnum">
                     {hasPersonalProfile
                       ? `${toFaDigits(data.youtubeInterests.length)} علاقه · ${toFaDigits(data.youtubeSubscriptions.length)} اشتراک · ${toFaDigits(watchedTotalCount)} ویدیوی دیده‌شده`
                       : "علایق خود را انتخاب کنید یا تاریخچه یوتیوبتان را وارد کنید تا فید دقیقاً مطابق سلیقه شما شود."}
@@ -4471,7 +4471,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                   type="button"
                   onClick={() => setHideWatched((v) => !v)}
                   className={clsx(
-                    "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-bold transition",
+                    "inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-full border text-[11px] sm:text-xs font-bold whitespace-nowrap transition",
                     hideWatched
                       ? "bg-accent text-accent-fg border-accent"
                       : "bg-surface-2 hover:bg-elevated border-line text-ink-2 hover:text-ink-1"
@@ -4486,7 +4486,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                   onClick={toggleHideHomePlaylists}
                   title={hideHomePlaylists ? "نمایش دوباره پلی‌لیست‌ها و میکس‌های یوتیوب" : "مخفی‌سازی بخش پلی‌لیست‌ها و میکس‌ها در صفحه خانه"}
                   className={clsx(
-                    "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-bold transition",
+                    "inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-full border text-[11px] sm:text-xs font-bold whitespace-nowrap transition",
                     hideHomePlaylists
                       ? "bg-accent text-accent-fg border-accent"
                       : "bg-surface-2 hover:bg-elevated border-line text-ink-2 hover:text-ink-1"
@@ -4500,7 +4500,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                   type="button"
                   onClick={() => setShowTastePicker((v) => !v)}
                   className={clsx(
-                    "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-bold transition",
+                    "inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-full border text-[11px] sm:text-xs font-bold whitespace-nowrap transition",
                     showTastePicker
                       ? "bg-accent text-accent-fg border-accent"
                       : "bg-surface-2 hover:bg-elevated border-line text-ink-1"
@@ -4516,7 +4516,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                   type="button"
                   disabled={loadingFeed}
                   onClick={async () => { clearYouTubeClientCache(); if (activeChipId === "random-discover") { await loadRandomFeed(region); } else if (oauthConnected || googleProfile) { await runFullYouTubeAccountSync(true, true); } else if (hasPersonalProfile) { await loadForYouFeed(region, false); } else { await loadRandomFeed(region); } }}
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-[11px] sm:text-xs font-bold text-ink-1 whitespace-nowrap transition"
                 >
                   {hasPersonalProfile ? (
                     <RefreshCw className={clsx("w-3.5 h-3.5", loadingFeed && "animate-spin")} />
@@ -4618,7 +4618,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                     e.currentTarget.scrollLeft += e.deltaY;
                   }
                 }}
-                className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar scroll-smooth py-0.5"
+                className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar sb-rail-fade-rtl scroll-smooth py-0.5 pl-6"
               >
               {hasPersonalProfile ? (
                 <>
@@ -6466,7 +6466,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                       className={
                         activeChipId === "mixes-only"
                           ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6"
-                          : "flex flex-nowrap gap-4 overflow-x-auto sb-x-scroll pb-3 scroll-smooth snap-x snap-mandatory"
+                          : "flex flex-nowrap gap-4 overflow-x-auto no-scrollbar pb-1.5 scroll-smooth snap-x snap-mandatory"
                       }
                     >
                       {visibleHomeMixes.map((mx) => {
