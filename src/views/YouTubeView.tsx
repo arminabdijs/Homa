@@ -1236,6 +1236,9 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const mpRepeat = usePlannerStore((s) => s.mediaPlayer.repeat);
   const mpShuffle = usePlannerStore((s) => s.mediaPlayer.shuffle);
   const addToast = usePlannerStore((s) => s.addToast);
+  const setRoute = usePlannerStore((s) => s.setRoute);
+  const ytFloatingPip = usePlannerStore((s) => s.ytFloatingPip);
+  const setYtFloatingPip = usePlannerStore((s) => s.setYtFloatingPip);
 
   // Parse initial deep URL hash (`#youtube/watch/:vid`, `#youtube/channel/:cid`, `#youtube/:tab`)
   // so pressing F5 / Refresh reloads the EXACT video or tab instead of returning to YouTube Home!
@@ -3179,6 +3182,11 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       ? nextCandidate.item.title
       : nextCandidate.card.title
     : "";
+  const nextCandidateVideoId = nextCandidate
+    ? nextCandidate.type === "queue"
+      ? nextCandidate.item.videoId || ""
+      : nextCandidate.card.videoId || ""
+    : "";
 
   const prevCandidateTitle = useMemo(() => {
     if (ytQueue && watchItem) {
@@ -3322,7 +3330,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       {/* =========================================================
           TOP YOUTUBE PRO STUDIO BAR (WITH BACK / FORWARD NAVIGATION!)
          ========================================================= */}
-      <div className="flex flex-col gap-3">
+      <div className={clsx("flex flex-col gap-3", !active && "hidden")}>
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           {/* Right: Back/Forward + Brand + Scrollable Tabs */}
           <div className="flex items-center gap-2 min-w-0">
@@ -4041,6 +4049,8 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
          ========================================================= */}
       {(() => {
         const isWatchActive = Boolean(active && page === "watch" && watchItem);
+        const isFloatingPip = Boolean(ytFloatingPip && watchItem);
+        const isPlayerLive = Boolean(isWatchActive || isFloatingPip);
         const warmSeedVid = watchItem?.videoId || "M7lc1UVf-VE";
         const effectivePlayerItem: MediaItem = watchItem || {
           id: `yt_warm_${warmSeedVid}`,
@@ -4052,14 +4062,16 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         };
         return (
         <div
-          aria-hidden={!isWatchActive}
+          aria-hidden={!isPlayerLive}
           className={
             isWatchActive
               ? clsx("grid grid-cols-1 gap-5 items-start", !focusCinema && "xl:grid-cols-12 xl:grid-rows-[auto_auto_1fr]")
+              : isFloatingPip
+              ? "contents"
               : "fixed -left-[9999px] top-0 w-[360px] h-[202px] opacity-0 pointer-events-none overflow-hidden -z-10"
           }
         >
-          {/* PERSISTENT SINGLE-MOUNT PLAYER: Navigating Home <-> Watch or toggling Theater/Focus NEVER destroys the warm engine! */}
+          {/* PERSISTENT SINGLE-MOUNT PLAYER: Watch <-> Floating Borderless PiP <-> Home/Today NEVER destroys the live iframe! */}
           <div
             className={
               isWatchActive
@@ -4071,16 +4083,50 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                       ? "xl:col-span-12"
                       : "xl:col-span-8 xl:col-start-1"
                   )
+                : isFloatingPip
+                ? "contents"
                 : "w-full h-full"
             }
           >
+            {isWatchActive && isFloatingPip && (
+              <div className="aspect-video w-full rounded-2xl border border-line bg-[#0a0c10] flex flex-col items-center justify-center gap-3 p-6 text-center">
+                <div className="w-11 h-11 rounded-2xl bg-accent/15 border border-accent/30 text-accent flex items-center justify-center">
+                  <Youtube className="w-5 h-5" />
+                </div>
+                <div className="text-sm font-bold text-ink-1">در حال پخش در پنجره شناور هَما</div>
+                <div className="text-xs text-ink-3 max-w-xs leading-5">
+                  می‌توانید آزادانه به تب‌های دیگر (امروز، وظایف، اتاق تمرکز یا خانه یوتیوب) بروید.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setYtFloatingPip(false)}
+                  className="h-9 px-4 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold transition shadow-md"
+                >
+                  بازگردانی ویدیو به صفحه اصلی
+                </button>
+              </div>
+            )}
             <SmartMediaPlayer
               item={effectivePlayerItem}
-              standby={!isWatchActive}
-              preCueVideoId={!isWatchActive && active ? standbyPreCue.vid : ""}
-              preCueImmediate={!isWatchActive && active && standbyPreCue.immediate}
+              standby={!isPlayerLive}
+              floatingPip={isFloatingPip}
+              onToggleFloatingPip={() => {
+                if (!watchItem) return;
+                setYtFloatingPip(!ytFloatingPip);
+              }}
+              onExpandFromPip={() => {
+                setYtFloatingPip(false);
+                setRoute("youtube");
+                setPage("watch");
+              }}
+              onCloseFloatingPip={() => {
+                setYtFloatingPip(false);
+              }}
+              nextVideoId={isPlayerLive ? nextCandidateVideoId : ""}
+              preCueVideoId={!isPlayerLive && active ? standbyPreCue.vid : ""}
+              preCueImmediate={!isPlayerLive && active && standbyPreCue.immediate}
               chapters={isWatchActive ? mergedChapters : []}
-              seekRequest={isWatchActive ? seekRequest : null}
+              seekRequest={isPlayerLive ? seekRequest : null}
               reloadNonce={watchRefreshNonce}
               theaterMode={theaterMode}
               onToggleTheater={() => setTheaterMode((v) => !v)}
@@ -4930,7 +4976,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       {/* =========================================================
           PAGE 2: FULL MULTI-TAB CHANNEL PAGE WITH INFINITE SCROLL
          ========================================================= */}
-      {page === "channel" && (
+      {active && page === "channel" && (
         <section className="flex flex-col gap-5">
           {loadingChannel ? (
             <div className="py-16 flex items-center justify-center gap-2 text-xs text-ink-3">
@@ -5300,7 +5346,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       {/* =========================================================
           PAGE 3: HOME FEED & SEARCH RESULTS (WITH TRUE INFINITE SCROLL!)
          ========================================================= */}
-      {(page === "home" || page === "search") && (
+      {active && (page === "home" || page === "search") && (
         <section className="flex flex-col gap-5">
           {loadingFeed ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -5712,7 +5758,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       {/* =========================================================
           PAGE 4: SUBSCRIPTIONS (NEW UPLOAD BADGES + INFINITE SCROLL!)
          ========================================================= */}
-      {page === "subscriptions" && (
+      {active && page === "subscriptions" && (
         <section className="flex flex-col gap-5">
           {data.youtubeSubscriptions.length > 0 ? (
             <>
@@ -5818,7 +5864,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       {/* =========================================================
           PAGE 5: LIKED VIDEOS
          ========================================================= */}
-      {page === "liked" && (
+      {active && page === "liked" && (
         <section className="flex flex-col gap-4">
           {data.youtubeLikedVideos.length > 0 ? (
             <>
@@ -5852,7 +5898,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       {/* =========================================================
           PAGE 6: SAVED YOUTUBE PLAYLISTS
          ========================================================= */}
-      {page === "myPlaylists" && (
+      {active && page === "myPlaylists" && (
         <section className="flex flex-col gap-6">
           {/* 1. Smart Playlist Studio Header & On-Demand Generator */}
           <div className="rounded-2xl surface-card p-4 sm:p-5 flex flex-col gap-4">
@@ -6405,7 +6451,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       {/* =========================================================
           PAGE 7: WATCH LATER
          ========================================================= */}
-      {page === "watchLater" && (
+      {active && page === "watchLater" && (
         <section className="flex flex-col gap-4">
           {data.youtubeWatchLater.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6">
@@ -6432,7 +6478,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       {/* =========================================================
           PAGE 8: WATCH HISTORY + GOOGLE TAKEOUT IMPORTER
          ========================================================= */}
-      {page === "history" && (
+      {active && page === "history" && (
         <section className="flex flex-col gap-5">
           <div className="rounded-2xl surface-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="min-w-0">

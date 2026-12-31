@@ -25,6 +25,7 @@ export const App: React.FC = () => {
   const boot = usePlannerStore((s) => s.boot);
   const ready = usePlannerStore((s) => s.ready);
   const route = usePlannerStore((s) => s.route);
+  const ytFloatingPip = usePlannerStore((s) => s.ytFloatingPip);
   const zenMode = usePlannerStore((s) => s.timer.zenMode);
   const [ytMounted, setYtMounted] = useState(() => route === "youtube");
 
@@ -197,7 +198,10 @@ export const App: React.FC = () => {
           >
             {renderView()}
             {ytMounted && (
-              <div className={route === "youtube" ? "block" : "hidden"} aria-hidden={route !== "youtube"}>
+              <div
+                className={route === "youtube" || ytFloatingPip ? "block" : "hidden"}
+                aria-hidden={route !== "youtube" && !ytFloatingPip}
+              >
                 <YouTubeView active={route === "youtube"} />
               </div>
             )}

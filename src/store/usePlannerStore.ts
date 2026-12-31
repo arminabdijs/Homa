@@ -158,6 +158,7 @@ interface PlannerStore {
   route: RouteId;
   sidebarCollapsed: boolean;
   mobileMenuOpen: boolean;
+  ytFloatingPip: boolean;
   inspectorTaskId: string | null;
   tasksProjectFilter: string;
   cmdOpen: boolean;
@@ -189,6 +190,7 @@ interface PlannerStore {
   setRoute: (r: RouteId) => void;
   toggleSidebar: () => void;
   setMobileMenuOpen: (v: boolean) => void;
+  setYtFloatingPip: (v: boolean) => void;
   setInspectorTaskId: (id: string | null) => void;
   setTasksProjectFilter: (projectId: string) => void;
   openProjectTasks: (projectId: string) => void;
@@ -506,6 +508,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     route: "today",
     sidebarCollapsed: localStorage.getItem("sb_sidebar_collapsed") === "1",
     mobileMenuOpen: false,
+    ytFloatingPip: false,
     inspectorTaskId: null,
     tasksProjectFilter: "",
     cmdOpen: false,
@@ -747,6 +750,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     },
 
     setMobileMenuOpen: (v) => set({ mobileMenuOpen: v }),
+    setYtFloatingPip: (v) => set({ ytFloatingPip: v }),
     setInspectorTaskId: (id) => set({ inspectorTaskId: id }),
     setTasksProjectFilter: (projectId) => set({ tasksProjectFilter: projectId }),
     openProjectTasks: (projectId) => set({ tasksProjectFilter: projectId, route: "tasks", mobileMenuOpen: false }),
