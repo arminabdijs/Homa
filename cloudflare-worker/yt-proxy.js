@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.30.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.31.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -343,7 +343,12 @@ function isInnerTubeNodeShort(v, title = "") {
   if (Array.isArray(v.thumbnailOverlays)) {
     for (const ov of v.thumbnailOverlays) {
       const ts = ov?.thumbnailOverlayTimeStatusRenderer;
-      if (ts && (ts.style === "SHORTS" || /^shorts$/i.test(textOf(ts.text).trim()))) {
+      if (
+        ts &&
+        (ts.style === "SHORTS" ||
+          /^shorts$/i.test(textOf(ts.text).trim()) ||
+          /SHORTS/i.test(String(ts.icon?.iconType || "")))
+      ) {
         return true;
       }
     }
@@ -832,7 +837,12 @@ function mapLockupVideo(originBase, vm, fallbackCh = null) {
   for (const bn of badgeNodes) {
     const t = String(bn.data?.text || "").trim();
     const bs = String(bn.data?.badgeStyle || "");
-    if (/^shorts$/i.test(t) || /SHORTS/i.test(bs)) {
+    const iconName = String(
+      bn.data?.icon?.sources?.[0]?.clientResource?.imageName ||
+        bn.data?.icon?.iconType ||
+        ""
+    );
+    if (/^shorts$/i.test(t) || /SHORTS/i.test(bs) || /SHORTS/i.test(iconName)) {
       return null;
     }
     if (/^live$/i.test(t) || bs.includes("LIVE")) {
@@ -4122,8 +4132,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.30.0",
-            engine: "bordar-subs-unstoppable-v7.30.0",
+            version: "7.31.0",
+            engine: "bordar-subs-unstoppable-v7.31.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -4311,7 +4321,6 @@ export default {
         if (!email && !sub) {
           return jsonResponse({ error: "INVALID_PROFILE", message: "اطلاعات حساب گوگل کامل نیست." }, request, 400, 0);
         }
-        // Only use email as canonical account key when verified by Google; otherwise bind strictly to immutable Google `sub`!
         const canonicalKey = email && emailVerified ? email : sub || email;
         const hashHex = await sha1Hex(`madar_google_uid:${canonicalKey}`);
         const uidVal = `g_${hashHex.slice(0, 20)}`;
@@ -5500,7 +5509,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.30.0",
+            workerVersion: "7.31.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,

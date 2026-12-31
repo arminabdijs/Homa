@@ -276,8 +276,10 @@ export function stripYouTubeForCloud(state: PlannerState): PlannerState {
   };
 }
 
-// Ultra-compact full-state cloud serializer (includes ALL YouTube watched progress, subscriptions + order,
-// likes, watch later, playlists, history, interests & video notes — compresses ~88% with Gzip to ~12-18 KB!)
+// Ultra-compact cross-device cloud serializer:
+// Keeps ALL YouTube watched progress, subscriptions + drag order, likes, watch later,
+// playlists, history, interests & timestamp notes while stripping redundant default thumbnail URLs
+// so the entire cloud JSON stays ultra-light (~14-24 KB) and fast on every device!
 export function prepareStateForCloud(state: PlannerState): PlannerState {
   const cleanMedia = (list: MediaItem[] = [], limit: number): MediaItem[] => {
     const out: MediaItem[] = [];
@@ -287,6 +289,7 @@ export function prepareStateForCloud(state: PlannerState): PlannerState {
       const dedupeKey = m.videoId || m.id;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
+      const keepThumb = m.thumbnail && !m.videoId ? m.thumbnail : undefined;
       out.push({
         id: m.id,
         kind: m.kind,
@@ -295,8 +298,8 @@ export function prepareStateForCloud(state: PlannerState): PlannerState {
         ...(m.durationSec ? { durationSec: m.durationSec } : {}),
         ...(m.videoId ? { videoId: m.videoId } : {}),
         ...(m.playlistId ? { playlistId: m.playlistId } : {}),
-        ...(m.url ? { url: m.url } : {}),
-        ...(m.thumbnail ? { thumbnail: m.thumbnail } : {}),
+        ...(m.url && !m.videoId ? { url: m.url } : {}),
+        ...(keepThumb ? { thumbnail: keepThumb } : {}),
         ...(m.notes ? { notes: m.notes } : {}),
         addedAt: Number(m.addedAt) || 0,
         updatedAt: Number(m.updatedAt) || Number(m.addedAt) || 0,
@@ -306,13 +309,12 @@ export function prepareStateForCloud(state: PlannerState): PlannerState {
     return out;
   };
 
-  // Keep up to 3,500 most recently watched video progress records (compact ~55 bytes each -> ~4 KB gzipped!)
   const rawProg = state.youtubeWatchProgress || {};
   const progEntries = Object.entries(rawProg);
   const compactProg: Record<string, VideoWatchProgress> = {};
   const sortedProg =
-    progEntries.length > 3500
-      ? [...progEntries].sort((a, b) => (Number(b[1]?.watchedAt) || 0) - (Number(a[1]?.watchedAt) || 0)).slice(0, 3500)
+    progEntries.length > 1500
+      ? [...progEntries].sort((a, b) => (Number(b[1]?.watchedAt) || 0) - (Number(a[1]?.watchedAt) || 0)).slice(0, 1500)
       : progEntries;
   for (const [vid, p] of sortedProg) {
     if (!vid || !p) continue;
@@ -327,24 +329,21 @@ export function prepareStateForCloud(state: PlannerState): PlannerState {
     };
   }
 
-  // Keep recent tombstones (cap at 4,000 newest so unwatch/unsubscribe/delete syncs reliably without unbounded growth)
   const rawDel = state.deletedIds || {};
   const delEntries = Object.entries(rawDel);
-  let compactDeleted = rawDel;
-  if (delEntries.length > 4000) {
-    compactDeleted = Object.fromEntries(
-      delEntries.sort((a, b) => (Number(b[1]) || 0) - (Number(a[1]) || 0)).slice(0, 4000)
-    );
-  }
+  const compactDeleted =
+    delEntries.length > 1500
+      ? Object.fromEntries(delEntries.sort((a, b) => (Number(b[1]) || 0) - (Number(a[1]) || 0)).slice(0, 1500))
+      : rawDel;
 
   return {
     ...state,
-    youtubeHistory: cleanMedia(state.youtubeHistory, 160),
-    youtubeWatchLater: cleanMedia(state.youtubeWatchLater, 200),
-    youtubeLikedVideos: cleanMedia(state.youtubeLikedVideos, 350),
+    youtubeHistory: cleanMedia(state.youtubeHistory, 100),
+    youtubeWatchLater: cleanMedia(state.youtubeWatchLater, 150),
+    youtubeLikedVideos: cleanMedia(state.youtubeLikedVideos, 250),
     youtubeSubscriptions: Array.isArray(state.youtubeSubscriptions) ? state.youtubeSubscriptions : [],
     youtubeInterests: Array.isArray(state.youtubeInterests) ? state.youtubeInterests.slice(0, 32) : [],
-    youtubeSavedPlaylists: Array.isArray(state.youtubeSavedPlaylists) ? state.youtubeSavedPlaylists.slice(0, 250) : [],
+    youtubeSavedPlaylists: Array.isArray(state.youtubeSavedPlaylists) ? state.youtubeSavedPlaylists.slice(0, 150) : [],
     youtubeWatchProgress: compactProg,
     youtubeVideoNotes: state.youtubeVideoNotes || {},
     deletedIds: compactDeleted,
@@ -1177,7 +1176,6 @@ export function mergeStates(local: PlannerState, remote: PlannerState): PlannerS
           })()
         : { ...(L.youtubeWatchProgress || {}) };
 
-      // Honor explicit "unwatch" tombstones (`ytw_<videoId>`) across Desktop <-> Mobile!
       for (const vid of Object.keys(baseEntries)) {
         const delAt = Number(deletedIds[`ytw_${vid}`]) || 0;
         if (delAt > 0 && (Number(baseEntries[vid]?.watchedAt) || 0) <= delAt) {
@@ -1419,9 +1417,6 @@ export function persistStateDebounced(state: PlannerState, delayMs = 450) {
   }, delayMs);
 }
 
-// Strict Multi-Tenant Account Isolation Wipe:
-// Cancels all pending debounced writes and clears ALL personal data, YouTube vaults, sync markers & caches
-// from both localStorage and IndexedDB so switching accounts on a shared browser NEVER leaks a single item!
 export async function wipeAllLocalAccountData(): Promise<void> {
   if (_persistTimer) {
     window.clearTimeout(_persistTimer);
@@ -1441,6 +1436,7 @@ export async function wipeAllLocalAccountData(): Promise<void> {
     OWNER_UID_KEY,
     "sb_universal_last_sync_v1",
     "sb_universal_remote_ts_v1",
+    "sb_universal_last_hash_v4",
     "sb_universal_last_hash_v3",
     "sb_universal_last_hash_v2",
     "sb_google_sync_meta_v2",

@@ -204,7 +204,7 @@ export const SettingsView: React.FC = () => {
             <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
               <ShieldCheck className="w-5 h-5 text-ok shrink-0" />
               <span>حساب کاربری و همگام‌سازی ابری</span>
-              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.59</span>
+              <span dir="ltr" className="text-[10px] font-en px-1.5 py-0.5 rounded-md bg-surface-2 text-ink-3 font-semibold">v14.60</span>
             </h2>
             <span
               className={clsx(
@@ -313,7 +313,7 @@ export const SettingsView: React.FC = () => {
               <div className="min-w-0">
                 <div className="text-xs font-bold text-ink-1">فاصله بررسی و ذخیره ابری</div>
                 <p className="text-[11px] text-ink-3 leading-5 mt-0.5">
-                  تمام تغییرات (کارها، ویدیوهای دیده‌شده، اشتراک‌ها، لایک‌ها و یادداشت‌ها) با فشرده‌سازی Gzip و کمترین مصرف سهمیه بین دسکتاپ و موبایل همگام می‌شوند (هنگام بستن تب ذخیره و هنگام باز کردن دستگاه دیگر دریافت می‌شود).
+                  تغییرات (برنامه‌ریزی، ویدیوهای دیده‌شده، اشتراک‌ها، چیدمان و یادداشت‌ها) کاملاً اختصاصی برای همین حساب و با کمترین مصرف بین دسکتاپ و موبایل همگام می‌شوند.
                 </p>
               </div>
               <div className="flex items-center gap-1.5 flex-wrap shrink-0">

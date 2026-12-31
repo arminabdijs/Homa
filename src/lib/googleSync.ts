@@ -727,10 +727,12 @@ export async function signInGoogle(): Promise<GoogleProfile | null> {
       if (!bridged.ok) {
         const gKey = `google_${(profile.email || profile.sub || "").trim().toLowerCase()}`;
         const prevOwner = getLocalOwnerUid();
-        if (prevOwner && prevOwner !== gKey && callbacks?.resetLocalForAccountSwitch) {
+        if (prevOwner && prevOwner.startsWith("google_") && prevOwner !== gKey && callbacks?.resetLocalForAccountSwitch) {
           await callbacks.resetLocalForAccountSwitch(gKey);
         }
-        setLocalOwnerUid(gKey);
+        if (!prevOwner || prevOwner.startsWith("google_")) {
+          setLocalOwnerUid(gKey);
+        }
       }
       if (grantedDriveScope) {
         await pullAndReconcile(false, false);
