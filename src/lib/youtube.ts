@@ -25,7 +25,31 @@ export interface YouTubeVideoCard {
   views?: number;
   uploadedText?: string;
   publishedAt?: number;
+  isShort?: boolean;
   shortDescription?: string;
+}
+
+const CLIENT_SHORT_TAG_RX = /(?:^|\s)#(?:shorts?|ytshorts?|youtubeshorts?)\b/i;
+
+export function isShortVideoItem(v?: {
+  isShort?: boolean;
+  title?: string;
+  url?: string;
+  uploadedText?: string;
+} | null): boolean {
+  if (!v) return true;
+  if (v.isShort) return true;
+  if (v.url && /\/shorts\//i.test(v.url)) return true;
+  if (v.uploadedText && /^shorts$/i.test(v.uploadedText.trim())) return true;
+  if (v.title && CLIENT_SHORT_TAG_RX.test(v.title)) return true;
+  return false;
+}
+
+export function filterOutShorts<
+  T extends { isShort?: boolean; title?: string; url?: string; uploadedText?: string }
+>(list: T[] | undefined | null): T[] {
+  if (!Array.isArray(list)) return [];
+  return list.filter((item) => !isShortVideoItem(item));
 }
 
 export type YouTubeSearchResult = YouTubeVideoCard;
@@ -543,6 +567,8 @@ export async function fetchYouTubeOAuthSync(
 
       for (const it of d.items || []) {
         if (!it.id || it.id.length !== 11) continue;
+        const titleTxt = it.snippet?.title || "ویدیو";
+        if (isShortVideoItem({ title: titleTxt })) continue;
         const durSec = parseIsoDurationSec(it.contentDetails?.duration);
         likedVideos.push({
           type: "video",
@@ -624,7 +650,7 @@ export async function fetchYouTubeOAuthPlaylistItems(
       for (const it of d.items || []) {
         const vid = it.contentDetails?.videoId || it.snippet?.resourceId?.videoId || "";
         const title = it.snippet?.title || "";
-        if (!vid || vid.length !== 11 || seen.has(vid) || title === "Deleted video" || title === "Private video") continue;
+        if (!vid || vid.length !== 11 || seen.has(vid) || title === "Deleted video" || title === "Private video" || isShortVideoItem({ title })) continue;
         seen.add(vid);
         out.push(
           videoCardToMediaItem(
@@ -809,7 +835,7 @@ export async function fetchTrendingVideos(
 ): Promise<{ items: YouTubeVideoCard[]; continuation?: string; via: "worker" | "public" | "none" }> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const cont = (continuation || "").trim();
-  const ck = `trending:${region}:${cont.slice(-16)}:${proxy}`;
+  const ck = `trending_ns:${region}:${cont.slice(-16)}:${proxy}`;
   const cached = cacheGet<{ items: YouTubeVideoCard[]; continuation?: string; via: "worker" | "public" | "none" }>(ck);
   if (cached) return cached;
 
@@ -821,7 +847,7 @@ export async function fetchTrendingVideos(
         5500
       );
       if (Array.isArray(d?.items) && d.items.length > 0) {
-        const out = { items: d.items, continuation: d.continuation || "", via: "worker" as const };
+        const out = { items: filterOutShorts(d.items), continuation: d.continuation || "", via: "worker" as const };
         cacheSet(ck, out, 5 * 60 * 1000);
         return out;
       }
@@ -843,10 +869,12 @@ export async function fetchTrendingVideos(
           thumbnail?: string;
           views?: number;
           uploadedDate?: string;
+          isShort?: boolean;
         }>
       >(`${base}/trending?region=${encodeURIComponent(region)}`, 4500);
       const mapped = (Array.isArray(list) ? list : [])
         .map((x) => {
+          if (x.isShort || isShortVideoItem({ title: x.title, url: x.url })) return null;
           const vid = extractVideoIdFromPipedUrl(x.url);
           if (!vid) return null;
           return {
@@ -900,7 +928,7 @@ export async function fetchTrendingVideos(
 
   try {
     const items = await Promise.any(probes);
-    const out = { items: items.slice(0, 32), via: "public" as const };
+    const out = { items: filterOutShorts(items).slice(0, 32), via: "public" as const };
     cacheSet(ck, out, 5 * 60 * 1000);
     return out;
   } catch {
@@ -980,7 +1008,7 @@ export async function searchYouTubeFull(
   const duration = opts?.duration || "any";
   const upload = opts?.upload || "any";
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const ck = `search:${filter}:${sort}:${duration}:${upload}:${q.toLowerCase()}:${continuation.slice(-16)}:${proxy}`;
+  const ck = `search_ns:${filter}:${sort}:${duration}:${upload}:${q.toLowerCase()}:${continuation.slice(-16)}:${proxy}`;
   const cached = cacheGet<{
     items: YouTubeVideoCard[];
     channels: YouTubeChannelCard[];
@@ -1011,7 +1039,7 @@ export async function searchYouTubeFull(
         (Array.isArray(d?.playlists) && d.playlists.length > 0)
       ) {
         const out = {
-          items: (d.items || []).map((it) => ({
+          items: filterOutShorts(d.items).map((it) => ({
             ...it,
             thumbnail: it.thumbnail || getThumbnailUrl(it.videoId, proxy),
           })),
@@ -1046,6 +1074,7 @@ export async function searchYouTubeFull(
         uploadedDate?: string;
         description?: string;
         verified?: boolean;
+        isShort?: boolean;
       }>;
     }>(`${base}/search?q=${encodeURIComponent(q)}&filter=${filter}`, 4500);
 
@@ -1079,6 +1108,7 @@ export async function searchYouTubeFull(
           });
         }
       } else {
+        if (x.isShort || isShortVideoItem({ title: x.title, url: x.url })) continue;
         const vid = extractVideoIdFromPipedUrl(x.url);
         if (vid) {
           items.push({
@@ -2005,7 +2035,7 @@ export async function fetchSubscriptionsBatchFeed(
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const clean = Array.from(new Set(channelIds.filter((c) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(c)))).sort().slice(0, 24);
   if (!proxy || !clean.length) return [];
-  const ck = `subsfeed:${clean.join(",")}:${proxy}`;
+  const ck = `subsfeed_ns:${clean.join(",")}:${proxy}`;
   if (!bypassCache) {
     const cached = cacheGet<YouTubeVideoCard[]>(ck);
     if (cached && cached.length > 0) return cached;
@@ -2015,7 +2045,7 @@ export async function fetchSubscriptionsBatchFeed(
       `${proxy}/api/subs-feed?ids=${encodeURIComponent(clean.join(","))}`,
       6500
     );
-    const items = Array.isArray(d?.items) ? d.items : [];
+    const items = filterOutShorts(d?.items);
     if (items.length > 0) cacheSet(ck, items, 3 * 60 * 1000);
     return items;
   } catch {
@@ -2031,7 +2061,7 @@ export async function fetchWatchDetails(
 ): Promise<YouTubeWatchMetadata | null> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   const cont = (continuation || "").trim();
-  const ck = `watch:${videoId}:${cont.slice(-16)}:${proxy}`;
+  const ck = `watch_ns:${videoId}:${cont.slice(-16)}:${proxy}`;
   if (!bypassCache) {
     const cached = cacheGet<YouTubeWatchMetadata>(ck);
     if (cached) return cached;
@@ -2048,7 +2078,7 @@ export async function fetchWatchDetails(
         const normalized: YouTubeWatchMetadata = {
           ...d,
           videoId,
-          related: Array.isArray(d.related) ? d.related : [],
+          related: filterOutShorts(d.related),
           relatedMixes: Array.isArray(d.relatedMixes) ? d.relatedMixes : [],
           relatedContinuation: d.relatedContinuation || "",
           commentsToken: d.commentsToken || "",
@@ -2078,7 +2108,7 @@ export async function fetchTurboHomeFeed(
   if (!proxy) return { items: [], mixes: [] };
   const subs = [...subChannelIds].slice(0, 3).sort().join(",");
   const qsStr = [...queries].slice(0, 2).sort().join("|");
-  const ck = `turbohome3:${region}:${subs}:${qsStr.toLowerCase()}:${proxy}`;
+  const ck = `turbohome_ns:${region}:${subs}:${qsStr.toLowerCase()}:${proxy}`;
   const cached = cacheGet<{ items: YouTubeVideoCard[]; mixes: YouTubePlaylistCard[] }>(ck);
   if (cached && cached.items.length > 0) return cached;
 
@@ -2091,7 +2121,7 @@ export async function fetchTurboHomeFeed(
       6500
     );
     if (Array.isArray(d?.items) && d.items.length > 0) {
-      const out = { items: d.items, mixes: Array.isArray(d.mixes) ? d.mixes : [] };
+      const out = { items: filterOutShorts(d.items), mixes: Array.isArray(d.mixes) ? d.mixes : [] };
       cacheSet(ck, out, 3 * 60 * 1000);
       return out;
     }
@@ -2129,7 +2159,7 @@ export async function fetchYouTubeMix(
         title: d.title || "میکس یوتیوب",
         channel: d.channel || "YouTube Mix",
         isMix: d.isMix !== false,
-        items: d.items.map((v) => videoCardToMediaItem(v, proxy, finalPid)),
+        items: filterOutShorts(d.items).map((v) => videoCardToMediaItem(v, proxy, finalPid)),
       };
       cacheSet(ck, out, 4 * 60 * 1000);
       return out;
@@ -2225,7 +2255,7 @@ export async function fetchSmartPlaylistDiscovery(
     );
     const out: SmartPlaylistDiscoveryResult = {
       youtubePlaylists: Array.isArray(d?.youtubePlaylists) ? d.youtubePlaylists : [],
-      topicBuckets: Array.isArray(d?.topicBuckets) ? d.topicBuckets : [],
+      topicBuckets: Array.isArray(d?.topicBuckets) ? d.topicBuckets.map((b) => ({ ...b, videos: filterOutShorts(b.videos) })).filter((b) => b.videos.length > 0) : [],
       mixes: Array.isArray(d?.mixes) ? d.mixes : [],
     };
     if (out.topicBuckets.length || out.youtubePlaylists.length || out.mixes.length) {
@@ -2447,7 +2477,7 @@ export async function fetchYouTubeChannel(
   const q = (opts?.q || "").trim();
   const continuation = (opts?.continuation || "").trim();
   const proxy = getEffectiveProxyUrl(userProxyUrl);
-  const ck = `channel:${channelId}:${tab}:${sort}:${q.toLowerCase()}:${continuation.slice(-16)}:${proxy}`;
+  const ck = `channel_ns:${channelId}:${tab}:${sort}:${q.toLowerCase()}:${continuation.slice(-16)}:${proxy}`;
   if (!opts?.bypassCache) {
     const cached = cacheGet<YouTubeChannelPage>(ck);
     if (cached) return cached;
@@ -2465,14 +2495,20 @@ export async function fetchYouTubeChannel(
         `${proxy}/api/channel/${encodeURIComponent(channelId)}?${qs}`,
         9000
       );
-      if (d && (d.name || Array.isArray(d.videos) || Array.isArray(d.playlists) || Array.isArray(d.shorts) || Array.isArray(d.live))) {
+      if (d && (d.name || Array.isArray(d.videos) || Array.isArray(d.playlists) || Array.isArray(d.live))) {
+        const cleaned: YouTubeChannelPage = {
+          ...d,
+          videos: filterOutShorts(d.videos),
+          live: Array.isArray(d.live) ? filterOutShorts(d.live) : d.live,
+          shorts: [],
+          shortsContinuation: "",
+        };
         const hasAnyContent =
-          (d.videos?.length || 0) > 0 ||
-          (d.playlists?.length || 0) > 0 ||
-          (d.shorts?.length || 0) > 0 ||
-          (d.live?.length || 0) > 0;
-        if (hasAnyContent) cacheSet(ck, d, 5 * 60 * 1000);
-        return d;
+          (cleaned.videos?.length || 0) > 0 ||
+          (cleaned.playlists?.length || 0) > 0 ||
+          (cleaned.live?.length || 0) > 0;
+        if (hasAnyContent) cacheSet(ck, cleaned, 5 * 60 * 1000);
+        return cleaned;
       }
     } catch {}
     return null;
@@ -2496,6 +2532,7 @@ export async function fetchYouTubeChannel(
           thumbnail?: string;
           views?: number;
           uploadedDate?: string;
+          isShort?: boolean;
         }>;
       }>(`${base}/channel/${encodeURIComponent(channelId)}`, 5000);
       return {
@@ -2508,6 +2545,7 @@ export async function fetchYouTubeChannel(
         verified: Boolean(d.verified),
         videos: (d.relatedStreams || [])
           .map((x) => {
+            if (x.isShort || isShortVideoItem({ title: x.title, url: x.url })) return null;
             const vid = extractVideoIdFromPipedUrl(x.url);
             if (!vid) return null;
             return {
@@ -2570,7 +2608,7 @@ export async function fetchYouTubePlaylistItems(
           channel: d.channel,
           isMix: Boolean(d.isMix),
           continuation: d.continuation || "",
-          items: d.items.map((x) => ({
+          items: filterOutShorts(d.items).map((x) => ({
             id: uid("mi"),
             kind: "youtube" as const,
             title: x.title,
@@ -2621,7 +2659,7 @@ export async function fetchYouTubePlaylistItems(
           for (const it of d.items || []) {
             const vid = it.contentDetails?.videoId || it.snippet?.resourceId?.videoId || "";
             const title = it.snippet?.title || "";
-            if (!vid || vid.length !== 11 || seen.has(vid) || title === "Deleted video" || title === "Private video") continue;
+            if (!vid || vid.length !== 11 || seen.has(vid) || title === "Deleted video" || title === "Private video" || isShortVideoItem({ title })) continue;
             seen.add(vid);
             oauthItems.push({
               id: uid("mi"),

@@ -48,7 +48,6 @@ import {
   Video,
   X,
   Youtube,
-  Zap,
 } from "lucide-react";
 import clsx from "clsx";
 import type { MediaItem, VideoTimestampNote, VideoWatchProgress, YouTubeEngineMode } from "../types/planner";
@@ -74,6 +73,7 @@ import {
   getEffectiveProxyUrl,
   getFastThumbnailUrl,
   parseGoogleTakeoutWatchHistory,
+  isShortVideoItem,
   parseYouTubeInput,
   hasCachedWatchDetails,
   prefetchAdFreeStream,
@@ -132,7 +132,7 @@ type YtPage =
   | "watchLater"
   | "history";
 
-type ChannelSubTab = "videos" | "playlists" | "shorts" | "live" | "about";
+type ChannelSubTab = "videos" | "playlists" | "live" | "about";
 
 type ActiveFeedMode =
   | { kind: "for-you" }
@@ -190,7 +190,7 @@ function scrollMainToTop() {
   setMainScrollTop(0, true);
 }
 
-const HOME_INSTANT_KEY = "sb_yt_home_instant_v1";
+const HOME_INSTANT_KEY = "sb_yt_home_instant_v2";
 
 function loadInstantHomeCache(): YouTubeVideoCard[] {
   try {
@@ -3020,7 +3020,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       setChannelData(null);
       scrollMainToTop();
       try {
-        // Fetch COMPLETE channel info (Banner, Avatar, Subscribers, Description, Videos, Playlists & Shorts in parallel!)
+        // Fetch COMPLETE channel info (Banner, Avatar, Subscribers, Description, Videos & Playlists in parallel — zero Shorts!)
         const ch = await fetchYouTubeChannel(channelId, data.settings.ytProxyUrl, {
           tab: "all",
           sort: "latest",
@@ -3062,14 +3062,6 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       try {
         const res = await fetchYouTubeChannel(channelData.channelId, data.settings.ytProxyUrl, { tab: "playlists" });
         if (res?.playlists) setChannelData((prev) => (prev ? { ...prev, playlists: res.playlists, playlistsContinuation: res.playlistsContinuation || "" } : prev));
-      } finally {
-        setLoadingChannelTab(false);
-      }
-    } else if (nextTab === "shorts" && (!channelData.shorts || channelData.shorts.length === 0)) {
-      setLoadingChannelTab(true);
-      try {
-        const res = await fetchYouTubeChannel(channelData.channelId, data.settings.ytProxyUrl, { tab: "shorts" });
-        if (res?.shorts) setChannelData((prev) => (prev ? { ...prev, shorts: res.shorts, shortsContinuation: res.shortsContinuation || "" } : prev));
       } finally {
         setLoadingChannelTab(false);
       }
@@ -3151,8 +3143,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         ? channelData.videosContinuation
         : channelTab === "playlists"
         ? channelData.playlistsContinuation
-        : channelTab === "shorts"
-        ? channelData.shortsContinuation
+
         : channelTab === "live"
         ? channelData.liveContinuation
         : "";
@@ -3176,11 +3167,6 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           const seen = new Set((prev.playlists || []).map((x) => x.playlistId));
           const extra = (res.playlists || []).filter((x) => !seen.has(x.playlistId));
           return { ...prev, playlists: [...(prev.playlists || []), ...extra], playlistsContinuation: nextCont };
-        }
-        if (channelTab === "shorts") {
-          const seen = new Set((prev.shorts || []).map((x) => x.videoId));
-          const extra = (res.shorts || []).filter((x) => !seen.has(x.videoId));
-          return { ...prev, shorts: [...(prev.shorts || []), ...extra], shortsContinuation: nextCont };
         }
         if (channelTab === "live") {
           const seen = new Set((prev.live || []).map((x) => x.videoId));
@@ -3579,7 +3565,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       if (snap.channelData) {
         setPage("channel");
         setChannelData(snap.channelData);
-        setChannelTab(snap.channelTab || "videos");
+        setChannelTab(snap.channelTab && (snap.channelTab as string) !== "shorts" ? snap.channelTab : "videos");
         setChannelSort(snap.channelSort || "latest");
         setChannelQuery(snap.channelQuery || "");
         setChannelSearchResults(snap.channelSearchResults ?? null);
@@ -3793,20 +3779,22 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     addToast("به پلی‌لیست اتاق تمرکز اضافه شد.");
   };
 
-  const visibleFeedVideos = useMemo(
-    () => (hideWatched ? feedVideos.filter((v) => !isVideoWatched(v.videoId)) : feedVideos),
-    [feedVideos, hideWatched, isVideoWatched]
-  );
+  const visibleFeedVideos = useMemo(() => {
+    const noShorts = feedVideos.filter((v) => !isShortVideoItem(v));
+    return hideWatched ? noShorts.filter((v) => !isVideoWatched(v.videoId)) : noShorts;
+  }, [feedVideos, hideWatched, isVideoWatched]);
 
   const visibleChannelVideos = useMemo(() => {
-    const base = channelSearchResults !== null ? channelSearchResults : channelData?.videos || [];
+    const base = (channelSearchResults !== null ? channelSearchResults : channelData?.videos || []).filter(
+      (v) => !isShortVideoItem(v)
+    );
     return hideWatched ? base.filter((v) => !isVideoWatched(v.videoId)) : base;
   }, [channelData?.videos, channelSearchResults, hideWatched, isVideoWatched]);
 
-  const visibleSubsFeed = useMemo(
-    () => (hideWatched ? subsFeed.filter((v) => !isVideoWatched(v.videoId)) : subsFeed),
-    [subsFeed, hideWatched, isVideoWatched]
-  );
+  const visibleSubsFeed = useMemo(() => {
+    const noShorts = subsFeed.filter((v) => !isShortVideoItem(v));
+    return hideWatched ? noShorts.filter((v) => !isVideoWatched(v.videoId)) : noShorts;
+  }, [subsFeed, hideWatched, isVideoWatched]);
 
   const hiddenPlaylistSet = useMemo(() => new Set(hiddenPlaylistIds), [hiddenPlaylistIds]);
   const visibleHomeMixes = useMemo(
@@ -5650,7 +5638,6 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                       [
                         ["videos", `ویدیوها (${toFaDigits(channelData.videos.length)})`, Video],
                         ["playlists", `پلی‌لیست‌ها${channelData.playlists?.length ? ` (${toFaDigits(channelData.playlists.length)})` : ""}`, ListVideo],
-                        ["shorts", `شورت‌ها${channelData.shorts?.length ? ` (${toFaDigits(channelData.shorts.length)})` : ""}`, Zap],
                         ["live", "پخش زنده", Radio],
                         ["about", "درباره کانال", Info],
                       ] as Array<[ChannelSubTab, string, React.FC<{ className?: string }>]>
@@ -5865,26 +5852,6 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                   ) : (
                     <div className="rounded-3xl surface-card py-12 text-center text-xs text-ink-3">
                       این کانال پلی‌لیست عمومی ثبت‌شده‌ای ندارد.
-                    </div>
-                  )}
-                </div>
-              ) : channelTab === "shorts" ? (
-                <div className="flex flex-col gap-4">
-                  {channelData.shorts && channelData.shorts.length > 0 ? (
-                    <>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
-                        {channelData.shorts.map((v) => renderCard(v, true))}
-                      </div>
-                      <InfiniteScrollSentinel
-                        hasMore={Boolean(channelData.shortsContinuation)}
-                        loading={loadingMoreChannel}
-                        label="بارگذاری شورت‌های بیشتر"
-                        onLoadMore={loadMoreChannelItems}
-                      />
-                    </>
-                  ) : (
-                    <div className="rounded-3xl surface-card py-12 text-center text-xs text-ink-3">
-                      ویدیوی Short در این کانال یافت نشد.
                     </div>
                   )}
                 </div>

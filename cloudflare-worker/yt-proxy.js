@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.27.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.28.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -244,7 +244,42 @@ const SKIP_TRAVERSE_KEYS = new Set([
   "adSlots",
   "playerAds",
   "accessibility",
+  "reelShelfRenderer",
+  "shortsLockupViewModel",
+  "reelItemRenderer",
 ]);
+
+const SHORT_TAG_RX = /(?:^|\s)#(?:shorts?|ytshorts?|youtubeshorts?)\b/i;
+
+function isShortSignal(title, rawUrl = "") {
+  if (rawUrl && /\/shorts\//i.test(String(rawUrl))) return true;
+  if (title && SHORT_TAG_RX.test(String(title))) return true;
+  return false;
+}
+
+function isInnerTubeNodeShort(v, title = "") {
+  if (!v || typeof v !== "object") return false;
+  if (v.navigationEndpoint?.reelWatchEndpoint) return true;
+  const navUrl = v.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url || "";
+  if (isShortSignal(title, navUrl)) return true;
+  if (Array.isArray(v.thumbnailOverlays)) {
+    for (const ov of v.thumbnailOverlays) {
+      const ts = ov?.thumbnailOverlayTimeStatusRenderer;
+      if (ts && (ts.style === "SHORTS" || /^shorts$/i.test(textOf(ts.text).trim()))) {
+        return true;
+      }
+    }
+  }
+  if (Array.isArray(v.badges)) {
+    for (const b of v.badges) {
+      const mbr = b?.metadataBadgeRenderer;
+      if (mbr && (/shorts/i.test(mbr.label || "") || /shorts/i.test(mbr.style || ""))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 function collectRenderers(root, keys) {
   const wanted = new Set(keys);
@@ -282,6 +317,7 @@ function mapInnerTubeVideo(originBase, v) {
   if (!vid || typeof vid !== "string" || vid.length !== 11) return null;
   const title = textOf(v.title) || textOf(v.headline);
   if (!title) return null;
+  if (isInnerTubeNodeShort(v, title)) return null;
 
   const ownerRuns = v.ownerText?.runs || v.longBylineText?.runs || v.shortBylineText?.runs || [];
   const channel = ownerRuns[0]?.text || textOf(v.ownerText) || textOf(v.shortBylineText) || "";
@@ -566,6 +602,8 @@ async function fetchYouTubeMixQueue(playlistId, videoId, originBase, env, timeou
   for (const n of nodes) {
     const v = n.data;
     if (!v?.videoId || seen.has(v.videoId)) continue;
+    const itemTitle = textOf(v.title) || "ویدیو";
+    if (isInnerTubeNodeShort(v, itemTitle)) continue;
     seen.add(v.videoId);
     const durSec = parseDurationText(textOf(v.lengthText));
     let watchedPercent = 0;
@@ -664,9 +702,15 @@ function mapLockupVideo(originBase, vm, fallbackCh = null) {
     "";
   if (!vid || typeof vid !== "string" || vid.length !== 11) return null;
 
+  const tapCmd = vm?.rendererContext?.commandContext?.onTap?.innertubeCommand || {};
+  if (tapCmd?.reelWatchEndpoint) return null;
+  const tapUrl = tapCmd?.commandMetadata?.webCommandMetadata?.url || "";
+  if (/SHORT|REEL/i.test(ctype)) return null;
+
   const meta = vm?.metadata?.lockupMetadataViewModel || {};
   const title = meta?.title?.content || textOf(meta?.title) || "";
   if (!title) return null;
+  if (isShortSignal(title, tapUrl)) return null;
 
   const rows = meta?.metadata?.contentMetadataViewModel?.metadataRows || [];
   let channel = "";
@@ -708,7 +752,11 @@ function mapLockupVideo(originBase, vm, fallbackCh = null) {
   let isLive = ctype === "LOCKUP_CONTENT_TYPE_LIVE";
   for (const bn of badgeNodes) {
     const t = String(bn.data?.text || "").trim();
-    if (/^live$/i.test(t) || String(bn.data?.badgeStyle || "").includes("LIVE")) {
+    const bs = String(bn.data?.badgeStyle || "");
+    if (/^shorts$/i.test(t) || /SHORTS/i.test(bs)) {
+      return null;
+    }
+    if (/^live$/i.test(t) || bs.includes("LIVE")) {
       isLive = true;
     } else if (/\d+:\d+/.test(t)) {
       durBadge = t;
@@ -897,7 +945,7 @@ async function fetchChannelLatestRssSummary(cid) {
     );
     if (!res.ok) return null;
     const xml = await res.text();
-    const entries = xml.split("<entry>").slice(1, 6);
+    const entries = xml.split("<entry>").slice(1, 16);
     if (!entries.length) return null;
     const recentIds = [];
     let latestVideoId = "";
@@ -907,13 +955,18 @@ async function fetchChannelLatestRssSummary(cid) {
       const entry = entries[i];
       const vid = entry.match(/<yt:videoId>([a-zA-Z0-9_-]{11})<\/yt:videoId>/)?.[1];
       if (!vid) continue;
+      const linkHref = entry.match(/<link[^>]+href="([^"]+)"/)?.[1] || "";
+      const title = decodeXmlEntities(entry.match(/<title>([^<]+)<\/title>/)?.[1] || "");
+      // Completely skip YouTube Shorts (so Shorts NEVER trigger "جدید" badges!)
+      if (isShortSignal(title, linkHref)) continue;
       recentIds.push(vid);
-      if (i === 0) {
+      if (!latestVideoId) {
         latestVideoId = vid;
-        latestTitle = decodeXmlEntities(entry.match(/<title>([^<]+)<\/title>/)?.[1] || "");
+        latestTitle = title;
         const pub = entry.match(/<published>([^<]+)<\/published>/)?.[1] || "";
         latestPublishedAt = pub ? Date.parse(pub) || 0 : 0;
       }
+      if (recentIds.length >= 5) break;
     }
     if (!latestVideoId) return null;
     return {
@@ -945,7 +998,10 @@ async function fetchChannelRssVideos(cid, originBase, chInfo = null) {
     for (const entry of entries) {
       const vid = entry.match(/<yt:videoId>([a-zA-Z0-9_-]{11})<\/yt:videoId>/)?.[1];
       if (!vid) continue;
+      const linkHref = entry.match(/<link[^>]+href="([^"]+)"/)?.[1] || "";
       const title = decodeXmlEntities(entry.match(/<title>([^<]+)<\/title>/)?.[1] || "");
+      // Skip YouTube Shorts completely (`<link rel="alternate" href=".../shorts/..."/>` or `#shorts`)
+      if (isShortSignal(title, linkHref)) continue;
       const pub = entry.match(/<published>([^<]+)<\/published>/)?.[1] || "";
       const views = parseInt(entry.match(/views="(\d+)"/)?.[1] || "0", 10) || 0;
       const pubShort = pub ? pub.slice(0, 10) : "";
@@ -991,8 +1047,10 @@ async function fetchPlaylistRssVideos(plId, originBase) {
     for (const entry of entries) {
       const vid = entry.match(/<yt:videoId>([a-zA-Z0-9_-]{11})<\/yt:videoId>/)?.[1];
       if (!vid || seen.has(vid)) continue;
-      seen.add(vid);
+      const linkHref = entry.match(/<link[^>]+href="([^"]+)"/)?.[1] || "";
       const title = decodeXmlEntities(entry.match(/<title>([^<]+)<\/title>/)?.[1] || "");
+      if (isShortSignal(title, linkHref)) continue;
+      seen.add(vid);
       const ch = decodeXmlEntities(entry.match(/<author>\s*<name>([^<]+)<\/name>/)?.[1] || authorName);
       items.push({
         type: "video",
@@ -1026,7 +1084,7 @@ async function fetchInvidiousPlaylist(plId, originBase) {
     const d = await res.json();
     const rawVids = Array.isArray(d?.videos) ? d.videos : [];
     const items = rawVids
-      .filter((v) => v?.videoId && v.videoId.length === 11)
+      .filter((v) => v?.videoId && v.videoId.length === 11 && !v.isShort && !isShortSignal(v.title, v.url))
       .slice(0, 250)
       .map((v) => ({
         type: "video",
@@ -1165,11 +1223,12 @@ function extractVideosFromBrowse(data, originBase, chInfo = null, limit = 160) {
       m = mapLockupVideo(originBase, n.data, chInfo);
     } else if (n.type === "playlistVideoRenderer" || n.type === "playlistPanelVideoRenderer") {
       const v = n.data;
-      if (v?.videoId && v.videoId.length === 11) {
+      const pvrTitle = textOf(v?.title) || "ویدیو";
+      if (v?.videoId && v.videoId.length === 11 && !isInnerTubeNodeShort(v, pvrTitle)) {
         m = {
           type: "video",
           videoId: v.videoId,
-          title: textOf(v.title) || "ویدیو",
+          title: pvrTitle,
           channel: textOf(v.shortBylineText) || chInfo?.name || "",
           channelId: v.shortBylineText?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId || chInfo?.channelId || "",
           channelAvatar: chInfo?.avatar || "",
@@ -3977,8 +4036,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.27.0",
-            engine: "bordar-subs-unstoppable-v7.27.0",
+            version: "7.28.0",
+            engine: "bordar-subs-unstoppable-v7.28.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -5355,7 +5414,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.27.0",
+            workerVersion: "7.28.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,
@@ -5723,7 +5782,7 @@ export default {
               return jsonResponse({ playlists: extractPlaylistsFromBrowse(data, originBase, null, 200), continuation: nextCont }, request, 200, 300);
             }
             if (tab === "shorts") {
-              return jsonResponse({ shorts: extractShortsFromBrowse(data, originBase, null, 120), continuation: nextCont }, request, 200, 300);
+              return jsonResponse({ shorts: [], continuation: "" }, request, 200, 300);
             }
             if (tab === "live") {
               return jsonResponse({ live: extractVideosFromBrowse(data, originBase, null, 120), continuation: nextCont }, request, 200, 300);
@@ -5751,13 +5810,11 @@ export default {
           }
 
           if (tab === "shorts") {
-            const data = await ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_SHORTS, context: WEB_CONTEXT }, effEnv, 4800);
-            const chInfo = extractChannelHeaderInfo(data, cid, originBase);
             return jsonResponse(
-              { ...chInfo, shorts: extractShortsFromBrowse(data, originBase, chInfo, 120), shortsContinuation: extractContinuationToken(data) },
+              { channelId: cid, name: "", subscriberCount: 0, videos: [], shorts: [], shortsContinuation: "" },
               request,
               200,
-              240
+              300
             );
           }
           if (tab === "live") {
@@ -5793,14 +5850,11 @@ export default {
             );
           }
 
-          // Default `all` or `videos`: Fetch Videos + Playlists + Shorts IN PARALLEL!
-          const [vidData, plData, shData] = await Promise.all([
+          // Default `all` or `videos`: Fetch Videos + Playlists IN PARALLEL (Shorts completely disabled!)
+          const [vidData, plData] = await Promise.all([
             ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_VIDEOS, context: WEB_CONTEXT }, effEnv, 4800),
             tab === "all"
               ? ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_PLAYLISTS, context: WEB_CONTEXT }, effEnv, 5000).catch(() => null)
-              : Promise.resolve(null),
-            tab === "all"
-              ? ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_SHORTS, context: WEB_CONTEXT }, effEnv, 4800).catch(() => null)
               : Promise.resolve(null),
           ]);
 
@@ -5837,18 +5891,17 @@ export default {
           }
 
           const playlists = plData ? extractPlaylistsFromBrowse(plData, originBase, chInfo, 200) : [];
-          const shorts = shData ? extractShortsFromBrowse(shData, originBase, chInfo, 120) : [];
 
           return jsonResponse(
             {
               ...chInfo,
               videos,
               playlists,
-              shorts,
+              shorts: [],
               live: [],
               videosContinuation,
               playlistsContinuation: plData ? extractContinuationToken(plData) : "",
-              shortsContinuation: shData ? extractContinuationToken(shData) : "",
+              shortsContinuation: "",
             },
             request,
             200,
