@@ -548,7 +548,7 @@ const BilingualSubtitleOverlay: React.FC<{
       <div
         dir="rtl"
         className={clsx(
-          "pointer-events-none absolute inset-x-0 z-28 flex justify-center px-3 transition-all duration-200",
+          "pointer-events-none absolute inset-x-0 z-[35] flex justify-center px-3 transition-all duration-200",
           controlsVisible ? "bottom-[54px] sm:bottom-[72px]" : "bottom-3 sm:bottom-5"
         )}
       >
@@ -592,7 +592,7 @@ const BilingualSubtitleOverlay: React.FC<{
   return (
     <div
       className={clsx(
-        "pointer-events-none absolute inset-x-3 sm:inset-x-6 z-[28] flex flex-col items-center transition-all duration-200 select-none",
+        "pointer-events-none absolute inset-x-3 sm:inset-x-6 z-[35] flex flex-col items-center transition-all duration-200 select-none",
         controlsVisible ? "bottom-[50px] sm:bottom-[70px]" : "bottom-3 sm:bottom-5"
       )}
     >
@@ -1264,19 +1264,35 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     nativeCaptionFallbackRef.current = true;
     setNativeCaptionFallback(true);
     const tl = (targetLang || "").trim().toLowerCase();
-    const cleanSrc = srcCode && srcCode !== "auto" && srcCode !== "local" ? srcCode : "en";
+    const cleanSrc = srcCode && srcCode !== "auto" && srcCode !== "local" ? srcCode : "";
     const applyTrack = () => {
       sendYtCommand("loadModule", ["captions"]);
-      const trackOpt: Record<string, unknown> = { languageCode: cleanSrc };
-      if (tl && tl !== "off" && !cleanSrc.toLowerCase().startsWith(tl)) {
+      sendYtCommand("loadModule", ["cc"]);
+      const primaryCode = cleanSrc || (tl && tl !== "off" ? tl : "en");
+      const trackOpt: Record<string, unknown> = { languageCode: primaryCode };
+      if (tl && tl !== "off" && !primaryCode.toLowerCase().startsWith(tl)) {
         trackOpt.translationLanguage = { languageCode: tl };
       }
+      sendYtCommand("setOption", ["captions", "reload", true]);
       sendYtCommand("setOption", ["captions", "track", trackOpt]);
+      sendYtCommand("setOption", ["cc", "track", trackOpt]);
+      if (!cleanSrc && tl && tl !== "off" && tl !== "en") {
+        // Also request English -> targetLang auto-translate in case the video's native track is English
+        const enOpt: Record<string, unknown> = {
+          languageCode: "en",
+          translationLanguage: { languageCode: tl },
+        };
+        window.setTimeout(() => {
+          if (nativeCaptionFallbackRef.current) {
+            sendYtCommand("setOption", ["captions", "track", enOpt]);
+          }
+        }, 250);
+      }
       sendYtCommand("setOption", ["captions", "fontSize", 0]);
     };
     applyTrack();
     window.setTimeout(() => { if (nativeCaptionFallbackRef.current) applyTrack(); }, 450);
-    window.setTimeout(() => { if (nativeCaptionFallbackRef.current) applyTrack(); }, 1300);
+    window.setTimeout(() => { if (nativeCaptionFallbackRef.current) applyTrack(); }, 1400);
     return true;
   };
 
@@ -1587,13 +1603,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setSettingsOpen(false);
     setSettingsPanel("root");
     setQuickNoteOpen(false);
+    captionsInflightRef.current = null;
+    captionsDiscoveryDoneVidRef.current = "";
+    subTransJobIdRef.current++;
     setSubtitleTracks([]);
     setCaptionsFetched(false);
     setLoadingCaptions(false);
     setLoadingSubCues(false);
+    setSubTranslatingBg(false);
     nativeCaptionFallbackRef.current = false;
     setNativeCaptionFallback(false);
     setSubtitleCues([]);
+    setOriginalSubtitleCues([]);
     setSelectedSubCode("");
     curTimeUpdatedAtRef.current = 0;
     endedFiredRef.current = false;
@@ -1848,6 +1869,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
 
   const captionsInflightRef = useRef<{ vid: string; promise: Promise<YouTubeSubtitleTrack[]> } | null>(null);
+  const captionsDiscoveryDoneVidRef = useRef<string>("");
 
   const ensureCaptionsLoaded = async (): Promise<YouTubeSubtitleTrack[]> => {
     if (captionsFetched && subtitleTracks.length > 0) return subtitleTracks;
@@ -1890,17 +1912,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     return () => window.clearTimeout(tid);
   }, [subtitlesEnabled, hasRealVideoStarted, item.videoId, captionsFetched, ytProxyUrl]);
 
-  // 100% Madar Custom Subtitle Discovery (Worker v7.10.0 -> Direct Transcript -> Browser-IP Direct!)
+  // 100% Reliable Subtitle Discovery (NEVER self-cancels on `captionsFetched` or `hasRealVideoStarted`!)
   useEffect(() => {
-    if (standby || !subtitlesEnabled || !item.videoId || captionsFetched) return;
-    let cancelled = false;
+    if (standby || !subtitlesEnabled || !item.videoId) return;
     const vid = item.videoId;
-    const delayMs = hasRealVideoStarted || wantRelayStream ? 40 : 1000;
+    if (captionsDiscoveryDoneVidRef.current === vid) return;
+    let cancelled = false;
     const delayId = window.setTimeout(() => {
       if (cancelled) return;
       ensureCaptionsLoaded().then(async (tracks) => {
         if (cancelled) return;
         if (tracks.length > 0) {
+          captionsDiscoveryDoneVidRef.current = vid;
           const best = pickBestSubtitleTrack(tracks, translateLang);
           if (best) setSelectedSubCode(best.code);
           return;
@@ -1908,25 +1931,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         setLoadingSubCues(true);
         try {
           let cues: SubtitleCue[] = [];
-          let origCues: SubtitleCue[] = [];
           let srcCode = "";
-          // Race Browser-IP Invidious/Piped (immune to Cloudflare LOGIN_REQUIRED!) in parallel with Worker direct fallback!
           try {
             const winFb = await Promise.any([
               fetchBrowserDirectSubtitles(vid, translateLang, ytProxyUrl).then((br) => {
                 if (!br.cues.length) throw new Error("0 br");
-                return { cues: br.cues, origCues: br.origCues, code: br.code || "" };
+                return { cues: br.cues, code: br.code || "" };
               }),
               fetchDirectFallbackSubtitles(vid, translateLang, ytProxyUrl).then((wc) => {
                 if (!wc.length) throw new Error("0 worker");
-                return { cues: wc, origCues: [] as SubtitleCue[], code: "" };
+                return { cues: wc, code: "" };
               }),
             ]);
             cues = winFb.cues;
-            origCues = winFb.origCues;
             srcCode = winFb.code;
           } catch {}
           if (cancelled) return;
+          captionsDiscoveryDoneVidRef.current = vid;
           if (cues.length > 0) {
             rawLocalSubCuesRef.current = { vid, cues, code: srcCode || "auto" };
             setSubtitleTracks([{
@@ -1941,18 +1962,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setLocalSubNonce((n) => n + 1);
           } else {
             setCaptionsFetched(true);
+            if (useOfficialEmbed) {
+              activateNativeYtCaptionFallback("", translateLang);
+            }
           }
         } finally {
           if (!cancelled) setLoadingSubCues(false);
         }
       });
-    }, delayMs);
+    }, 80);
     return () => {
       cancelled = true;
       window.clearTimeout(delayId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [standby, subtitlesEnabled, item.videoId, captionsFetched, ytProxyUrl, translateLang, hasRealVideoStarted]);
+  }, [standby, subtitlesEnabled, item.videoId, ytProxyUrl, translateLang, reloadTick]);
 
   const activeSubtitleTrack = useMemo(
     () => subtitleTracks.find((t) => t.code === selectedSubCode) || pickBestSubtitleTrack(subtitleTracks, translateLang),
@@ -2105,7 +2129,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setLoadingSubCues(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subtitlesEnabled, effectiveSubtitleUrl, subBilingual, isSubtitleTranslated, item.videoId, translateLang, ytProxyUrl, localSubNonce]);
+  }, [standby, subtitlesEnabled, effectiveSubtitleUrl, subBilingual, isSubtitleTranslated, item.videoId, translateLang, ytProxyUrl, localSubNonce]);
 
   const isLocalOrDirectAudio = item.kind === "local-audio" || item.kind === "audio-url";
   const isLocalOrDirectVideo = item.kind === "local-video" || item.kind === "video-url";
@@ -3247,6 +3271,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setIsAdPaused(false);
     setEmbedErrorCode(null);
     setErrorMsg("");
+    captionsDiscoveryDoneVidRef.current = "";
+    captionsInflightRef.current = null;
     setCaptionsFetched(false);
     setReloadTick((t) => t + 1);
   }, [reloadNonce]);
@@ -4952,6 +4978,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         pointerEvents: "auto",
                         opacity: showStartupCurtain || showEmbedPauseShield || autoNextCountdown !== null || (isAdPaused && isAdPlaying) ? 0 : 1,
                       }
+                    : nativeCaptionFallback && subtitlesEnabled && hasRealVideoStarted && !adPassThrough
+                    ? {
+                        position: "absolute",
+                        inset: 0,
+                        width: "100%",
+                        height: "100%",
+                        pointerEvents: "none",
+                        opacity: showStartupCurtain || showEmbedPauseShield || autoNextCountdown !== null || (isAdPaused && isAdPlaying) ? 0 : 1,
+                      }
                     : {
                         position: "absolute",
                         left: 0,
@@ -5322,7 +5357,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         controlsVisible={hudVisible}
         curTimeRef={curTimeRef}
         curTimeUpdatedAtRef={curTimeUpdatedAtRef}
-        playing={mpPlaying}
+        playing={mpPlaying || ytPlayerState === 1}
         playbackRate={useOfficialEmbed ? Math.min(2, mpPlaybackRate) : mpPlaybackRate}
         videoRef={videoRef}
         audioRef={audioRef}
@@ -5697,6 +5732,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   <Check className="w-4 h-4 shrink-0" />
                 </div>
 
+              ) : nativeCaptionFallback ? (
+                <div className="px-3.5 py-2.5 flex items-center justify-between text-[11px] text-ok font-bold">
+                  <span>زیرنویس مستقیم پلیر فعال است</span>
+                  <Check className="w-4 h-4 shrink-0" />
+                </div>
               ) : (
                 <div className="px-3.5 py-3 flex flex-col items-center gap-2 text-center">
                   <span className="text-[11px] text-white/60">زیرنویسی دریافت نشد.</span>
@@ -5704,9 +5744,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        captionsDiscoveryDoneVidRef.current = "";
+                        captionsInflightRef.current = null;
                         setCaptionsFetched(false);
                         updateSubtitlesEnabled(true);
-                        ensureCaptionsLoaded();
+                        setLocalSubNonce((n) => n + 1);
                       }}
                       className="h-7 px-3 rounded-lg bg-accent/20 hover:bg-accent/30 border border-accent/40 text-accent text-[11px] font-bold inline-flex items-center gap-1.5 transition"
                     >

@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.32.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.33.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -2519,28 +2519,31 @@ async function fetchFreshClientSubtitleCues(vid, preferredSrcLang, tlang, diag =
         return await fetchRawCuesFromTrack("mweb", tr, true, SAFARI_UA);
       })(),
       tryClient(
-        "vr_clean",
+        "tv_simply",
         {
           videoId: vid,
+          playbackContext: pbCtx,
           context: {
             client: {
-              clientName: "ANDROID_VR",
-              clientVersion: "1.62.27",
-              deviceMake: "Oculus",
-              deviceModel: "Quest 3",
-              osName: "Android",
-              osVersion: "12L",
-              androidSdkVersion: 32,
+              clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+              clientVersion: "2.0",
               hl: "en",
               gl: "US",
+              ...(vd ? { visitorData: vd } : {}),
             },
+            thirdParty: { embedUrl: "https://www.youtube.com/" },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
-        { "User-Agent": VR_YT_UA, "X-YouTube-Client-Name": "28", "X-YouTube-Client-Version": "1.61.48" },
-        false,
-        VR_YT_UA
+        {
+          "User-Agent": TV_YT_UA,
+          "X-YouTube-Client-Name": "85",
+          "X-YouTube-Client-Version": "2.0",
+          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
+        },
+        true,
+        TV_YT_UA
       ),
     ]);
   } catch {
@@ -3054,26 +3057,29 @@ async function discoverYouTubeCaptionTracks(vid, originBase, env) {
         "player",
         {
           videoId: vid,
+          playbackContext: pbCtx,
           context: {
             client: {
-              clientName: "ANDROID_VR",
-              clientVersion: "1.62.27",
-              deviceMake: "Oculus",
-              deviceModel: "Quest 3",
-              osName: "Android",
-              osVersion: "12L",
-              androidSdkVersion: 32,
+              clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+              clientVersion: "2.0",
               hl: "en",
               gl: "US",
+              ...(vd ? { visitorData: vd } : {}),
             },
+            thirdParty: { embedUrl: "https://www.youtube.com/" },
           },
           contentCheckOk: true,
           racyCheckOk: true,
         },
-        { "User-Agent": VR_YT_UA, "X-YouTube-Client-Name": "28", "X-YouTube-Client-Version": "1.61.48" },
-        2200,
-        false
-      ).then((d) => requireNonEmpty(extractCaptionTracks(d, originBase, vid, "vr"))),
+        {
+          "User-Agent": TV_YT_UA,
+          "X-YouTube-Client-Name": "85",
+          "X-YouTube-Client-Version": "2.0",
+          ...(vd ? { "X-Goog-Visitor-Id": vd } : {}),
+        },
+        2400,
+        true
+      ).then((d) => requireNonEmpty(extractCaptionTracks(d, originBase, vid, "tv"))),
     ]);
   } catch {}
 
@@ -4132,8 +4138,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.32.0",
-            engine: "bordar-subs-unstoppable-v7.32.0",
+            version: "7.33.0",
+            engine: "bordar-subs-unstoppable-v7.33.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -5509,7 +5515,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.32.0",
+            workerVersion: "7.33.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,

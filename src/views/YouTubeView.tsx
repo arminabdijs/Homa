@@ -1,4 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ChevronDown,
   ChevronLeft,
@@ -1465,7 +1466,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   const [subsDeepLoaded, setSubsDeepLoaded] = useState<boolean>(false);
   const [subsExpanded, setSubsExpanded] = useState<boolean>(false);
   const [subsReorderMode, setSubsReorderMode] = useState<boolean>(false);
-  const [draggingSub, setDraggingSub] = useState<{ channelId: string; name: string; avatar?: string } | null>(null);
+  const [draggingSub, setDraggingSub] = useState<{ channelId: string; name: string; avatar?: string; x: number; y: number } | null>(null);
   const [liveSubOrder, setLiveSubOrder] = useState<string[] | null>(null);
   const subsStripRef = useRef<HTMLDivElement | null>(null);
   const dragGhostRef = useRef<HTMLDivElement | null>(null);
@@ -2824,25 +2825,17 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     }
   }, [loadingMoreSubs, subsVisibleCount, subsFeed.length, subsDeepLoaded, data.youtubeSubscriptions, subsContMap, data.settings.ytProxyUrl]);
 
-  // Ordered subscriptions list (uses live preview order while dragging with mouse!)
-  const displayedSubscriptions = useMemo(() => {
-    const subs = data.youtubeSubscriptions || [];
-    if (!liveSubOrder || !liveSubOrder.length) return subs;
-    const byId = new Map(subs.map((s) => [s.channelId, s]));
-    const out: typeof subs = [];
-    const seen = new Set<string>();
-    for (const cid of liveSubOrder) {
-      const it = byId.get(cid);
-      if (it && !seen.has(cid)) {
-        seen.add(cid);
-        out.push(it);
-      }
-    }
-    for (const it of subs) {
-      if (!seen.has(it.channelId)) out.push(it);
-    }
-    return out;
-  }, [data.youtubeSubscriptions, liveSubOrder]);
+  // Keep DOM element order 100% FIXED during drag and drive live swaps via CSS `order`!
+  // Moving a `Touch.target` DOM node with `insertBefore()` mid-gesture causes Android Chrome & iOS Safari
+  // to fire `touchcancel` or drop `touchmove` events. With CSS `order`, ZERO DOM nodes move until finger lifts!
+  const displayedSubscriptions = data.youtubeSubscriptions || [];
+
+  const liveSubOrderIndexMap = useMemo(() => {
+    if (!liveSubOrder || !liveSubOrder.length) return null;
+    const m = new Map<string, number>();
+    liveSubOrder.forEach((cid, idx) => m.set(cid, idx));
+    return m;
+  }, [liveSubOrder]);
 
   // 1-tap directional nudge for effortless mobile/desktop fine-tuning in Sort Mode
   const nudgeSubscriptionOrder = useCallback(
@@ -2859,26 +2852,40 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     [data.youtubeSubscriptions, reorderYouTubeSubscriptions]
   );
 
-  // Bulletproof 60fps Subscription Drag-and-Drop for BOTH Mobile Touch & Desktop Mouse:
-  // - ZERO `setPointerCapture` on moving DOM nodes (prevents Android/iOS `pointercancel` on first swap!)
-  // - Native `touchstart` + non-passive `touchmove` (`preventDefault()`) works in Sort Mode (0ms) AND via 280ms long-press outside Sort Mode!
-  // - Desktop Mouse works directly after 8px movement anytime!
+  // Latest refs so native DOM touch listeners NEVER go stale or re-bind mid-gesture
+  const subsListRef = useRef(data.youtubeSubscriptions || []);
+  subsListRef.current = data.youtubeSubscriptions || [];
+  const subsReorderModeRef = useRef(subsReorderMode);
+  subsReorderModeRef.current = subsReorderMode;
+  const reorderSubsFnRef = useRef(reorderYouTubeSubscriptions);
+  reorderSubsFnRef.current = reorderYouTubeSubscriptions;
+
+  // Bulletproof 60fps Subscription Drag-and-Drop (Android Chrome, iOS Safari & Desktop):
+  // 1. ZERO DOM moves mid-drag (CSS Flexbox `order` updates visuals at 60fps while `Touch.target` stays untouched!)
+  // 2. Native `{ passive: false }` `touchstart` + `document` capture `touchmove` (100% defeats browser scroll steal!)
+  // 3. Anti-ping-pong swap hysteresis (handles unequal-width channel pills without flickering!)
   const startSubscriptionDrag = useCallback(
     (
       startX: number,
       startY: number,
       isTouch: boolean,
       immediateTouch: boolean,
+      touchId: number | null,
       sub: { channelId: string; name: string; avatar?: string }
     ) => {
-      const initialOrder = (data.youtubeSubscriptions || []).map((s) => s.channelId);
+      const initialOrder = (subsListRef.current || []).map((s) => s.channelId);
+      if (initialOrder.length < 2) return;
       let active = false;
       let finished = false;
       let curX = startX;
       let curY = startY;
       let scrollRaf: number | null = null;
       let holdTimer: number | null = null;
-      const ghostOffsetY = isTouch ? -24 : 0;
+      let lastSwapCid = "";
+      let lastSwapAt = 0;
+      let lastSwapX = startX;
+      let lastSwapY = startY;
+      const ghostOffsetY = isTouch ? -34 : 0;
 
       const updateGhostPos = (x: number, y: number) => {
         const g = dragGhostRef.current;
@@ -2891,7 +2898,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         const container = subsStripRef.current;
         const order = liveSubOrderRef.current;
         if (!container || !order) return;
-        const testY = y + (isTouch ? -12 : 0);
+        const testY = y + (isTouch ? -10 : 0);
         const chips = container.querySelectorAll<HTMLElement>("[data-sub-cid]");
         let targetCid = "";
         let bestDist = Infinity;
@@ -2901,11 +2908,11 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           const cid = el.dataset.subCid || "";
           if (!cid) continue;
           const r = el.getBoundingClientRect();
-          if (x >= r.left - 8 && x <= r.right + 8 && testY >= r.top - 12 && testY <= r.bottom + 12) {
+          if (x >= r.left - 4 && x <= r.right + 4 && testY >= r.top - 8 && testY <= r.bottom + 8) {
             targetCid = cid;
             break;
           }
-          if (testY >= r.top - 26 && testY <= r.bottom + 26) {
+          if (testY >= r.top - 22 && testY <= r.bottom + 22) {
             const cx = (r.left + r.right) / 2;
             const d = Math.abs(x - cx);
             if (d < bestDist) {
@@ -2915,7 +2922,20 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           }
         }
 
-        if (!targetCid || targetCid === sub.channelId) return;
+        if (!targetCid || targetCid === sub.channelId) {
+          if (targetCid === sub.channelId) lastSwapCid = "";
+          return;
+        }
+
+        // Anti-ping-pong hysteresis: prevent unequal-width chips from bouncing back & forth under the same finger point!
+        const now = performance.now();
+        if (
+          targetCid === lastSwapCid &&
+          (now - lastSwapAt < 260 || Math.hypot(x - lastSwapX, y - lastSwapY) < 18)
+        ) {
+          return;
+        }
+
         const fromIdx = order.indexOf(sub.channelId);
         const toIdx = order.indexOf(targetCid);
         if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
@@ -2923,8 +2943,15 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         const next = [...order];
         const [moved] = next.splice(fromIdx, 1);
         next.splice(toIdx, 0, moved);
+        lastSwapCid = targetCid;
+        lastSwapAt = now;
+        lastSwapX = x;
+        lastSwapY = y;
         liveSubOrderRef.current = next;
         setLiveSubOrder(next);
+        if (isTouch && typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          try { navigator.vibrate(6); } catch {}
+        }
       };
 
       const stopEdgeScroll = () => {
@@ -2955,7 +2982,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
             }
           }
           if (container.scrollHeight > container.clientHeight + 4) {
-            const vEdge = 46;
+            const vEdge = 44;
             if (curY < r.top + vEdge) {
               container.scrollTop -= 8;
               hitTestAndReorder(curX, curY);
@@ -2965,22 +2992,49 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
             }
           }
         }
+        // Also gently auto-scroll main page if dragging near top/bottom viewport edges in Sort Mode!
+        const mainScroll = document.getElementById("sb-main-scroll");
+        if (mainScroll && subsReorderModeRef.current) {
+          const vh = window.innerHeight || 800;
+          if (curY < 72) mainScroll.scrollTop -= 7;
+          else if (curY > vh - 86) mainScroll.scrollTop += 7;
+        }
         scrollRaf = window.requestAnimationFrame(stepEdgeScroll);
       };
+
+      const mainScrollEl = document.getElementById("sb-main-scroll");
+      const prevMainTouchAction = mainScrollEl ? mainScrollEl.style.touchAction : "";
 
       const activateDrag = () => {
         if (active || finished) return;
         active = true;
         liveSubOrderRef.current = initialOrder;
         setLiveSubOrder(initialOrder);
-        setDraggingSub({ channelId: sub.channelId, name: sub.name, avatar: sub.avatar });
+        setDraggingSub({
+          channelId: sub.channelId,
+          name: sub.name,
+          avatar: sub.avatar,
+          x: Math.round(curX),
+          y: Math.round(curY + ghostOffsetY),
+        });
         document.body.style.userSelect = "none";
         document.body.style.cursor = "grabbing";
+        if (isTouch && mainScrollEl) {
+          mainScrollEl.style.touchAction = "none";
+        }
         if (isTouch && typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
           try { navigator.vibrate(18); } catch {}
         }
         window.requestAnimationFrame(() => updateGhostPos(curX, curY));
         scrollRaf = window.requestAnimationFrame(stepEdgeScroll);
+      };
+
+      const findTrackedTouch = (list: TouchList): Touch | null => {
+        if (touchId === null) return list[0] || null;
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].identifier === touchId) return list[i];
+        }
+        return null;
       };
 
       const cleanup = () => {
@@ -2992,9 +3046,9 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         }
         stopEdgeScroll();
         if (isTouch) {
-          window.removeEventListener("touchmove", onTouchMove);
-          window.removeEventListener("touchend", cleanup);
-          window.removeEventListener("touchcancel", cleanup);
+          document.removeEventListener("touchmove", onTouchMove, true);
+          document.removeEventListener("touchend", onTouchEnd, true);
+          document.removeEventListener("touchcancel", onTouchCancel, true);
         } else {
           window.removeEventListener("pointermove", onPointerMove);
           window.removeEventListener("pointerup", cleanup);
@@ -3003,14 +3057,17 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         if (active) {
           document.body.style.userSelect = "";
           document.body.style.cursor = "";
+          if (isTouch && mainScrollEl) {
+            mainScrollEl.style.touchAction = prevMainTouchAction;
+          }
           suppressSubClickRef.current = true;
-          window.setTimeout(() => { suppressSubClickRef.current = false; }, 220);
+          window.setTimeout(() => { suppressSubClickRef.current = false; }, 260);
           const finalOrder = liveSubOrderRef.current;
           liveSubOrderRef.current = null;
           setDraggingSub(null);
           setLiveSubOrder(null);
           if (finalOrder && finalOrder.join(",") !== initialOrder.join(",")) {
-            reorderYouTubeSubscriptions(finalOrder);
+            reorderSubsFnRef.current(finalOrder);
           }
         }
       };
@@ -3028,32 +3085,45 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       };
 
       const onTouchMove = (tv: TouchEvent) => {
-        const t = tv.touches[0];
+        const t = findTrackedTouch(tv.touches);
         if (!t) return;
         curX = t.clientX;
         curY = t.clientY;
         if (!active) {
-          if (Math.hypot(curX - startX, curY - startY) > 18) {
+          if (Math.hypot(curX - startX, curY - startY) > 14) {
             cleanup();
           }
           return;
         }
         if (tv.cancelable) tv.preventDefault();
+        tv.stopPropagation();
         updateGhostPos(curX, curY);
         hitTestAndReorder(curX, curY);
       };
 
+      const onTouchEnd = (tv: TouchEvent) => {
+        if (touchId !== null && !findTrackedTouch(tv.changedTouches) && tv.touches.length > 0) {
+          return;
+        }
+        cleanup();
+      };
+
+      const onTouchCancel = () => {
+        cleanup();
+      };
+
       if (isTouch) {
-        window.addEventListener("touchmove", onTouchMove, { passive: false });
-        window.addEventListener("touchend", cleanup, { passive: true });
-        window.addEventListener("touchcancel", cleanup, { passive: true });
+        // Capture-phase non-passive listeners on `document` guarantee 100% scroll interception on Android & iOS!
+        document.addEventListener("touchmove", onTouchMove, { passive: false, capture: true });
+        document.addEventListener("touchend", onTouchEnd, { passive: true, capture: true });
+        document.addEventListener("touchcancel", onTouchCancel, { passive: true, capture: true });
         if (immediateTouch) {
           activateDrag();
         } else {
           holdTimer = window.setTimeout(() => {
             holdTimer = null;
             activateDrag();
-          }, 280);
+          }, 250);
         }
       } else {
         window.addEventListener("pointermove", onPointerMove);
@@ -3061,27 +3131,52 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         window.addEventListener("pointercancel", cleanup);
       }
     },
-    [data.youtubeSubscriptions, reorderYouTubeSubscriptions]
+    []
   );
+
+  // Native non-passive `touchstart` listener on `subsStripRef`:
+  // Calling `ev.preventDefault()` synchronously on `touchstart` inside Sort Mode tells Android Chrome & iOS Safari
+  // at t=0ms NEVER to start native scrolling or text-selection — making single-finger drag 100% instant & rock-solid!
+  useEffect(() => {
+    if (!active || page !== "subscriptions") return;
+    const container = subsStripRef.current;
+    if (!container) return;
+
+    const onNativeTouchStart = (ev: TouchEvent) => {
+      if (ev.touches.length !== 1) return;
+      const target = ev.target as HTMLElement | null;
+      if (!target || target.closest("[data-sub-nudge]")) return;
+      const chipEl = target.closest<HTMLElement>("[data-sub-cid]");
+      if (!chipEl) return;
+      const cid = chipEl.dataset.subCid || "";
+      if (!cid) return;
+      const sub = (subsListRef.current || []).find((s) => s.channelId === cid);
+      if (!sub) return;
+      const t = ev.touches[0];
+      if (!t) return;
+
+      const inSortMode = subsReorderModeRef.current;
+      if (inSortMode && ev.cancelable) {
+        // Synchronously block native scroll/selection/callout at t=0ms in Sort Mode!
+        ev.preventDefault();
+      }
+      startSubscriptionDrag(t.clientX, t.clientY, true, inSortMode, t.identifier, sub);
+    };
+
+    container.addEventListener("touchstart", onNativeTouchStart, { passive: false });
+    return () => {
+      container.removeEventListener("touchstart", onNativeTouchStart);
+    };
+  }, [active, page, data.youtubeSubscriptions.length, startSubscriptionDrag]);
 
   const handleSubChipPointerDown = useCallback(
     (e: React.PointerEvent<HTMLElement>, sub: { channelId: string; name: string; avatar?: string }) => {
       if (e.pointerType === "touch") return;
       if (e.button !== 0) return;
       if ((e.target as HTMLElement | null)?.closest("[data-sub-nudge]")) return;
-      startSubscriptionDrag(e.clientX, e.clientY, false, false, sub);
+      startSubscriptionDrag(e.clientX, e.clientY, false, false, null, sub);
     },
     [startSubscriptionDrag]
-  );
-
-  const handleSubChipTouchStart = useCallback(
-    (e: React.TouchEvent<HTMLElement>, sub: { channelId: string; name: string; avatar?: string }) => {
-      const t = e.touches[0];
-      if (!t || e.touches.length > 1) return;
-      if ((e.target as HTMLElement | null)?.closest("[data-sub-nudge]")) return;
-      startSubscriptionDrag(t.clientX, t.clientY, true, subsReorderMode, sub);
-    },
-    [startSubscriptionDrag, subsReorderMode]
   );
 
   const jumpToSecond = useCallback((sec: number) => {
@@ -6543,20 +6638,35 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           {data.youtubeSubscriptions.length > 0 ? (
             <>
               <div className="flex flex-col gap-2.5">
+                {subsReorderMode && (
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-accent-soft/60 border border-accent-border text-[11.5px] text-ink-1">
+                    <span className="font-semibold">
+                      هر کانال را با انگشت بگیرید و بکشید تا جایگاهش عوض شود، یا از دکمه‌های فلش کنار هر کانال استفاده کنید.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSubsReorderMode(false)}
+                      className="shrink-0 h-7 px-3 rounded-full bg-accent text-accent-fg text-[11px] font-bold"
+                    >
+                      ذخیره و بستن
+                    </button>
+                  </div>
+                )}
                 <div className="flex items-start justify-between gap-2 flex-wrap">
                   <div
                     ref={subsStripRef}
-                    style={subsReorderMode || draggingSub ? { touchAction: "none" } : undefined}
+                    style={subsReorderMode ? { touchAction: "pan-y" } : undefined}
                     className={clsx(
                       "flex items-center gap-2 flex-1 min-w-0 pb-1 select-none",
-                      subsReorderMode || draggingSub
-                        ? "flex-wrap max-h-[320px] overflow-y-auto pr-0.5 touch-none"
+                      subsReorderMode
+                        ? "flex-wrap gap-2.5 pr-0.5"
                         : subsExpanded
                         ? "flex-wrap max-h-[300px] overflow-y-auto pr-0.5"
                         : "overflow-x-auto no-scrollbar"
                     )}
                   >
-                    {displayedSubscriptions.map((sub, subIdx) => {
+                    {displayedSubscriptions.map((sub, domIdx) => {
+                      const visualIdx = liveSubOrderIndexMap?.get(sub.channelId) ?? domIdx;
                       const isBeingDragged = draggingSub?.channelId === sub.channelId;
                       return (
                         <div
@@ -6567,16 +6677,16 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                           title={
                             subsReorderMode
                               ? "بکشید یا با فلش‌ها جایگاه کانال را تغییر دهید"
-                              : "کلیک برای مشاهده کامل کانال · بکشید تا جایگاهش تغییر کند"
+                              : "کلیک برای مشاهده کامل کانال · نگه دارید و بکشید تا جایگاهش تغییر کند"
                           }
-                          style={
-                            subsReorderMode
-                              ? { touchAction: "none", WebkitTouchCallout: "none", WebkitUserSelect: "none" }
-                              : { WebkitTouchCallout: "none", WebkitUserSelect: "none" }
-                          }
+                          style={{
+                            ...(liveSubOrderIndexMap ? { order: visualIdx } : {}),
+                            ...(subsReorderMode ? { touchAction: "none" } : {}),
+                            WebkitTouchCallout: "none",
+                            WebkitUserSelect: "none",
+                          }}
                           onContextMenu={(e) => e.preventDefault()}
                           onPointerDown={(e) => handleSubChipPointerDown(e, sub)}
-                          onTouchStart={(e) => handleSubChipTouchStart(e, sub)}
                           onClick={() => {
                             if (subsReorderMode || suppressSubClickRef.current) return;
                             openChannel(sub.channelId, true);
@@ -6588,10 +6698,10 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                             }
                           }}
                           className={clsx(
-                            "relative flex items-center gap-2 px-3 py-1.5 rounded-full border shrink-0 select-none transition-all duration-150",
-                            subsReorderMode && "touch-none",
+                            "relative flex items-center gap-2 rounded-full border shrink-0 select-none transition-colors duration-150",
+                            subsReorderMode ? "px-3.5 py-2 touch-none" : "px-3 py-1.5",
                             isBeingDragged
-                              ? "border-dashed border-accent/70 bg-accent-soft/35 opacity-40 scale-[0.97]"
+                              ? "border-dashed border-accent/80 bg-accent-soft/40 opacity-35 scale-[0.97]"
                               : subsReorderMode
                               ? "bg-surface-2 border-accent/55 ring-1 ring-accent/20 cursor-grab active:cursor-grabbing"
                               : sub.hasNewContent
@@ -6600,7 +6710,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                           )}
                         >
                           {subsReorderMode && (
-                            <GripVertical className="w-3.5 h-3.5 text-accent shrink-0 pointer-events-none" />
+                            <GripVertical className="w-4 h-4 text-accent shrink-0 pointer-events-none" />
                           )}
                           <span className="relative w-6 h-6 rounded-full bg-surface-2 overflow-hidden flex items-center justify-center text-[11px] font-bold pointer-events-none">
                             {sub.avatar ? (
@@ -6611,34 +6721,36 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                           </span>
                           <span className="text-xs font-bold text-ink-1 pointer-events-none">{sub.name}</span>
                           {subsReorderMode ? (
-                            <span className="inline-flex items-center gap-0.5 mr-0.5" data-sub-nudge="1">
+                            <span className="inline-flex items-center gap-1 mr-0.5" data-sub-nudge="1">
                               <button
                                 type="button"
                                 data-sub-nudge="1"
-                                disabled={subIdx === 0}
+                                disabled={visualIdx === 0}
                                 aria-label="انتقال به جلو"
                                 onPointerDown={(e) => e.stopPropagation()}
+                                onTouchStart={(e) => e.stopPropagation()}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   nudgeSubscriptionOrder(sub.channelId, -1);
                                 }}
-                                className="w-5 h-5 rounded-full bg-surface hover:bg-accent hover:text-accent-fg border border-line text-ink-2 disabled:opacity-25 inline-flex items-center justify-center transition"
+                                className="w-7 h-7 rounded-full bg-surface hover:bg-accent hover:text-accent-fg active:scale-90 border border-line text-ink-1 disabled:opacity-25 inline-flex items-center justify-center transition"
                               >
-                                <ChevronRight className="w-3 h-3" />
+                                <ChevronRight className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 type="button"
                                 data-sub-nudge="1"
-                                disabled={subIdx === displayedSubscriptions.length - 1}
+                                disabled={visualIdx === displayedSubscriptions.length - 1}
                                 aria-label="انتقال به عقب"
                                 onPointerDown={(e) => e.stopPropagation()}
+                                onTouchStart={(e) => e.stopPropagation()}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   nudgeSubscriptionOrder(sub.channelId, 1);
                                 }}
-                                className="w-5 h-5 rounded-full bg-surface hover:bg-accent hover:text-accent-fg border border-line text-ink-2 disabled:opacity-25 inline-flex items-center justify-center transition"
+                                className="w-7 h-7 rounded-full bg-surface hover:bg-accent hover:text-accent-fg active:scale-90 border border-line text-ink-1 disabled:opacity-25 inline-flex items-center justify-center transition"
                               >
-                                <ChevronLeft className="w-3 h-3" />
+                                <ChevronLeft className="w-3.5 h-3.5" />
                               </button>
                             </span>
                           ) : (
@@ -6743,23 +6855,31 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                 )}
               </div>
 
-              {/* Floating 60fps Drag Ghost Pill following exact mouse cursor */}
-              {draggingSub && (
-                <div
-                  ref={dragGhostRef}
-                  style={{ left: 0, top: 0, willChange: "transform" }}
-                  className="fixed z-[90] pointer-events-none flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-elevated/95 backdrop-blur-md border border-accent shadow-[0_14px_34px_rgba(0,0,0,0.55)] ring-2 ring-accent/35"
-                >
-                  <span className="w-6 h-6 rounded-full bg-surface-2 overflow-hidden flex items-center justify-center text-[11px] font-bold">
-                    {draggingSub.avatar ? (
-                      <img src={draggingSub.avatar} alt="" className="w-full h-full object-cover" />
-                    ) : (
-                      draggingSub.name.charAt(0).toUpperCase()
-                    )}
-                  </span>
-                  <span className="text-xs font-bold text-ink-1">{draggingSub.name}</span>
-                </div>
-              )}
+              {/* Floating 60fps Drag Ghost Pill portaled to `document.body` so viewport coordinates are 100% exact on Mobile & Desktop! */}
+              {draggingSub &&
+                typeof document !== "undefined" &&
+                createPortal(
+                  <div
+                    ref={dragGhostRef}
+                    style={{
+                      left: 0,
+                      top: 0,
+                      willChange: "transform",
+                      transform: `translate3d(${draggingSub.x}px, ${draggingSub.y}px, 0) translate(-50%, -50%) scale(1.06)`,
+                    }}
+                    className="fixed z-[9999] pointer-events-none flex items-center gap-2 px-3.5 py-2 rounded-full bg-elevated/95 backdrop-blur-md border border-accent shadow-[0_14px_34px_rgba(0,0,0,0.55)] ring-2 ring-accent/40"
+                  >
+                    <span className="w-6 h-6 rounded-full bg-surface-2 overflow-hidden flex items-center justify-center text-[11px] font-bold">
+                      {draggingSub.avatar ? (
+                        <img src={draggingSub.avatar} alt="" className="w-full h-full object-cover" />
+                      ) : (
+                        draggingSub.name.charAt(0).toUpperCase()
+                      )}
+                    </span>
+                    <span className="text-xs font-bold text-ink-1">{draggingSub.name}</span>
+                  </div>,
+                  document.body
+                )}
 
               {loadingSubs ? (
                 <div className="py-12 flex items-center justify-center gap-2 text-xs text-ink-3">
