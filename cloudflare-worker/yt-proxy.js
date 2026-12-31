@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.25.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.26.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -392,11 +392,17 @@ function mapInnerTubePlaylist(originBase, p) {
 // =========================================================================
 
 function mapLockupPlaylist(originBase, vm) {
-  const pid = vm?.contentId;
-  if (!pid || typeof pid !== "string") return null;
+  const cmd = vm?.rendererContext?.commandContext?.onTap?.innertubeCommand || {};
+  const wep = cmd.watchEndpoint || {};
+  const bep = cmd.browseEndpoint || {};
+  const rawBid = typeof bep.browseId === "string" && bep.browseId.startsWith("VL") ? bep.browseId.slice(2) : "";
+  const rawPid = vm?.contentId || wep.playlistId || rawBid || "";
+  const pid = typeof rawPid === "string" && rawPid.startsWith("VL") ? rawPid.slice(2) : String(rawPid || "");
+  if (!pid) return null;
   const meta = vm?.metadata?.lockupMetadataViewModel;
-  const title = meta?.title?.content || "";
+  const title = meta?.title?.content || textOf(meta?.title) || "";
   if (!title) return null;
+  const startVideoId = typeof wep.videoId === "string" && wep.videoId.length === 11 ? wep.videoId : "";
   const thumbs =
     vm?.contentImage?.collectionThumbnailViewModel?.primaryThumbnail?.thumbnailViewModel?.image?.sources ||
     vm?.contentImage?.thumbnailViewModel?.image?.sources ||
@@ -416,7 +422,8 @@ function mapLockupPlaylist(originBase, vm) {
     title,
     channel,
     videosCount,
-    thumbnail: wrapImg(originBase, rawThumb),
+    thumbnail: wrapImg(originBase, rawThumb) || (startVideoId ? `${originBase}/api/thumb/${startVideoId}` : ""),
+    ...(startVideoId ? { startVideoId } : {}),
   };
 }
 
@@ -578,7 +585,7 @@ async function fetchYouTubeMixQueue(playlistId, videoId, originBase, env, timeou
       thumbnail: `${originBase}/api/thumb/${v.videoId}`,
       ...(watchedPercent > 0 ? { watchedPercent } : {}),
     });
-    if (items.length >= 60) break;
+    if (items.length >= 120) break;
   }
 
   return {
@@ -838,15 +845,23 @@ function extractContinuationToken(root) {
     }
   }
 
-  // 2. Direct check on active selected tab's richGridRenderer / sectionListRenderer tail
+  // 2. Direct check on active selected tab ONLY (richGridRenderer, sectionListRenderer, gridRenderer & playlistVideoListRenderer!)
   const tabs = root?.contents?.twoColumnBrowseResultsRenderer?.tabs;
   if (Array.isArray(tabs)) {
     const activeTab = tabs.find((t) => t?.tabRenderer?.selected) || tabs[0];
-    const gridItems = activeTab?.tabRenderer?.content?.richGridRenderer?.contents || [];
-    for (let i = gridItems.length - 1; i >= Math.max(0, gridItems.length - 5); i--) {
-      const cir = gridItems[i]?.continuationItemRenderer;
-      if (cir) {
-        const tok = tokenFromContinuationNode(cir);
+    const tabContent = activeTab?.tabRenderer?.content;
+    if (tabContent) {
+      const gridItems = tabContent?.richGridRenderer?.contents || [];
+      for (let i = gridItems.length - 1; i >= Math.max(0, gridItems.length - 5); i--) {
+        const cir = gridItems[i]?.continuationItemRenderer;
+        if (cir) {
+          const tok = tokenFromContinuationNode(cir);
+          if (tok) return tok;
+        }
+      }
+      const tabNodes = collectRenderers(tabContent, ["continuationItemRenderer", "nextContinuationData"]);
+      for (let i = tabNodes.length - 1; i >= 0; i--) {
+        const tok = tokenFromContinuationNode(tabNodes[i].data);
         if (tok) return tok;
       }
     }
@@ -1010,7 +1025,7 @@ async function fetchInvidiousPlaylist(plId, originBase) {
     const rawVids = Array.isArray(d?.videos) ? d.videos : [];
     const items = rawVids
       .filter((v) => v?.videoId && v.videoId.length === 11)
-      .slice(0, 100)
+      .slice(0, 250)
       .map((v) => ({
         type: "video",
         videoId: v.videoId,
@@ -1131,7 +1146,7 @@ function extractChannelHeaderInfo(data, cid, originBase) {
 }
 
 // Universal video extractor supporting ALL legacy & 2026 InnerTube renderers (videoRenderer, gridVideoRenderer, compactVideoRenderer, lockupViewModel)
-function extractVideosFromBrowse(data, originBase, chInfo = null, limit = 48) {
+function extractVideosFromBrowse(data, originBase, chInfo = null, limit = 160) {
   const nodes = collectRenderers(data, [
     "videoRenderer",
     "gridVideoRenderer",
@@ -1182,8 +1197,13 @@ function extractVideosFromBrowse(data, originBase, chInfo = null, limit = 48) {
   return videos;
 }
 
-function extractPlaylistsFromBrowse(data, originBase, chInfo = null, limit = 48) {
-  const nodes = collectRenderers(data, ["gridPlaylistRenderer", "playlistRenderer", "lockupViewModel"]);
+function extractPlaylistsFromBrowse(data, originBase, chInfo = null, limit = 200) {
+  const nodes = collectRenderers(data, [
+    "gridPlaylistRenderer",
+    "playlistRenderer",
+    "compactPlaylistRenderer",
+    "lockupViewModel",
+  ]);
   const seen = new Set();
   const playlists = [];
   for (const n of nodes) {
@@ -1191,14 +1211,16 @@ function extractPlaylistsFromBrowse(data, originBase, chInfo = null, limit = 48)
     if (n.type === "lockupViewModel") {
       const ct = String(n.data?.contentType || "");
       const cid = String(n.data?.contentId || "");
-      const bid = String(
-        n.data?.rendererContext?.commandContext?.onTap?.innertubeCommand?.browseEndpoint?.browseId || ""
-      );
+      const cmd = n.data?.rendererContext?.commandContext?.onTap?.innertubeCommand || {};
+      const bid = String(cmd?.browseEndpoint?.browseId || "");
+      const wpid = String(cmd?.watchEndpoint?.playlistId || "");
       if (
         ct === "LOCKUP_CONTENT_TYPE_PLAYLIST" ||
         ct === "LOCKUP_CONTENT_TYPE_PODCAST" ||
-        /^(PL|OLAK|UU|FL|LL|WL)/.test(cid) ||
-        bid.startsWith("VL")
+        ct === "LOCKUP_CONTENT_TYPE_ALBUM" ||
+        /^(PL|OLAK|UU|FL|LL|WL|VL)/.test(cid) ||
+        bid.startsWith("VL") ||
+        (wpid && !isMixPlaylistId(wpid))
       ) {
         mapped = mapLockupPlaylist(originBase, n.data);
       }
@@ -1215,7 +1237,7 @@ function extractPlaylistsFromBrowse(data, originBase, chInfo = null, limit = 48)
   return playlists;
 }
 
-function extractShortsFromBrowse(data, originBase, chInfo = null, limit = 40) {
+function extractShortsFromBrowse(data, originBase, chInfo = null, limit = 120) {
   const nodes = collectRenderers(data, ["shortsLockupViewModel", "reelItemRenderer"]);
   const seen = new Set();
   const shorts = [];
@@ -3614,7 +3636,7 @@ async function fetchWatchMetadata(vid, originBase, env = null, continuation = ""
         related.push(mapped);
       }
     }
-    if (related.length >= 20) break;
+    if (related.length >= 36) break;
   }
 
   const secPanel = collectRenderers(data, ["watchNextSecondaryResultsRenderer"])[0]?.data;
@@ -3631,7 +3653,7 @@ async function fetchWatchMetadata(vid, originBase, env = null, continuation = ""
     }
   }
 
-  const relatedMixes = secPanel ? extractMixesFromBrowse(secPanel, originBase, 8) : extractMixesFromBrowse(data, originBase, 6);
+  const relatedMixes = secPanel ? extractMixesFromBrowse(secPanel, originBase, 12) : extractMixesFromBrowse(data, originBase, 6);
 
   return {
     videoId: vid,
@@ -3953,8 +3975,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.24.0",
-            engine: "bordar-subs-unstoppable-v7.25.0",
+            version: "7.26.0",
+            engine: "bordar-subs-unstoppable-v7.26.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -4772,7 +4794,7 @@ export default {
                 effEnv,
                 3400
               )
-                .then((d) => extractPlaylistsFromBrowse(d, originBase, null, 12))
+                .then((d) => extractPlaylistsFromBrowse(d, originBase, null, 28))
                 .catch(() => [])
             : Promise.resolve([]);
 
@@ -4824,7 +4846,7 @@ export default {
 
           return jsonResponse(
             {
-              youtubePlaylists: ytPlaylists.slice(0, 10),
+              youtubePlaylists: ytPlaylists.slice(0, 24),
               topicBuckets: cleanTopics,
               mixes,
             },
@@ -4979,7 +5001,7 @@ export default {
           if (continuation) {
             try {
               const data = await ytInnerTubeSmart("browse", { continuation, context: clientCtx }, effEnv, 4500);
-              items = extractVideosFromBrowse(data, originBase, null, 36);
+              items = extractVideosFromBrowse(data, originBase, null, 60);
               nextCont = extractContinuationToken(data);
             } catch {}
             return jsonResponse({ items, continuation: nextCont, source: "innertube" }, request, 200, 300);
@@ -4987,7 +5009,7 @@ export default {
           for (const browseId of ["FEtrending", "FEexplore"]) {
             try {
               const data = await ytInnerTubeSmart("browse", { browseId, context: clientCtx }, effEnv, 4500);
-              items = extractVideosFromBrowse(data, originBase, null, 36);
+              items = extractVideosFromBrowse(data, originBase, null, 60);
               nextCont = extractContinuationToken(data);
               if (items.length >= 8) break;
             } catch {}
@@ -5056,9 +5078,9 @@ export default {
           const nextToken = extractContinuationToken(data);
           return jsonResponse(
             {
-              items: items.slice(0, 36),
-              channels: channels.slice(0, 10),
-              playlists: playlists.slice(0, 14),
+              items: items.slice(0, 80),
+              channels: channels.slice(0, 60),
+              playlists: playlists.slice(0, 60),
               continuation: nextToken,
               source: "innertube",
             },
@@ -5331,7 +5353,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.24.0",
+            workerVersion: "7.26.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,
@@ -5543,7 +5565,7 @@ export default {
               }
             }
 
-            let comments = payloadEntries.slice(0, 30).map((entry) => {
+            let comments = payloadEntries.slice(0, 50).map((entry) => {
               const pr = entry.data?.properties || {};
               const au = entry.data?.author || {};
               const tb = entry.data?.toolbar || {};
@@ -5569,7 +5591,7 @@ export default {
             // Legacy fallback if YouTube returned commentRenderer
             if (!comments.length) {
               const legacy = collectRenderers(cmData, ["commentRenderer"]);
-              comments = legacy.slice(0, 30).map((c) => {
+              comments = legacy.slice(0, 50).map((c) => {
                 const d = c.data || {};
                 const thumbs = d.authorThumbnail?.thumbnails || [];
                 const cid = d.commentId || Math.random().toString(36).slice(2);
@@ -5696,15 +5718,15 @@ export default {
             const data = await ytInnerTubeSmart("browse", { continuation, context: WEB_CONTEXT }, effEnv, 4800);
             const nextCont = extractContinuationToken(data);
             if (tab === "playlists") {
-              return jsonResponse({ playlists: extractPlaylistsFromBrowse(data, originBase, null, 48), continuation: nextCont }, request, 200, 300);
+              return jsonResponse({ playlists: extractPlaylistsFromBrowse(data, originBase, null, 200), continuation: nextCont }, request, 200, 300);
             }
             if (tab === "shorts") {
-              return jsonResponse({ shorts: extractShortsFromBrowse(data, originBase, null, 40), continuation: nextCont }, request, 200, 300);
+              return jsonResponse({ shorts: extractShortsFromBrowse(data, originBase, null, 120), continuation: nextCont }, request, 200, 300);
             }
             if (tab === "live") {
-              return jsonResponse({ live: extractVideosFromBrowse(data, originBase, null, 48), continuation: nextCont }, request, 200, 300);
+              return jsonResponse({ live: extractVideosFromBrowse(data, originBase, null, 120), continuation: nextCont }, request, 200, 300);
             }
-            return jsonResponse({ videos: extractVideosFromBrowse(data, originBase, null, 48), continuation: nextCont }, request, 200, 300);
+            return jsonResponse({ videos: extractVideosFromBrowse(data, originBase, null, 120), continuation: nextCont }, request, 200, 300);
           }
 
           // In-Channel Search
@@ -5714,8 +5736,8 @@ export default {
             return jsonResponse(
               {
                 ...chInfo,
-                videos: extractVideosFromBrowse(data, originBase, chInfo, 48),
-                playlists: extractPlaylistsFromBrowse(data, originBase, chInfo, 40),
+                videos: extractVideosFromBrowse(data, originBase, chInfo, 120),
+                playlists: extractPlaylistsFromBrowse(data, originBase, chInfo, 120),
                 shorts: [],
                 live: [],
                 videosContinuation: extractContinuationToken(data),
@@ -5730,7 +5752,7 @@ export default {
             const data = await ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_SHORTS, context: WEB_CONTEXT }, effEnv, 4800);
             const chInfo = extractChannelHeaderInfo(data, cid, originBase);
             return jsonResponse(
-              { ...chInfo, shorts: extractShortsFromBrowse(data, originBase, chInfo, 40), shortsContinuation: extractContinuationToken(data) },
+              { ...chInfo, shorts: extractShortsFromBrowse(data, originBase, chInfo, 120), shortsContinuation: extractContinuationToken(data) },
               request,
               200,
               240
@@ -5740,7 +5762,7 @@ export default {
             const data = await ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_LIVE, context: WEB_CONTEXT }, effEnv, 4800);
             const chInfo = extractChannelHeaderInfo(data, cid, originBase);
             return jsonResponse(
-              { ...chInfo, live: extractVideosFromBrowse(data, originBase, chInfo, 40), liveContinuation: extractContinuationToken(data) },
+              { ...chInfo, live: extractVideosFromBrowse(data, originBase, chInfo, 120), liveContinuation: extractContinuationToken(data) },
               request,
               200,
               240
@@ -5749,8 +5771,20 @@ export default {
           if (tab === "playlists") {
             const data = await ytInnerTubeSmart("browse", { browseId: cid, params: PARAMS_PLAYLISTS, context: WEB_CONTEXT }, effEnv, 4800);
             const chInfo = extractChannelHeaderInfo(data, cid, originBase);
+            let playlists = extractPlaylistsFromBrowse(data, originBase, chInfo, 200);
+            let plCont = extractContinuationToken(data);
+            // Automatically fetch page 2 when page 1 returned a short initial batch (< 45 playlists) so channels with 50+ playlists feel complete immediately!
+            if (plCont && playlists.length < 45) {
+              try {
+                const page2 = await ytInnerTubeSmart("browse", { continuation: plCont, context: WEB_CONTEXT }, effEnv, 4200);
+                const seenPl = new Set(playlists.map((p) => p.playlistId));
+                const more = extractPlaylistsFromBrowse(page2, originBase, chInfo, 200).filter((p) => !seenPl.has(p.playlistId));
+                playlists = [...playlists, ...more];
+                plCont = extractContinuationToken(page2);
+              } catch {}
+            }
             return jsonResponse(
-              { ...chInfo, playlists: extractPlaylistsFromBrowse(data, originBase, chInfo, 48), playlistsContinuation: extractContinuationToken(data) },
+              { ...chInfo, playlists, playlistsContinuation: plCont },
               request,
               200,
               240
@@ -5780,7 +5814,7 @@ export default {
             }
           }
 
-          let videos = extractVideosFromBrowse(finalVidData, originBase, chInfo, 48);
+          let videos = extractVideosFromBrowse(finalVidData, originBase, chInfo, 120);
           let videosContinuation = extractContinuationToken(finalVidData);
 
           // SAFETY NET 1: If Videos tab yielded 0 (e.g. layout change), also scan the Channel Home tab (no params)!
@@ -5800,8 +5834,8 @@ export default {
             videos = [...videos].sort((a, b) => (b.views || 0) - (a.views || 0));
           }
 
-          const playlists = plData ? extractPlaylistsFromBrowse(plData, originBase, chInfo, 48) : [];
-          const shorts = shData ? extractShortsFromBrowse(shData, originBase, chInfo, 40) : [];
+          const playlists = plData ? extractPlaylistsFromBrowse(plData, originBase, chInfo, 200) : [];
+          const shorts = shData ? extractShortsFromBrowse(shData, originBase, chInfo, 120) : [];
 
           return jsonResponse(
             {
@@ -5854,7 +5888,7 @@ export default {
           )
         )
           .sort()
-          .slice(0, 12);
+          .slice(0, 24);
         if (!ids.length) return jsonResponse({ items: [] }, request, 200, 60);
         return cachedGet(request, ctx, 180, async () => {
           const allVids = [];
@@ -5862,7 +5896,7 @@ export default {
             const batch = ids.slice(i, i + 4);
             const settled = await Promise.all(batch.map((cid) => fetchChannelRssVideos(cid, originBase, null).catch(() => [])));
             for (const list of settled) {
-              for (const v of list.slice(0, 8)) allVids.push(v);
+              for (const v of list.slice(0, 15)) allVids.push(v);
             }
           }
           const seen = new Set();
@@ -5872,7 +5906,7 @@ export default {
             if (v?.videoId && !seen.has(v.videoId)) {
               seen.add(v.videoId);
               deduped.push(v);
-              if (deduped.length >= 60) break;
+              if (deduped.length >= 180) break;
             }
           }
           return jsonResponse({ items: deduped, source: "rss-batch" }, request, 200, 180);
@@ -5899,7 +5933,7 @@ export default {
 
           if (continuation) {
             const data = await ytInnerTubeSmart("browse", { continuation, context: WEB_CONTEXT }, effEnv, 4500);
-            const items = extractVideosFromBrowse(data, originBase, null, 100);
+            const items = extractVideosFromBrowse(data, originBase, null, 200);
             return jsonResponse(
               { playlistId: plId, title: "پلی‌لیست یوتیوب", channel: "", items, continuation: extractContinuationToken(data) },
               request,
@@ -5920,7 +5954,7 @@ export default {
                   ph?.title?.dynamicTextViewModel?.text?.content ||
                   "پلی‌لیست یوتیوب";
                 const ownerText = textOf(ph?.ownerText);
-                const items = extractVideosFromBrowse(data, originBase, { name: ownerText || "" }, 100);
+                const items = extractVideosFromBrowse(data, originBase, { name: ownerText || "" }, 200);
                 return items.length
                   ? { playlistId: plId, title, channel: ownerText || "", items, continuation: extractContinuationToken(data) }
                   : null;
