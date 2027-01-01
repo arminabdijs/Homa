@@ -2573,7 +2573,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         .finally(() => {
           if (!cancelled) setLoadingComments(false);
         });
-    }, watchStartedVid === vid ? 80 : 1300);
+    }, watchStartedVid === vid ? 80 : 350);
 
     return () => {
       cancelled = true;

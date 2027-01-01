@@ -83,6 +83,14 @@ test("fullscreen preserves foreground aspect ratio and never stretches the live 
   assert.ok(player.includes('canvas.getContext("2d", { alpha: true })'));
   assert.ok(player.includes("ctx.drawImage(media, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, width, height)"));
   assert.ok(player.includes("object-contain"));
+  assert.ok(player.includes('videoFitMode === "cover" ? "object-cover" : "object-contain"'));
+  assert.ok(player.includes("qualityLockEnabledRef.current"));
+  assert.ok(player.includes("hls.loadLevel = bestIdx"));
+  assert.ok(player.includes("hls.nextLevel = bestIdx"));
+  assert.ok(player.includes("FRAG_LOAD_TIMEOUT"));
+  assert.ok(player.includes("قفل کیفیت تصویر"));
+  assert.ok(player.includes("bg-black/[0.005]"));
+  assert.ok(!player.includes("bg-black/74 backdrop-blur-[5px]"));
   assert.ok(!player.includes("ctx.drawImage(media, 0, 0, width, height)"));
   assert.ok(!player.includes("object-fill"));
   assert.ok(!player.includes("z-[1] h-full w-full scale-110"));
@@ -183,4 +191,40 @@ test("a missing caption track does not override the user's enabled subtitle pref
   const missingTrackMessage = handler.indexOf("زیرنویس قابل دریافت پیدا نشد");
   assert.ok(missingTrackMessage > 0);
   assert.ok(!handler.slice(missingTrackMessage).includes("updateSubtitlesEnabled(false)"));
+});
+
+test("Top YouTube comments use Piped mirrors and preserve the original comment language", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.includes("/nextpage/comments/abcdefghijk")) {
+      return new Response(JSON.stringify({
+        disabled: false, comments: [{ author: "Mina", commentId: "c2", commentText: "سلام دنیا" }], nextpage: "",
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (target.includes("/comments/abcdefghijk")) {
+      return new Response(JSON.stringify({
+        disabled: false,
+        comments: [{
+          author: "Kana", commentId: "c1", commentText: "こんにちは、世界！",
+          commentedTime: "2 hours ago", likeCount: 7, thumbnail: "https://img.example/avatar.jpg",
+          hearted: false, pinned: false, verified: true,
+        }],
+        nextpage: "page-two-token",
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    throw new Error("Unexpected comments request: " + target);
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const first = await worker.fetch(new Request("https://homa.example/api/comments/abcdefghijk?sort=top"), {});
+  const firstJson = await first.json();
+  assert.equal(firstJson.comments[0].text, "こんにちは、世界！");
+  assert.equal(firstJson.comments[0].author, "Kana");
+  assert.equal(firstJson.continuation, "piped:page-two-token");
+
+  const second = await worker.fetch(new Request("https://homa.example/api/comments/abcdefghijk?sort=top&continuation=piped%3Apage-two-token"), {});
+  const secondJson = await second.json();
+  assert.equal(secondJson.comments[0].text, "سلام دنیا");
+  assert.equal(secondJson.continuation, "");
 });
