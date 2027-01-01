@@ -1928,7 +1928,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     setNavIdx(nextIdx);
     if (usePlannerStore.getState().route === "youtube") {
       try {
-        const nextHash = buildYouTubeHash(entry.page, entry.watchItem?.videoId || undefined, entry.channelId);
+        const nextHash = buildYouTubeHash(entry.page, entry.watchItem?.videoId || undefined, entry.channelId || undefined);
         window.history.pushState({ sbYtNavIdx: nextIdx, sbYtNavId: nextSnap.id }, "", nextHash);
       } catch {}
     }
