@@ -2592,7 +2592,7 @@ export async function fetchYouTubeComments(
       else if (tok && sort === "top") params.set("token", tok);
       const d = await fetchJsonTimeout<{ comments?: YouTubeComment[]; disabled?: boolean; continuation?: string }>(
         `${proxy}/api/comments/${encodeURIComponent(videoId)}?${params.toString()}`,
-        6000
+        11000
       );
       if (Array.isArray(d?.comments)) {
         const out = { comments: d.comments, disabled: Boolean(d.disabled), continuation: d.continuation || "" };
