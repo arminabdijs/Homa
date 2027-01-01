@@ -3046,13 +3046,32 @@ export async function resolveYouTubePlayable(
     })());
   }
 
+  const workerMediaHostSuffixes = [
+    "googlevideo.com", "ytimg.com", "ggpht.com", "googleusercontent.com", "youtube.com",
+    "kavin.rocks", "adminforge.de", "r4fo.com", "private.coffee", "nadeko.net",
+    "yewtu.be", "nerdvpn.de", "perennialte.ch", "leptons.xyz", "melmac.space",
+    "perditum.com", "f5.si", "ducks.party",
+  ];
+  const canProxyPipedMedia = (rawUrl: string): boolean => {
+    try {
+      const parsed = new URL(rawUrl);
+      return parsed.protocol === "https:" &&
+        workerMediaHostSuffixes.some((suffix) =>
+          parsed.hostname === suffix || parsed.hostname.endsWith(`.${suffix}`)
+        );
+    } catch {
+      return false;
+    }
+  };
   const wrapPipedMediaUrl = (rawUrl?: string): string | undefined => {
     if (!rawUrl) return undefined;
-    return proxy ? `${proxy}/api/media?url=${encodeURIComponent(rawUrl)}` : rawUrl;
+    return proxy && canProxyPipedMedia(rawUrl)
+      ? `${proxy}/api/media?url=${encodeURIComponent(rawUrl)}`
+      : rawUrl;
   };
   const wrapPipedHlsUrl = (rawUrl?: string): string | undefined => {
     if (!rawUrl) return undefined;
-    return proxy
+    return proxy && canProxyPipedMedia(rawUrl)
       ? `${proxy}/api/hls?url=${encodeURIComponent(rawUrl)}&targetH=720`
       : rawUrl;
   };
