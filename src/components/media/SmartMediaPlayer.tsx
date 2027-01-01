@@ -1728,7 +1728,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
 
-    if (preResolvedStream && preResolvedStream.videoId === vid && reloadTick === 0 && relayRetryTick === 0) {
+    if (
+      preResolvedStream &&
+      preResolvedStream.videoId === vid &&
+      Boolean(preResolvedStream.videoUrl || preResolvedStream.audioUrl || preResolvedStream.hlsUrl) &&
+      reloadTick === 0 &&
+      relayRetryTick === 0
+    ) {
       setYtStream(preResolvedStream);
       if (preResolvedStream.subtitles?.length) {
         setSubtitleTracks(preResolvedStream.subtitles);
