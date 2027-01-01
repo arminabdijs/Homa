@@ -257,7 +257,8 @@ let _lastRandomLabels: string[] = [];
 
 export async function buildRandomDiscoveryFeed(
   region: string,
-  userProxyUrl?: string
+  userProxyUrl?: string,
+  bypassCache = false
 ): Promise<{ items: YouTubeVideoCard[]; pickedTopics: string[] }> {
   const prevSet = new Set(_lastRandomLabels);
   const freshPool = CURATED_INTEREST_TOPICS.filter((t) => !prevSet.has(t.label));
@@ -267,9 +268,9 @@ export async function buildRandomDiscoveryFeed(
 
   // Strictly 3 parallel calls (2 random topics + Trending) so browser/worker connections never saturate!
   const [trendRes, ...topicRes] = await Promise.all([
-    fetchTrendingVideos(region, userProxyUrl).catch(() => ({ items: [] as YouTubeVideoCard[] })),
+    fetchTrendingVideos(region, userProxyUrl, undefined, bypassCache).catch(() => ({ items: [] as YouTubeVideoCard[] })),
     ...chosen.map((t) =>
-      searchYouTubeFull(t.query, "videos", userProxyUrl)
+      searchYouTubeFull(t.query, "videos", userProxyUrl, { bypassCache })
         .then((r) => r.items.slice(0, 14))
         .catch(() => [] as YouTubeVideoCard[])
     ),
@@ -296,7 +297,7 @@ export async function buildRandomDiscoveryFeed(
   // Safety fallback if first wave returned empty (transient network blip)
   if (mixed.length === 0) {
     const fallbackTopic = shuffleArray(CURATED_INTEREST_TOPICS)[0];
-    const fb = await searchYouTubeFull(fallbackTopic?.query || "popular tech music documentary 2026", "videos", userProxyUrl)
+    const fb = await searchYouTubeFull(fallbackTopic?.query || "popular tech music documentary 2026", "videos", userProxyUrl, { bypassCache })
       .then((r) => r.items)
       .catch(() => [] as YouTubeVideoCard[]);
     for (const v of fb) {
@@ -409,7 +410,8 @@ export async function fetchMoreRandomVideos(
 export async function buildUniversalForYouWithMixes(
   input: UniversalTasteInput,
   region: string,
-  userProxyUrl?: string
+  userProxyUrl?: string,
+  bypassCache = false
 ): Promise<{ items: YouTubeVideoCard[]; mixes: YouTubePlaylistCard[] }> {
   // Deterministic sorted top-3 subs & top-2 queries -> 100% Cloudflare RAM/Edge Cache HIT (~30ms)!
   const subIds = input.subscriptions
@@ -421,10 +423,10 @@ export async function buildUniversalForYouWithMixes(
     .map((q) => q.query)
     .sort();
 
-  const turboRes = await fetchTurboHomeFeed(subIds, queryStrings, region, userProxyUrl);
+  const turboRes = await fetchTurboHomeFeed(subIds, queryStrings, region, userProxyUrl, bypassCache);
   if (turboRes.items.length >= 8) return { ...turboRes, items: sortVideosNewestFirst(turboRes.items) };
 
-  const tr = await fetchTrendingVideos(region, userProxyUrl).catch(() => ({ items: [] as YouTubeVideoCard[] }));
+  const tr = await fetchTrendingVideos(region, userProxyUrl, undefined, bypassCache).catch(() => ({ items: [] as YouTubeVideoCard[] }));
   const seen = new Set(turboRes.items.map((x) => x.videoId));
   const merged = [...turboRes.items];
   for (const v of tr.items) {
