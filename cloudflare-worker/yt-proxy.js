@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker v7.39.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
+ * Cloudflare Worker v7.40.0 — High-Speed Multi-Tenant YouTube Relay & Cloud Sync
  * Built for 1,000,000+ users:
  *  - ZERO shared cookies (100% per-user privacy & zero account ban risk)
  *  - ZERO CORS preflights on all public GET routes + 24h Access-Control-Max-Age
@@ -1994,7 +1994,28 @@ function parseYouTubeXmlToCues(xml) {
 }
 
 function parseTranscriptResponseCues(trData) {
-  const segNodes = collectRenderers(trData, ["transcriptSegmentRenderer", "transcriptCueRenderer", "transcriptSegmentViewModel"]);
+  const wanted = new Set(["transcriptSegmentRenderer", "transcriptCueRenderer", "transcriptSegmentViewModel"]);
+  const segNodes = [];
+  const stack = [trData];
+  let steps = 0;
+  while (stack.length && steps < 1500000) {
+    steps++;
+    const node = stack.pop();
+    if (!node || typeof node !== "object") continue;
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) stack.push(node[i]);
+      continue;
+    }
+    const keys = Object.keys(node);
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const k = keys[i];
+      if (k === "trackingParams" || k === "accessibility" || k === "loggingDirectives" || k === "responseContext") continue;
+      const v = node[k];
+      if (!v || typeof v !== "object") continue;
+      if (wanted.has(k)) segNodes.push({ type: k, data: v });
+      else stack.push(v);
+    }
+  }
   const cues = [];
   for (const n of segNodes) {
     const d = n.data;
@@ -2471,7 +2492,7 @@ async function fetchFreshClientSubtitleCues(vid, preferredSrcLang, tlang, diag =
     const uJson = new URL(rawUrl);
     uJson.searchParams.set("fmt", "json3");
     uJson.searchParams.delete("tlang");
-    let res = await fetchWithTimeout(uJson.toString(), { headers: hdrs }, 1900);
+    let res = await fetchWithTimeout(uJson.toString(), { headers: hdrs }, 3800);
     let txt = res.ok ? await res.text() : "";
     let parsed = parseTimedTextPayloadRaw(txt);
     if (parsed.cues.length > 0 || parsed.musicOnly) {
@@ -2483,7 +2504,7 @@ async function fetchFreshClientSubtitleCues(vid, preferredSrcLang, tlang, diag =
     const uXml = new URL(rawUrl);
     uXml.searchParams.set("fmt", "srv3");
     uXml.searchParams.delete("tlang");
-    res = await fetchWithTimeout(uXml.toString(), { headers: hdrs }, 2400);
+    res = await fetchWithTimeout(uXml.toString(), { headers: hdrs }, 3800);
     txt = res.ok ? await res.text() : "";
     if (!txt) {
       res = await fetchWithTimeout(rawUrl, { headers: hdrs }, 2200);
@@ -4264,8 +4285,8 @@ export default {
         return jsonResponse(
           {
             ok: true,
-            version: "7.39.0",
-            engine: "bordar-subs-unstoppable-v7.39.0",
+            version: "7.40.0",
+            engine: "bordar-subs-unstoppable-v7.40.0",
             hasCloudKV: Boolean(env?.SB_KV),
             hasArena: Boolean(env?.SB_KV),
             hasCobaltBridge: Boolean(env?.COBALT_API_URL),
@@ -5467,7 +5488,7 @@ export default {
         let engineUsed = "none";
 
         // ---------------- PHASE A: BALANCED 4-STAGE EXTRACTION (9.5s BUDGET, <= 3 SOCKETS/WAVE!) ----------------
-        const extractDeadline = Date.now() + 7600;
+        const extractDeadline = Date.now() + 11000;
         const hasBudget = (minMs = 900) => Date.now() + minMs < extractDeadline;
         const trDiag = diagOut ? (diagOut.trDiag = {}) : null;
 
@@ -5475,13 +5496,13 @@ export default {
         if (rawTarget && isYtTimedText) {
           const pubLang = srcLang || "en";
           const s1Jobs = [
-            fetchTimedText(rawTarget, "json3", false, 1800, false).then((txt) => {
+            fetchTimedText(rawTarget, "json3", false, 4500, false).then((txt) => {
               const p = parseTimedTextPayloadRaw(txt);
               if (p.musicOnly) sawMusicOnly = true;
               if (!p.cues.length) throw new Error("0 json3 cues");
               return { cues: p.cues, engine: "timedtext-json3" };
             }),
-            fetchTimedText(rawTarget, "srv3", false, 1800, false).then((txt) => {
+            fetchTimedText(rawTarget, "srv3", false, 4500, false).then((txt) => {
               const p = parseTimedTextPayloadRaw(txt);
               if (p.musicOnly) sawMusicOnly = true;
               if (!p.cues.length) throw new Error("0 srv3 cues");
@@ -5493,7 +5514,7 @@ export default {
               fetchWithTimeout(
                 `https://www.youtube.com/api/timedtext?v=${encodeURIComponent(vid)}&lang=${encodeURIComponent(pubLang)}&fmt=json3`,
                 { headers: webSubHeaders },
-                1800
+                4000
               ).then(async (res) => {
                 if (!res.ok) throw new Error("pub err");
                 const txt = await res.text();
@@ -5654,7 +5675,7 @@ export default {
         const pipeRes = await resolveSubtitlePipeline(firstRawUrl, vid, tl, firstCTag, diagBox);
         return jsonResponse(
           {
-            workerVersion: "7.39.0",
+            workerVersion: "7.40.0",
             videoId: vid,
             ms: Date.now() - t0,
             tracksCount: tracks.length,

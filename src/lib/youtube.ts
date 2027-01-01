@@ -1336,7 +1336,7 @@ export function buildSubtitleFetchUrl(
   try {
     const u = new URL(baseTrackUrl);
     if (u.pathname === "/api/subtitles") {
-      u.searchParams.set("sv", "5");
+      u.searchParams.set("sv", "6");
       if (!forNativeTrack) {
         // Return extracted cues in 0.4-2.5s (NEVER stall 11s translating 10-hour videos synchronously in Worker!)
         // SmartMediaPlayer translates the exact current playback position progressively to fluent Persian in ~0.5s!
@@ -1452,12 +1452,12 @@ export interface SubtitleFetchResult {
 
 export async function fetchSubtitleCuesWithMeta(vttUrl: string): Promise<SubtitleFetchResult> {
   if (!vttUrl) return { cues: [], status: "empty" };
-  const ck = `vtt19:${vttUrl}`;
+  const ck = `vtt20:${vttUrl}`;
   const cached = cacheGet<SubtitleFetchResult>(ck);
   if (cached && (cached.cues.length > 0 || cached.status === "music-only")) return cached;
   try {
     const ctrl = new AbortController();
-    const tid = window.setTimeout(() => ctrl.abort(), 6500);
+    const tid = window.setTimeout(() => ctrl.abort(), 13500);
     try {
       const res = await fetch(vttUrl, { signal: ctrl.signal });
       if (!res.ok) return { cues: [], status: "empty" };
@@ -1499,7 +1499,7 @@ export async function fetchDirectFallbackSubtitles(
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
   const freshParam = fresh ? `&fresh=1&r=${Date.now()}` : "";
-  return await fetchSubtitleCues(`${proxy}/api/subtitles?vid=${encodeURIComponent(videoId)}&sv=5&raw=1${freshParam}`);
+  return await fetchSubtitleCues(`${proxy}/api/subtitles?vid=${encodeURIComponent(videoId)}&sv=6&raw=1${freshParam}`);
 }
 
 function normalizeSubMarkerDigits(s: string): string {

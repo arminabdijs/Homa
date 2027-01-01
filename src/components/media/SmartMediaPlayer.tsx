@@ -1391,10 +1391,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         window.setTimeout(() => sendTrackFor("hi"), 350);
       }
     };
-    // NEVER remount the iframe (remounting kills playback & causes 20s reloads!). Activate cleanly in-place!
+    // Try lightweight in-place activation first; if `cc_load_policy=0` was used AND real video is already playing,
+    // cleanly switch to `cc_load_policy=1` at current timestamp so YouTube renders residential-IP captions reliably!
     applyLive();
-    window.setTimeout(applyLive, 650);
-    window.setTimeout(applyLive, 1800);
+    if (!forceNativeCaptions && hasRealVideoStartedRef.current && item.videoId) {
+      const safeSec = Math.max(0, Math.floor(curTimeRef.current || resumeStartRef.current || 0));
+      resumeStartRef.current = safeSec;
+      setForceNativeCaptions(true);
+      setYtBridgeReady(false);
+      setYtIframeLoaded(false);
+      setIframeEpoch((e) => e + 1);
+      return true;
+    }
+    window.setTimeout(applyLive, 700);
     return true;
   };
 
@@ -2578,32 +2587,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           hasRealVideoStartedRef.current = true;
           realVideoStartedAtRef.current = Date.now();
           setMediaPlaying(true);
-          const hasStickyAct = Boolean(
-            _sessionUserUnlockedAudio ||
-              (typeof navigator !== "undefined" && (navigator as Navigator & { userActivation?: { hasBeenActive?: boolean } }).userActivation?.hasBeenActive)
-          );
           const startedMutedViaFallback = Boolean(embedStartedMutedRef.current || autoplayMutedFallbackRef.current);
           if (startedMutedViaFallback && !muted) {
             autoplayMutedFallbackRef.current = true;
             setAutoplayMutedFallback(true);
-            // Attempt ONE automatic Silent-to-Sound upgrade 350ms after playback confirms if user has interacted with the page!
-            // If browser allows sound, unmutes seamlessly; if browser pauses it (`st===2`), early-pause guard immediately resumes muted!
-            if (hasStickyAct && !autoUnmuteAttemptedRef.current) {
-              autoUnmuteAttemptedRef.current = true;
-              window.setTimeout(() => {
-                if (!standbyRef.current && hasRealVideoStartedRef.current && stateRef.current === 1 && !muted && autoplayMutedFallbackRef.current) {
-                  sendYtCommand("unMute");
-                  sendYtCommand("setVolume", [Math.round((mpVolume || 0.85) * 100)]);
-                  window.setTimeout(() => {
-                    if (stateRef.current === 1 && !muted) {
-                      embedStartedMutedRef.current = false;
-                      autoplayMutedFallbackRef.current = false;
-                      setAutoplayMutedFallback(false);
-                    }
-                  }, 420);
-                }
-              }, 350);
-            }
           } else {
             autoplayMutedFallbackRef.current = false;
             setAutoplayMutedFallback(false);
@@ -3536,10 +3523,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setReloadTick((t) => t + 1);
   }, [reloadNonce]);
 
-  // 100% Guaranteed Unmuted-First + Zero-Stall Autoplay Watchdog:
-  // - Tries UNMUTED autoplay first (0ms URL + 900ms nudge)
-  // - If browser strictly blocks unmuted autoplay (leaving YouTube in `-1`, `5`, or `2`), switches cleanly to muted autoplay
-  //   at 2.1s (+ optional 1x `autoplay=1&mute=1` reload at 3.8s) so playback NEVER stalls on `اتصال به سرور ویدیو طولانی شد`!
+  // Calm, Fast, Unmuted-First Autoplay Watchdog:
+  // - NEVER interrupts, mutes, or remounts a loading/seeking iframe (`state === -1` or `3`)!
+  // - Sends clean UNMUTED `playVideo` nudges so playback starts fast WITH FULL SOUND.
+  // - Only falls back to muted autoplay if browser EXPLICITLY rejects unmuted playback (`st === 5` or `st === 2`)
+  //   with zero prior user interaction (e.g. cold F5 reload).
   useEffect(() => {
     if (standby || !useOfficialEmbed || !ytIframeLoaded || hasRealVideoStarted || isAdPlaying || embedErrorCode !== null || pipActive || relayBypassing || loading || altEmbedMirrorIdx >= 0) {
       setStalledBlackScreen(false);
@@ -3555,7 +3543,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         if (!hasRealVideoStartedRef.current && !adActiveRef.current && !ytBridgeReadyRef.current && stateRef.current !== 1) {
           setStalledBlackScreen(true);
         }
-      }, 22000);
+      }, 24000);
       return () => {
         if (stallTimerRef.current) {
           window.clearTimeout(stallTimerRef.current);
@@ -3564,42 +3552,38 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       };
     }
 
-    // Stage 1 (t=850ms): Unmuted autoplay nudge if still idle (`-1`/`5`/`2`)
+    // Stage 1 (t=1200ms): Clean UNMUTED play nudge if still idle (`-1`/`5`/`2`)
     const nudgeId = window.setTimeout(() => {
       const recentlyProgressed = Date.now() - lastMediaProgressAtRef.current < 3000;
       if (!standbyRef.current && !userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && !recentlyProgressed && (stateRef.current === -1 || stateRef.current === 5 || stateRef.current === 2)) {
         triggerStaggeredMutedAutoplay();
 
-        // Stage 2 (t=+1350ms -> 2.2s total): If STILL `-1`/`5`/`2` (browser blocked unmuted autoplay!),
-        // immediately start via guaranteed muted autoplay (NEVER wait 26s for stall screen!)
+        // Stage 2 (t=+2400ms -> 3.6s): ONLY if browser EXPLICITLY stayed in CUED (5) or PAUSED (2) with zero user gesture!
         if (startupTapTimerRef.current) window.clearTimeout(startupTapTimerRef.current);
         startupTapTimerRef.current = window.setTimeout(() => {
           startupTapTimerRef.current = null;
-          const stillActive = Date.now() - lastMediaProgressAtRef.current < 3000;
-          if (!standbyRef.current && !userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && !stillActive && stateRef.current !== 1 && stateRef.current !== 3) {
-            embedStartedMutedRef.current = true;
-            if (!muted) {
+          const stillActive = Date.now() - lastMediaProgressAtRef.current < 3500;
+          const explicitlyBlocked = stateRef.current === 5 || stateRef.current === 2;
+          if (!standbyRef.current && !userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && !stillActive && explicitlyBlocked) {
+            if (!_sessionUserUnlockedAudio && !muted) {
+              embedStartedMutedRef.current = true;
               autoplayMutedFallbackRef.current = true;
               setAutoplayMutedFallback(true);
-            }
-            sendYtCommand("mute");
-            sendYtCommand("playVideo");
-
-            // Stage 2B (t=+1600ms -> 3.8s total): If still idle, 1x URL-level `autoplay=1&mute=1` reload!
-            startupTapTimerRef.current = window.setTimeout(() => {
-              startupTapTimerRef.current = null;
-              if (!standbyRef.current && !userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3 && !mutedReloadTriedRef.current) {
-                mutedReloadTriedRef.current = true;
-                setForceMutedEmbed(true);
-                setIframeEpoch((e) => e + 1);
+              sendYtCommand("mute");
+              sendYtCommand("playVideo");
+            } else {
+              if (!muted) {
+                sendYtCommand("unMute");
+                sendYtCommand("setVolume", [Math.round((mpVolume || 0.85) * 100)]);
               }
-            }, 1600);
+              sendYtCommand("playVideo");
+            }
           }
-        }, 1350);
+        }, 2400);
       }
-    }, 850);
+    }, 1200);
 
-    // Stage 3: Gentle periodic nudge while waiting for slow network
+    // Stage 3: Gentle periodic UNMUTED nudge (never forces mute on slow `-1` seeking!)
     let retryTicks = 0;
     const autoNudgeLoop = window.setInterval(() => {
       if (standbyRef.current || userExplicitlyPausedRef.current || hasRealVideoStartedRef.current || adActiveRef.current || ++retryTicks > 5) {
@@ -3615,14 +3599,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
         sendYtCommand("playVideo");
       }
-    }, 2400);
+    }, 3000);
 
     stallTimerRef.current = window.setTimeout(() => {
       const recentlyProgressed = Date.now() - lastMediaProgressAtRef.current < 5000;
       if (!standbyRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && !recentlyProgressed && stateRef.current !== 1 && stateRef.current !== 3) {
         setStalledBlackScreen(true);
       }
-    }, 24000);
+    }, 26000);
 
     return () => {
       window.clearTimeout(nudgeId);
@@ -3863,6 +3847,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
     const safeResumeSec = Math.max(0, Math.floor(lastMainTimeRef.current || resumeStartRef.current || 0));
     resumeStartRef.current = safeResumeSec;
+    _sessionUserUnlockedAudio = true;
+    userUnlockedAudioRef.current = true;
+    embedStartedMutedRef.current = Boolean(muted);
+    autoplayMutedFallbackRef.current = false;
+    setAutoplayMutedFallback(false);
+    setForceMutedEmbed(false);
+    mutedReloadTriedRef.current = false;
     adActiveRef.current = false;
     setIsAdPlaying(false);
     setIsAdPaused(false);
@@ -4665,8 +4656,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         height: "min(100cqh, calc(100cqw * 9 / 16))",
       };
     }
+    // Virtual 1280x720 HD Viewport Scaling on Desktop Watch Box:
+    // YouTube's Embed ABR caps 740x416 boxes to 360p/480p; rendering a scaled 1280x720 box makes YouTube serve crisp 720p HD!
+    if (!isMobileTouchDevice && !adSkipInteractive && sw >= 540 && sw < 1280 && sh > 0) {
+      const sx = sw / 1280;
+      const sy = sh / 720;
+      return {
+        position: "absolute",
+        left: "50%",
+        top: "50%",
+        width: "1280px",
+        height: "720px",
+        transform: `translate(-50%, -50%) scale(${sx.toFixed(5)}, ${sy.toFixed(5)})`,
+        transformOrigin: "center center",
+      };
+    }
     return { position: "relative", width: "100%", height: "100%" };
-  }, [floatingPip, effectiveFullscreen, theaterMode, fsFillMode, stageSize.w, stageSize.h]);
+  }, [floatingPip, effectiveFullscreen, theaterMode, fsFillMode, stageSize.w, stageSize.h, isMobileTouchDevice, adSkipInteractive]);
 
   const ccAnyActive = subtitlesEnabled;
 
@@ -5287,7 +5293,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                         pointerEvents: "auto",
                         opacity: showEmbedPauseShield || autoNextCountdown !== null || (isAdPaused && isAdPlaying) ? 0 : 1,
                       }
-                    : nativeCaptionFallback
+                    : nativeCaptionFallback && forceNativeCaptions
                     ? {
                         position: "absolute",
                         inset: 0,
