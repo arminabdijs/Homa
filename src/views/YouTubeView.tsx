@@ -2520,7 +2520,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     if (watchMetaFetchedKeyRef.current === reqKey) return;
     let cancelled = false;
     const metaAlreadyWarm = hasCachedWatchDetails(vid, data.settings.ytProxyUrl);
-    const delayMs = metaAlreadyWarm || watchStartedVid === vid ? 0 : 850;
+    const delayMs = metaAlreadyWarm || watchStartedVid === vid ? 0 : 160;
     const metaDelayId = window.setTimeout(() => {
       if (cancelled) return;
       watchMetaFetchedKeyRef.current = reqKey;
@@ -2546,15 +2546,22 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     };
   }, [page, watchItem?.videoId, watchRefreshNonce, data.settings.ytProxyUrl, watchStartedVid]);
 
-  // Fast Comments Effect: waits briefly for watchMeta.commentsToken (saves a full InnerTube round-trip!)
-  // and yields initial 180ms bandwidth to the video player so playback starts immediately.
+  // Comments must not wait for the slower watch-metadata request. A short
+  // one-shot delay gives the metadata token a chance to arrive, but never blocks
+  // comments for the full Worker timeout.
   const preCommentsToken = watchMeta?.videoId === watchItem?.videoId ? watchMeta?.commentsToken || "" : "";
+  const commentsRequestedKeyRef = useRef("");
 
   useEffect(() => {
     const vid = watchItem?.videoId;
-    if (page !== "watch" || !vid) return;
-    // Wait up to 220ms if watchMeta is still loading so we can reuse its commentsToken
-    if (commentsSort === "top" && loadingWatchMeta && !preCommentsToken) return;
+    if (page !== "watch" || !vid) {
+      commentsRequestedKeyRef.current = "";
+      return;
+    }
+
+    const requestKey = `${vid}|${watchRefreshNonce}|${commentsSort}`;
+    if (commentsRequestedKeyRef.current === requestKey) return;
+    commentsRequestedKeyRef.current = requestKey;
 
     let cancelled = false;
     setLoadingComments(true);
@@ -2562,8 +2569,9 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     setCommentsDisabled(false);
     setCommentsContinuation("");
 
+    const tokenForThisRequest = preCommentsToken;
     const tid = window.setTimeout(() => {
-      fetchYouTubeComments(vid, data.settings.ytProxyUrl, "", commentsSort, preCommentsToken, watchRefreshNonce > 0)
+      fetchYouTubeComments(vid, data.settings.ytProxyUrl, "", commentsSort, tokenForThisRequest, watchRefreshNonce > 0)
         .then((res) => {
           if (cancelled) return;
           setComments(res.comments);
@@ -2573,13 +2581,13 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         .finally(() => {
           if (!cancelled) setLoadingComments(false);
         });
-    }, watchStartedVid === vid ? 80 : 350);
+    }, watchStartedVid === vid ? 70 : 180);
 
     return () => {
       cancelled = true;
       window.clearTimeout(tid);
     };
-  }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, preCommentsToken, loadingWatchMeta, data.settings.ytProxyUrl, watchStartedVid]);
+  }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, data.settings.ytProxyUrl, watchStartedVid]);
 
   // Complete Global Newest-to-Oldest Subscriptions Feed across ALL subscribed channels!
   // - Wave 1 (first 24 channels) paints in ~250ms so user sees newest videos immediately

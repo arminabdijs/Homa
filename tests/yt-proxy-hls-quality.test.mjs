@@ -1,3 +1,18 @@
+test("browser comment recovery preserves original language when Worker returns empty", async () => {
+  const source = await readFile(
+    new URL("../src/lib/youtube.ts", import.meta.url),
+    "utf8",
+  );
+  const fn = source.slice(
+    source.indexOf("export async function fetchYouTubeComments("),
+    source.indexOf("export async function fetchYouTubeCommentReplies("),
+  );
+  assert.match(fn, /Public Piped mirrors and the configured Worker race each other/);
+  assert.match(fn, /PUBLIC_PIPED_INSTANCES\.slice\(0, 4\)/);
+  assert.match(fn, /String\(c\.commentText \?\? c\.text \?\? ""\)\.trim\(\)/);
+  assert.doesNotMatch(fn, /translateSingleBatchHybrid|translateSubtitleCuesProgressively/);
+});
+
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -83,10 +98,18 @@ test("fullscreen preserves foreground aspect ratio and never stretches the live 
   assert.ok(player.includes('canvas.getContext("2d", { alpha: true })'));
   assert.ok(player.includes("ctx.drawImage(media, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, width, height)"));
   assert.ok(player.includes("object-contain"));
+  assert.ok(player.includes("onClick={toggleVideoFitMode}"));
+  assert.ok(player.indexOf("onClick={handleInstantPiP}") < player.indexOf("onClick={toggleVideoFitMode}"));
   assert.ok(player.includes('videoFitMode === "cover" ? "object-cover" : "object-contain"'));
   assert.ok(player.includes("qualityLockEnabledRef.current"));
   assert.ok(player.includes("hls.loadLevel = bestIdx"));
   assert.ok(player.includes("hls.nextLevel = bestIdx"));
+  assert.ok(player.includes("hls.currentLevel = bestIdx"));
+  assert.ok(player.includes("hls.currentLevel = pinnedLevel"));
+  assert.ok(player.includes("const hasPlayable = mpAudioOnly"));
+  assert.ok(player.includes("Minimal pause dim only"));
+  assert.ok(player.includes("bg-black/[0.005]"));
+  assert.ok(!player.includes("bg-[#07080c]/72 backdrop-blur-[4px]"));
   assert.ok(player.includes("FRAG_LOAD_TIMEOUT"));
   assert.ok(player.includes("قفل کیفیت تصویر"));
   assert.ok(player.includes("bg-black/[0.005]"));
@@ -159,7 +182,7 @@ test("YouTube data loaders continue to public providers when Worker data is empt
   assert.match(trending, /PUBLIC_INVIDIOUS_INSTANCES\.slice\(0, 3\)/);
   assert.match(search, /PUBLIC_PIPED_INSTANCES\.slice\(0, 4\)/);
   assert.match(channel, /PUBLIC_PIPED_INSTANCES\.slice\(0, 3\)/);
-  assert.match(streams, /PUBLIC_PIPED_INSTANCES\.slice\(0, 2\)/);
+  assert.match(streams, /PUBLIC_PIPED_INSTANCES\.slice\(0, 4\)/);
 });
 
 test("subscription feeds are not capped at 144 channels and refresh every batch", async () => {
@@ -227,4 +250,50 @@ test("Top YouTube comments use Piped mirrors and preserve the original comment l
   const secondJson = await second.json();
   assert.equal(secondJson.comments[0].text, "سلام دنیا");
   assert.equal(secondJson.continuation, "");
+});
+
+
+test("playback and comments race the Worker with direct Piped recovery", async () => {
+  const youtube = await readFile(
+    new URL("../src/lib/youtube.ts", import.meta.url),
+    "utf8",
+  );
+  const streams = youtube.slice(
+    youtube.indexOf("export async function resolveYouTubePlayable("),
+    youtube.indexOf("export interface SubscriptionUpdateSummary"),
+  );
+  const comments = youtube.slice(
+    youtube.indexOf("export async function fetchYouTubeComments("),
+    youtube.indexOf("export async function fetchYouTubeCommentReplies("),
+  );
+  const trending = youtube.slice(
+    youtube.indexOf("export async function fetchTrendingVideos("),
+    youtube.indexOf("/* =========================================================================\n   2. LIVE AUTOCOMPLETE"),
+  );
+  const search = youtube.slice(
+    youtube.indexOf("export async function searchYouTubeFull("),
+    youtube.indexOf("export async function searchYouTube("),
+  );
+  const channel = youtube.slice(
+    youtube.indexOf("export async function fetchYouTubeChannel("),
+    youtube.indexOf("export async function fetchYouTubePlaylistItems("),
+  );
+  assert.match(streams, /Start the Worker and public Piped recovery at the same time/);
+  assert.match(streams, /Promise\.any\(candidates\)/);
+  assert.match(streams, /6500/);
+  assert.match(streams, /4000/);
+  assert.match(streams, /wrapPipedMediaUrl/);
+  assert.match(streams, /wrapPipedHlsUrl/);
+  assert.match(streams, /workerMediaHostSuffixes/);
+  assert.ok(streams.includes("const hasPreferredQuality = (d?.qualities || []).some"));
+  assert.ok(streams.includes("Boolean(d?.hlsUrl || hasPreferredQuality || (!d?.qualities?.length && d?.videoUrl))"));
+  assert.match(comments, /Public Piped mirrors and the configured Worker race each other/);
+  assert.match(comments, /Promise\.any\(tasks\)/);
+  assert.match(comments, /Never send a Piped continuation token to the Worker/);
+  assert.ok(streams.includes("const preferredMuxed = muxedVideos.find"));
+  assert.ok(streams.includes("!hlsUrl && !preferredMuxed"));
+  assert.ok(trending.includes("cont ? [] : PUBLIC_PIPED_INSTANCES"));
+  assert.ok(trending.includes("cont ? [] : PUBLIC_INVIDIOUS_INSTANCES"));
+  assert.ok(search.includes('canUsePipedSearchFallback = !continuation && sort === "relevance"'));
+  assert.ok(channel.includes('tab === "videos" || tab === "all"'));
 });
