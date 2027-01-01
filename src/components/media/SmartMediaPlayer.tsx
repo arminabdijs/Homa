@@ -1787,7 +1787,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     resolveYouTubePlayable(vid, item.playlistId, "proxy", ytProxyUrl, reloadTick > 0 || relayRetryTick > 0, false)
       .then((resolved) => {
         if (cancelled) return;
-        const hasPlayable = Boolean(resolved.videoUrl || resolved.audioUrl || resolved.hlsUrl);
+        const hasPlayable = mpAudioOnly
+          ? Boolean(resolved.audioUrl || resolved.videoUrl || resolved.hlsUrl)
+          : Boolean(resolved.videoUrl || resolved.hlsUrl);
         setRelayBypassing(false);
         if (!hasPlayable) {
           setRelayBypassing(false);
@@ -3183,6 +3185,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               if (!cancelled && hlsRef.current === hls && qualityLockEnabledRef.current) {
                 hls.loadLevel = pinnedLevel;
                 hls.nextLevel = pinnedLevel;
+                hls.currentLevel = pinnedLevel;
               }
             }, 0);
           }
@@ -3209,6 +3212,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         hls.loadSource(lockedHlsUrl);
         hls.attachMedia(videoEl);
       } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
+        if (qualityLockEnabledRef.current) {
+          const nativePreferred = pickBestQuality720(ytStream?.qualities || []);
+          if (nativePreferred?.url) {
+            setPreferHls(false);
+            setSelectedQualityUrl(nativePreferred.url);
+            return;
+          }
+        }
         videoEl.src = lockedHlsUrl;
         if (resumeStartRef.current > 2) {
           const onMeta = () => {
