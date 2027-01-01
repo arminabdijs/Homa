@@ -105,6 +105,8 @@ test("fullscreen preserves foreground aspect ratio and never stretches the live 
   assert.ok(player.includes("hls.loadLevel = bestIdx"));
   assert.ok(player.includes("hls.nextLevel = bestIdx"));
   assert.ok(player.includes("hls.currentLevel = bestIdx"));
+  assert.ok(player.includes("hls.currentLevel = pinnedLevel"));
+  assert.ok(player.includes("const hasPlayable = mpAudioOnly"));
   assert.ok(player.includes("Minimal pause dim only"));
   assert.ok(player.includes("bg-black/[0.005]"));
   assert.ok(!player.includes("bg-[#07080c]/72 backdrop-blur-[4px]"));
@@ -248,4 +250,28 @@ test("Top YouTube comments use Piped mirrors and preserve the original comment l
   const secondJson = await second.json();
   assert.equal(secondJson.comments[0].text, "سلام دنیا");
   assert.equal(secondJson.continuation, "");
+});
+
+
+test("playback and comments race the Worker with direct Piped recovery", async () => {
+  const youtube = await readFile(
+    new URL("../src/lib/youtube.ts", import.meta.url),
+    "utf8",
+  );
+  const streams = youtube.slice(
+    youtube.indexOf("export async function resolveYouTubePlayable("),
+    youtube.indexOf("export interface SubscriptionUpdateSummary"),
+  );
+  const comments = youtube.slice(
+    youtube.indexOf("export async function fetchYouTubeComments("),
+    youtube.indexOf("export async function fetchYouTubeCommentReplies("),
+  );
+  assert.match(streams, /Start the Worker and public Piped recovery at the same time/);
+  assert.match(streams, /Promise\.any\(candidates\)/);
+  assert.match(streams, /6500/);
+  assert.match(streams, /4000/);
+  assert.match(streams, /preferAudioOnly \? Boolean\(d\?\.audioUrl \|\| d\?\.videoUrl \|\| d\?\.hlsUrl\) : Boolean\(d\?\.videoUrl \|\| d\?\.hlsUrl\)/);
+  assert.match(comments, /Public Piped mirrors and the configured Worker race each other/);
+  assert.match(comments, /Promise\.any\(tasks\)/);
+  assert.match(comments, /Never send a Piped continuation token to the Worker/);
 });
