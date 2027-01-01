@@ -137,11 +137,7 @@ function loadSavedSubColor(): SubtitleColor {
 }
 
 function loadSavedSubTranslateLang(): string {
-  try {
-    const v = localStorage.getItem(SUB_TLANG_KEY);
-    // Always default to Persian ("fa") unless the user explicitly changed it!
-    if (v && v.trim()) return v.trim();
-  } catch {}
+  try { localStorage.setItem(SUB_TLANG_KEY, "fa"); } catch {}
   return "fa";
 }
 
@@ -741,6 +737,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const hudTimerRef = useRef<number | null>(null);
   const clickTimerRef = useRef<number | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const ambientCanvasRef = useRef<HTMLCanvasElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const hlsRef = useRef<HlsType | null>(null);
   const ytIframeRef = useRef<HTMLIFrameElement>(null);
@@ -892,11 +889,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth < 640 : false
   );
-  // Keep the source aspect ratio in fullscreen. Fill unused canvas with a blurred
-  // poster or black; never stretch or crop the actual video.
-  const [fsFillMode, setFsFillMode] = useState<"ambient" | "black">(() => {
-    try { return localStorage.getItem("sb_yt_fs_fill_v6") === "black" ? "black" : "ambient"; } catch { return "ambient"; }
-  });
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const lastPointerTypeRef = useRef<string>("mouse");
   const lastTouchAtRef = useRef<number>(0);
@@ -1067,15 +1059,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const rawLocalSubCuesRef = useRef<{ vid: string; cues: SubtitleCue[]; code?: string } | null>(null);
   const subTransJobIdRef = useRef(0);
 
-  const updateSubtitlesEnabled = (next: boolean) => {
-    setSubtitlesEnabled(next);
-    try { localStorage.setItem(SUB_ENABLED_KEY, next ? "1" : "0"); } catch {}
+  // Persian captions are permanently enabled; UI actions cannot turn them off.
+  const updateSubtitlesEnabled = (_next: boolean) => {
+    setSubtitlesEnabled(true);
+    try { localStorage.setItem(SUB_ENABLED_KEY, "1"); } catch {}
     killYtNativeCaptions();
   };
 
-  const updateTranslateLang = (lang: string) => {
-    setTranslateLang(lang);
-    try { localStorage.setItem(SUB_TLANG_KEY, lang); } catch {}
+  // Lock the translation target to Persian, including legacy saved preferences.
+  const updateTranslateLang = (_lang: string) => {
+    setTranslateLang("fa");
+    try { localStorage.setItem(SUB_TLANG_KEY, "fa"); } catch {}
   };
 
   const updateSubtitleSize = (sz: SubtitleSize) => {
@@ -3305,15 +3299,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const effectiveFullscreen = isFullscreen || pseudoFullscreen;
   const forceLandscapeCss = effectiveFullscreen && isPortraitViewport;
 
-  const toggleFsFillMode = () => {
-    setFsFillMode((prev) => {
-      const next = prev === "ambient" ? "black" : "ambient";
-      try { localStorage.setItem("sb_yt_fs_fill_v6", next); } catch {}
-      showOsdBadge(next === "ambient" ? "حفظ نسبت تصویر با پس‌زمینه محو" : "حفظ نسبت تصویر با پس‌زمینه سیاه");
-      return next;
-    });
-  };
-
 
   // Track the stage's exact layout dimensions to center the video at its native aspect ratio.
   useEffect(() => {
@@ -3335,6 +3320,45 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     window.addEventListener("resize", syncSize);
     return () => window.removeEventListener("resize", syncSize);
   }, [standby, effectiveFullscreen, theaterMode, forceLandscapeCss]);
+
+  // Mirror the currently decoded frame into a blurred canvas so the entire
+  // fullscreen viewport is visually filled. The sharp video stays object-contain.
+  useEffect(() => {
+    if (!effectiveFullscreen) return;
+    const canvas = ambientCanvasRef.current;
+    const media = videoRef.current;
+    if (!canvas || !media) return;
+    const ctx = canvas.getContext("2d", { alpha: false });
+    if (!ctx) return;
+
+    const drawFrame = () => {
+      const stage = stageRef.current;
+      const cssWidth = Math.max(1, stage?.clientWidth || stageSize.w || window.innerWidth);
+      const cssHeight = Math.max(1, stage?.clientHeight || stageSize.h || window.innerHeight);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+      const width = Math.max(1, Math.round(cssWidth * dpr));
+      const height = Math.max(1, Math.round(cssHeight * dpr));
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      if (media.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !media.videoWidth || !media.videoHeight) return;
+      try {
+        // Stretch only the heavily blurred background copy. The sharp foreground
+        // video continues to show every source pixel at its natural aspect ratio.
+        ctx.drawImage(media, 0, 0, width, height);
+      } catch {
+        // Keep the last good frame or the poster fallback while the stream switches.
+      }
+    };
+
+    drawFrame();
+    const timer = window.setInterval(drawFrame, mpPlaying ? 140 : 500);
+    window.addEventListener("resize", drawFrame);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("resize", drawFrame);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    };
+  }, [effectiveFullscreen, item.videoId, nativeSrc, mpPlaying, stageSize.w, stageSize.h, posterThumb]);
 
   useEffect(() => {
     const updateViewportMetrics = () => {
@@ -4380,13 +4404,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           (effectiveFullscreen || theaterMode) && "sb-player-stage-cq"
         )}
       >
-        {/* Cinema Ambient Edge Fill in Fullscreen: fills ultrawide 20:9 side areas smoothly with the video's natural tones — ZERO black bars, ZERO crop, ZERO distortion! */}
-        {effectiveFullscreen && fsFillMode === "ambient" && posterThumb && (
+        {/* Live blurred copy fills unused viewport space while the clear video stays complete. */}
+        {effectiveFullscreen && posterThumb && (
           <img
             src={posterThumb}
             alt=""
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-0 w-full h-full object-cover scale-110 blur-xl opacity-35"
+            className="pointer-events-none absolute inset-0 z-0 w-full h-full object-cover scale-110 blur-2xl opacity-25"
+          />
+        )}
+        {effectiveFullscreen && (
+          <canvas
+            ref={ambientCanvasRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-[1] h-full w-full scale-110 blur-2xl opacity-65"
           />
         )}
         {((useOfficialEmbed && !ytIframeLoaded && !pipActive) || loading) && posterThumb && (
@@ -5394,19 +5425,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </span>
               </button>
 
-              <button
-                type="button"
-                onClick={toggleFsFillMode}
-                className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition"
-              >
-                <span className="inline-flex items-center gap-2 font-bold">
-                  <Maximize2 className="w-4 h-4 text-white/75" />
-                  <span>نمای تمام‌صفحه</span>
-                </span>
-                <span className="text-[11px] text-white/70">
-                  {fsFillMode === "ambient" ? "نسبت تصویر اصلی + پس‌زمینه محو" : "نسبت تصویر اصلی + پس‌زمینه سیاه"}
-                </span>
-              </button>
 
               <button
                 type="button"
@@ -5546,18 +5564,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  updateSubtitlesEnabled(false);
-                  killYtNativeCaptions();
-                  setSettingsPanel("root");
-                }}
-                className="px-3.5 py-2 hover:bg-white/10 flex items-center justify-between"
-              >
-                <span>خاموش</span>
-                {!ccAnyActive && <Check className="w-4 h-4 text-accent" />}
-              </button>
+              <div className="px-3.5 py-2 flex items-center justify-between border-b border-white/10 text-accent font-bold">
+                <span>زیرنویس فارسی همیشه روشن</span>
+                <Check className="w-4 h-4" />
+              </div>
 
               <button
                 type="button"
@@ -5765,7 +5775,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <span>زبان ترجمه خودکار</span>
               </button>
               <div className="max-h-56 overflow-y-auto flex flex-col">
-                {SUBTITLE_TRANSLATE_LANGUAGES.map((lang) => (
+                {SUBTITLE_TRANSLATE_LANGUAGES.filter((lang) => lang.code === "fa").map((lang) => (
                   <button
                     key={lang.code}
                     type="button"
@@ -6192,19 +6202,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
-              {effectiveFullscreen && !compact && (
-                <button
-                  type="button"
-                  onClick={toggleFsFillMode}
-                  title={fsFillMode === "ambient" ? "تغییر به پس‌زمینه سیاه (حفظ نسبت تصویر)" : "روشن‌کردن پس‌زمینه محو (حفظ نسبت تصویر)"}
-                  className={clsx(
-                    "w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center transition",
-                    fsFillMode === "ambient" ? "text-accent bg-white/15" : "text-white/85 hover:text-white"
-                  )}
-                >
-                  {fsFillMode === "ambient" ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-                </button>
-              )}
 
               {!compact && (
                 <button
