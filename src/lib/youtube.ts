@@ -1457,7 +1457,7 @@ export async function fetchSubtitleCuesWithMeta(vttUrl: string): Promise<Subtitl
   if (cached && (cached.cues.length > 0 || cached.status === "music-only")) return cached;
   try {
     const ctrl = new AbortController();
-    const tid = window.setTimeout(() => ctrl.abort(), 8500);
+    const tid = window.setTimeout(() => ctrl.abort(), 6500);
     try {
       const res = await fetch(vttUrl, { signal: ctrl.signal });
       if (!res.ok) return { cues: [], status: "empty" };
