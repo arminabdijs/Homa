@@ -2559,7 +2559,10 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       return;
     }
 
-    const requestKey = `${vid}|${watchRefreshNonce}|${commentsSort}`;
+    // Metadata may arrive after the first fast comments attempt. Retry once
+    // with its targeted token so the Worker can use the exact comments endpoint.
+    if (preCommentsToken && (comments.length > 0 || commentsDisabled)) return;
+    const requestKey = `${vid}|${watchRefreshNonce}|${commentsSort}|${preCommentsToken ? "token" : "no-token"}`;
     if (commentsRequestedKeyRef.current === requestKey) return;
     commentsRequestedKeyRef.current = requestKey;
 
@@ -2587,7 +2590,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       cancelled = true;
       window.clearTimeout(tid);
     };
-  }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, data.settings.ytProxyUrl, watchStartedVid]);
+  }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, preCommentsToken, comments.length, commentsDisabled, data.settings.ytProxyUrl, watchStartedVid]);
 
   // Complete Global Newest-to-Oldest Subscriptions Feed across ALL subscribed channels!
   // - Wave 1 (first 24 channels) paints in ~250ms so user sees newest videos immediately
@@ -5299,7 +5302,16 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                       )}
                     </div>
                   ) : (
-                    <div className="py-6 text-center text-xs text-ink-3">نظری برای نمایش وجود ندارد.</div>
+                    <div className="py-6 flex flex-col items-center gap-2 text-center text-xs text-ink-3">
+                      <span>فعلاً نظری دریافت نشد؛ ممکن است منبع نظرات موقتاً در دسترس نباشد.</span>
+                      <button
+                        type="button"
+                        onClick={() => setWatchRefreshNonce((value) => value + 1)}
+                        className="h-8 px-4 rounded-full bg-surface-2 border border-line text-ink-1 font-bold hover:bg-elevated"
+                      >
+                        تلاش مجدد برای دریافت نظرات
+                      </button>
+                    </div>
                   )}
                 </section>
               )}
