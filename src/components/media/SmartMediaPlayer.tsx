@@ -892,8 +892,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth < 640 : false
   );
-  const [fsFillMode, setFsFillMode] = useState<"ambient" | "fill">(() => {
-    try { return localStorage.getItem("sb_yt_fs_fill_v5") === "ambient" ? "ambient" : "fill"; } catch { return "fill"; }
+  // Keep the source aspect ratio in fullscreen. Fill unused canvas with a blurred
+  // poster or black; never stretch or crop the actual video.
+  const [fsFillMode, setFsFillMode] = useState<"ambient" | "black">(() => {
+    try { return localStorage.getItem("sb_yt_fs_fill_v6") === "black" ? "black" : "ambient"; } catch { return "ambient"; }
   });
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const lastPointerTypeRef = useRef<string>("mouse");
@@ -3098,15 +3100,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
           if (cancelled) return;
-          // Prefer 720p, then 480p. If neither exists, keep the HLS.js Auto ABR ladder.
+          // Start at 720p, or 480p when 720p is absent, while leaving ABR
+          // enabled so HLS.js can step down when bandwidth/device decoding needs it.
+          // If neither preferred tier exists, start in full Auto mode.
           const bestIdx = pickBestHlsLevel720(data.levels || []);
-          if (bestIdx >= 0) {
-            hls.autoLevelCapping = bestIdx;
-            hls.currentLevel = bestIdx;
-            hls.nextLevel = bestIdx;
-            hls.loadLevel = bestIdx;
-          }
+          hls.startLevel = bestIdx >= 0 ? bestIdx : -1;
+          hls.currentLevel = -1;
+          hls.nextLevel = -1;
+          hls.loadLevel = -1;
 
+          if (resumeStartRef.current > 2) {
           if (resumeStartRef.current > 2) {
             try { videoEl.currentTime = resumeStartRef.current; } catch {}
           }
@@ -3305,12 +3308,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
   const toggleFsFillMode = () => {
     setFsFillMode((prev) => {
-      const next = prev === "ambient" ? "fill" : "ambient";
-      try { localStorage.setItem("sb_yt_fs_fill_v5", next); } catch {}
-      showOsdBadge(next === "fill" ? "پر کردن کامل ویوپرت (بدون برش)" : "نسبت اصلی ۱۶:۹ (بدون برش)");
+      const next = prev === "ambient" ? "black" : "ambient";
+      try { localStorage.setItem("sb_yt_fs_fill_v6", next); } catch {}
+      showOsdBadge(next === "ambient" ? "حفظ نسبت تصویر با پس‌زمینه محو" : "حفظ نسبت تصویر با پس‌زمینه سیاه");
       return next;
     });
   };
+
 
   // Track exact unrotated stage layout dimensions (`clientWidth` × `clientHeight`) for 0px-crop full-viewport fill!
   useEffect(() => {
@@ -4294,47 +4298,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   );
   const showTopShimmer = Boolean(showVisualLoader || (showStartupCurtain && !startupNeedsTap && !stalledBlackScreen));
   const showMidBufferingRing = Boolean(showVisualLoader && !showStartupCurtain);
-  // ZERO-CROP Embed Video Frame Geometry:
-  // - Always sizes the inner clip box to exact 16:9 (`fitW × fitH`) so YouTube's `-180px` vertical chrome clip crops 0px of video!
-  // - In `fill` mode, scales that exact uncropped 16:9 frame to `stageSize.w × stageSize.h` (fills 100% of viewport with 0px crop!)
-  // - Startup Curtain, Subtitles & HUD sit OUTSIDE this scaled box so UI elements remain 100% crisp & unstretched!
+  // Fullscreen geometry keeps the source aspect ratio. Extra viewport space is
+  // handled by the stage background, never by scaling the actual video.
   const embedIframeFrameStyle = useMemo<React.CSSProperties>(() => {
     if (floatingPip && !effectiveFullscreen) {
       return { position: "relative", width: "100%", height: "100%" };
     }
     const sw = stageSize.w;
     const sh = stageSize.h;
-    if (effectiveFullscreen) {
+    if (effectiveFullscreen || theaterMode) {
       if (sw > 0 && sh > 0) {
         const fitW = Math.min(sw, (sh * 16) / 9);
         const fitH = Math.min(sh, (sw * 9) / 16);
-        if (fsFillMode === "fill") {
-          const sx = fitW > 0 ? sw / fitW : 1;
-          const sy = fitH > 0 ? sh / fitH : 1;
-          if (Math.abs(sx - 1) <= 0.012 && Math.abs(sy - 1) <= 0.012) {
-            return { position: "relative", width: "100%", height: "100%" };
-          }
-          return {
-            position: "relative",
-            width: `${Math.round(fitW)}px`,
-            height: `${Math.round(fitH)}px`,
-            transform: `scale(${sx.toFixed(5)}, ${sy.toFixed(5)})`,
-            transformOrigin: "center center",
-          };
-        }
-        return { position: "relative", width: `${fitW}px`, height: `${fitH}px` };
-      }
-      return {
-        position: "relative",
-        width: "min(100cqw, calc(100cqh * 16 / 9))",
-        height: "min(100cqh, calc(100cqw * 9 / 16))",
-      };
-    }
-    if (theaterMode) {
-      if (sw > 0 && sh > 0) {
-        const fitW = Math.min(sw, (sh * 16) / 9);
-        const fitH = Math.min(sh, (sw * 9) / 16);
-        return { position: "relative", width: `${fitW}px`, height: `${fitH}px` };
+        return {
+          position: "relative",
+          width: `${Math.round(fitW)}px`,
+          height: `${Math.round(fitH)}px`,
+        };
       }
       return {
         position: "relative",
@@ -4343,7 +4323,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       };
     }
     return { position: "relative", width: "100%", height: "100%" };
-  }, [floatingPip, effectiveFullscreen, theaterMode, fsFillMode, stageSize.w, stageSize.h]);
+  }, [floatingPip, effectiveFullscreen, theaterMode, stageSize.w, stageSize.h]);
+
 
   const ccAnyActive = subtitlesEnabled;
 
@@ -4799,9 +4780,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   setPreferHls(true);
                   return;
                 }
-                const fbList = (ytStream?.fallbackVideoUrls || []).filter((url) => url && url !== selectedQualityUrl);
-                if (isYouTube && fallbackIdx < fbList.length) {
-                  const nextUrl = fbList[fallbackIdx];
+                const allFallbackUrls = ytStream?.fallbackVideoUrls || [];
+                const fbList = allFallbackUrls.filter((url) => url && url !== selectedQualityUrl);
+                if (isYouTube && fallbackIdx < allFallbackUrls.length && fbList.length > 0) {
+                  const nextUrl = fbList[0];
+                  setFallbackIdx((i) => i + 1);
                   setFallbackIdx((i) => i + 1);
                   setSelectedQualityUrl(nextUrl);
                   return;
@@ -4815,7 +4798,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 }
               }}
               className={clsx(
-                clsx("relative z-10 w-full h-full cursor-pointer", effectiveFullscreen && fsFillMode === "fill" ? "object-fill" : "object-contain", !effectiveFullscreen && "bg-black"),
+                "relative z-10 w-full h-full cursor-pointer object-contain",
                 useHlsPlayback && mpAudioOnly && "opacity-0 pointer-events-none"
               )}
             >
@@ -5429,7 +5412,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   <span>نمای تمام‌صفحه</span>
                 </span>
                 <span className="text-[11px] text-white/70">
-                  {fsFillMode === "fill" ? "پر کردن کامل (بدون برش)" : "نسبت اصلی 16:9"}
+                  {fsFillMode === "ambient" ? "نسبت تصویر اصلی + پس‌زمینه محو" : "نسبت تصویر اصلی + پس‌زمینه سیاه"}
                 </span>
               </button>
 
@@ -6221,13 +6204,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={toggleFsFillMode}
-                  title={fsFillMode === "fill" ? "تغییر به نسبت اصلی ۱۶:۹ (بدون برش)" : "پر کردن کامل ویوپرت (بدون برش)"}
+                  title={fsFillMode === "ambient" ? "تغییر به پس‌زمینه سیاه (حفظ نسبت تصویر)" : "روشن‌کردن پس‌زمینه محو (حفظ نسبت تصویر)"}
                   className={clsx(
                     "w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center transition",
-                    fsFillMode === "fill" ? "text-accent bg-white/15" : "text-white/85 hover:text-white"
+                    fsFillMode === "ambient" ? "text-accent bg-white/15" : "text-white/85 hover:text-white"
                   )}
                 >
-                  {fsFillMode === "fill" ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                  {fsFillMode === "ambient" ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                 </button>
               )}
 
