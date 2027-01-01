@@ -1791,7 +1791,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [forceRelayForVid, relayRetryTick, item.videoId, ytProxyUrl]);
+  }, [forceRelayForVid, relayRetryTick, item.videoId, reloadTick, ytProxyUrl]);
 
   const pickBestSubtitleTrack = (tracks: YouTubeSubtitleTrack[], targetLang: string): YouTubeSubtitleTrack | null => {
     if (!tracks.length) return null;
