@@ -1,0 +1,41 @@
+name: Homa Player Quality CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [feat/native-player-quality-touch-drag]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homa-player-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: TypeScript check
+        run: npm run typecheck
+
+      - name: Production build
+        run: npm run build
+
+      - name: Validate Cloudflare Worker syntax
+        run: node --check cloudflare-worker/yt-proxy.js
+
+      - name: Test HLS quality fallback and fullscreen aspect ratio
+        run: node --test tests/yt-proxy-hls-quality.test.mjs
