@@ -2174,7 +2174,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   // Monotonic request ID prevents any slower/earlier Home feed fetch (e.g. boot For-You) from overwriting a newly clicked chip (like Random)!
   const homeFeedReqIdRef = useRef<number>(0);
 
-  const loadRandomFeed = async (reg = region) => {
+  const loadRandomFeed = async (reg = region, bypassCache = false) => {
     const reqId = ++homeFeedReqIdRef.current;
     homeLoadedSigRef.current = `${reg}|${data.settings.ytProxyUrl || ""}|${hasPersonalProfile ? 1 : 0}`;
     setActiveChipId("random-discover");
@@ -2187,7 +2187,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     setSearchChannels([]);
     setSearchPlaylists([]);
     try {
-      const res = await buildRandomDiscoveryFeed(reg, data.settings.ytProxyUrl);
+      const res = await buildRandomDiscoveryFeed(reg, data.settings.ytProxyUrl, bypassCache);
       if (homeFeedReqIdRef.current !== reqId) return;
       setRandomTopics(res.pickedTopics);
       setFeedVideos(res.items);
@@ -2197,7 +2197,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     }
   };
 
-  const loadForYouFeed = async (reg = region, silentIfHasCache = false) => {
+  const loadForYouFeed = async (reg = region, silentIfHasCache = false, bypassCache = false) => {
     const reqId = ++homeFeedReqIdRef.current;
     setActiveChipId("for-you");
     setActiveFeedMode({ kind: "for-you" });
@@ -2209,7 +2209,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     setSearchChannels([]);
     setSearchPlaylists([]);
     try {
-      const res = await buildUniversalForYouWithMixes(tasteInput, reg, data.settings.ytProxyUrl);
+      const res = await buildUniversalForYouWithMixes(tasteInput, reg, data.settings.ytProxyUrl, bypassCache);
       if (homeFeedReqIdRef.current !== reqId) return;
       if (res.mixes.length > 0) {
         setHomeMixes(res.mixes);
@@ -2227,7 +2227,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     }
   };
 
-  const loadStandardCategory = async (catId: string, reg = region) => {
+  const loadStandardCategory = async (catId: string, reg = region, bypassCache = false) => {
     const reqId = ++homeFeedReqIdRef.current;
     homeLoadedSigRef.current = `${reg}|${data.settings.ytProxyUrl || ""}|${hasPersonalProfile ? 1 : 0}`;
     setActiveChipId(catId);
@@ -2241,7 +2241,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       const cat = YOUTUBE_CATEGORIES.find((c) => c.id === catId);
       if (!cat || !cat.query) {
         setActiveFeedMode({ kind: "trending" });
-        const res = await fetchTrendingVideos(reg, data.settings.ytProxyUrl);
+        const res = await fetchTrendingVideos(reg, data.settings.ytProxyUrl, undefined, bypassCache);
         if (homeFeedReqIdRef.current !== reqId) return;
         setFeedVideos(res.items);
         setFeedContinuation(res.continuation || "");
@@ -2249,7 +2249,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         if (!res.items.length) setFeedError("ارتباط با سرور یوتیوب برقرار نشد.");
       } else {
         setActiveFeedMode({ kind: "query", query: cat.query });
-        const res = await searchYouTubeFull(cat.query, "videos", data.settings.ytProxyUrl);
+        const res = await searchYouTubeFull(cat.query, "videos", data.settings.ytProxyUrl, { bypassCache });
         if (homeFeedReqIdRef.current !== reqId) return;
         setFeedVideos(res.items);
         setFeedContinuation(res.continuation || "");
@@ -2302,46 +2302,54 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     try {
       if (chip.kind === "subs-latest") {
         setActiveFeedMode({ kind: "subs-latest" });
-        const rssIds = data.youtubeSubscriptions.slice(0, 24).map((s) => s.channelId);
-        const fastRss = rssIds.length ? await fetchSubscriptionsBatchFeed(rssIds, data.settings.ytProxyUrl, false) : [];
-        if (homeFeedReqIdRef.current !== reqId) return;
-        if (fastRss.length > 0) {
-          const enriched = fastRss.map((v) => {
-            const subMeta = v.channelId ? subById.get(v.channelId) : undefined;
+        const rssIds = data.youtubeSubscriptions
+          .map((sub) => sub.channelId)
+          .filter((id) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(id));
+        const chunks: string[][] = [];
+        for (let i = 0; i < rssIds.length; i += 24) chunks.push(rssIds.slice(i, i + 24));
+        const collected: YouTubeVideoCard[] = [];
+        const publish = () => {
+          const seen = new Set<string>();
+          const enriched = collected.map((video) => {
+            const meta = video.channelId ? subById.get(video.channelId) : undefined;
             return {
-              ...v,
-              channelAvatar: v.channelAvatar || subMeta?.avatar || "",
-              channelVerified: v.channelVerified || Boolean(subMeta?.verified),
-              channel: v.channel || subMeta?.name || "",
+              ...video,
+              channelAvatar: video.channelAvatar || meta?.avatar || "",
+              channelVerified: video.channelVerified || Boolean(meta?.verified),
+              channel: video.channel || meta?.name || "",
             };
           });
-          setFeedVideos(sortVideosNewestFirst(enriched));
+          setFeedVideos(sortVideosNewestFirst(enriched.filter((video) => {
+            if (!video?.videoId || seen.has(video.videoId)) return false;
+            seen.add(video.videoId);
+            return true;
+          })));
           setHomeSubsConts([]);
           setFeedHasMore(false);
-        } else {
+        };
+
+        for (let i = 0; i < chunks.length; i += 2) {
+          const wave = await Promise.all(chunks.slice(i, i + 2).map((ids) =>
+            fetchSubscriptionsBatchFeed(ids, data.settings.ytProxyUrl, true).catch(() => [])
+          ));
+          if (homeFeedReqIdRef.current !== reqId) return;
+          for (const list of wave) collected.push(...list);
+          if (wave.some((list) => list.length > 0)) publish();
+        }
+
+        if (collected.length === 0) {
           const settled = await Promise.allSettled(
-            data.youtubeSubscriptions.slice(0, 10).map((s) =>
-              fetchYouTubeChannel(s.channelId, data.settings.ytProxyUrl, { tab: "videos" }).then((ch) => ({ channelId: s.channelId, ch }))
+            rssIds.slice(0, 16).map((channelId) =>
+              fetchYouTubeChannel(channelId, data.settings.ytProxyUrl, { tab: "videos", bypassCache: true })
+                .then((channel) => channel?.videos || [])
             )
           );
           if (homeFeedReqIdRef.current !== reqId) return;
-          const allVids: YouTubeVideoCard[] = [];
-          const seen = new Set<string>();
-          const conts: Array<{ channelId: string; token: string }> = [];
-          for (const r of settled) {
-            if (r.status === "fulfilled" && r.value.ch?.videos?.length) {
-              for (const v of r.value.ch.videos.slice(0, 10)) {
-                if (v && !seen.has(v.videoId)) { seen.add(v.videoId); allVids.push(v); }
-              }
-              if (r.value.ch.videosContinuation) {
-                conts.push({ channelId: r.value.channelId, token: r.value.ch.videosContinuation });
-              }
-            }
+          for (const result of settled) {
+            if (result.status === "fulfilled") collected.push(...result.value);
           }
-          setFeedVideos(sortVideosNewestFirst(allVids));
-          setHomeSubsConts(conts);
-          setFeedHasMore(conts.length > 0);
         }
+        if (homeFeedReqIdRef.current === reqId) publish();
       } else if (chip.kind === "channel" && chip.channelId) {
         setActiveFeedMode({ kind: "channel", channelId: chip.channelId });
         const ch = await fetchYouTubeChannel(chip.channelId, data.settings.ytProxyUrl, { tab: "videos" });
@@ -2575,7 +2583,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
 
   // Complete Global Newest-to-Oldest Subscriptions Feed across ALL subscribed channels!
   // - Wave 1 (first 24 channels) paints in ~250ms so user sees newest videos immediately
-  // - Remaining batches (all up to 144 subscriptions) stream in background & globally merge-sort by exact `publishedAt` descending!
+  // - Remaining batches across every subscribed channel stream in bounded waves and globally merge-sort by publishedAt!
   useEffect(() => {
     if (page !== "subscriptions" || !data.youtubeSubscriptions.length) return;
     let cancelled = false;
@@ -2586,8 +2594,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
 
     const allSubIds = data.youtubeSubscriptions
       .map((s) => s.channelId)
-      .filter((c) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(c))
-      .slice(0, 144);
+      .filter((c) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(c));
     const chunks: string[][] = [];
     for (let i = 0; i < allSubIds.length; i += 24) {
       chunks.push(allSubIds.slice(i, i + 24));
@@ -2619,46 +2626,30 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       const collected: YouTubeVideoCard[][] = [];
       try {
         if (chunks.length > 0) {
-          const firstItems = await fetchSubscriptionsBatchFeed(chunks[0], data.settings.ytProxyUrl, forceFresh);
-          if (cancelled) return;
-          if (firstItems.length > 0) {
-            collected.push(firstItems);
-            setSubsFeed(enrichAndSortSubs(collected));
-            setLoadingSubs(false);
-
-            // Stream ALL remaining subscription batches (25..144) in gentle waves of 2 and globally re-sort newest -> oldest!
-            if (chunks.length > 1) {
-              setSubsHydratingAll(true);
-              try {
-                for (let c = 1; c < chunks.length; c += 2) {
-                  if (cancelled) return;
-                  const wave = chunks.slice(c, c + 2);
-                  const resWave = await Promise.all(
-                    wave.map((ids) => fetchSubscriptionsBatchFeed(ids, data.settings.ytProxyUrl, forceFresh).catch(() => []))
-                  );
-                  if (cancelled) return;
-                  let addedAny = false;
-                  for (const list of resWave) {
-                    if (list.length > 0) {
-                      collected.push(list);
-                      addedAny = true;
-                    }
-                  }
-                  if (addedAny) {
-                    setSubsFeed(enrichAndSortSubs(collected));
-                  }
-                }
-              } finally {
-                if (!cancelled) setSubsHydratingAll(false);
-              }
+          setSubsHydratingAll(chunks.length > 1);
+          for (let c = 0; c < chunks.length; c += 2) {
+            if (cancelled) return;
+            const wave = await Promise.all(
+              chunks.slice(c, c + 2).map((ids) =>
+                fetchSubscriptionsBatchFeed(ids, data.settings.ytProxyUrl, forceFresh).catch(() => [])
+              )
+            );
+            if (cancelled) return;
+            for (const list of wave) if (list.length > 0) collected.push(list);
+            if (wave.some((list) => list.length > 0)) {
+              setSubsFeed(enrichAndSortSubs(collected));
+              setLoadingSubs(false);
             }
+          }
+          if (collected.length > 0) {
+            setSubsDeepLoaded(true);
             return;
           }
         }
 
-        // Fallback if RSS failed completely: InnerTube channel browse across top 10 channels
+        // Fallback only after every RSS batch has been tried: browse a larger channel sample
         const settled = await Promise.allSettled(
-          data.youtubeSubscriptions.slice(0, 10).map((sub) =>
+          data.youtubeSubscriptions.slice(0, 16).map((sub) =>
             fetchYouTubeChannel(sub.channelId, data.settings.ytProxyUrl, {
               tab: "videos",
               bypassCache: forceFresh,
@@ -4018,9 +4009,9 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         if (oauthConnected || googleProfile) {
           await runFullYouTubeAccountSync(true, true);
         } else if (hasPersonalProfile) {
-          await loadForYouFeed(region, false);
+          await loadForYouFeed(region, false, true);
         } else {
-          await loadRandomFeed(region);
+          await loadRandomFeed(region, true);
         }
       }
     } finally {
@@ -4363,7 +4354,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                 <button
                   type="button"
                   disabled={loadingFeed}
-                  onClick={async () => { clearYouTubeClientCache(); if (activeChipId === "random-discover") { await loadRandomFeed(region); } else if (oauthConnected || googleProfile) { await runFullYouTubeAccountSync(true, true); } else if (hasPersonalProfile) { await loadForYouFeed(region, false); } else { await loadRandomFeed(region); } }}
+                  onClick={async () => { clearYouTubeClientCache(); if (activeChipId === "random-discover") { await loadRandomFeed(region, true); } else if (oauthConnected || googleProfile) { await runFullYouTubeAccountSync(true, true); } else if (hasPersonalProfile) { await loadForYouFeed(region, false, true); } else { await loadRandomFeed(region, true); } }}
                   className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
                 >
                   {hasPersonalProfile ? (
@@ -4391,7 +4382,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                     type="button"
                     onClick={() => {
                       setShowTastePicker(false);
-                      if (hasUserPersonalSignals(tasteInput)) loadForYouFeed(region);
+                      if (hasUserPersonalSignals(tasteInput)) loadForYouFeed(region, false, true);
                     }}
                     className="h-8 px-4 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold"
                   >

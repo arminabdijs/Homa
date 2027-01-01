@@ -5193,8 +5193,9 @@ export default {
         const subsParam = (url.searchParams.get("subs") || "").trim();
         const queriesParam = (url.searchParams.get("queries") || "").trim();
         const region = (url.searchParams.get("region") || "US").toUpperCase().slice(0, 2);
+        const forceFresh = url.searchParams.get("fresh") === "1";
 
-        return cachedGet(request, ctx, 300, async () => {
+        return cachedGet(request, ctx, forceFresh ? 0 : 300, async () => {
           const subIds = subsParam
             .split(",")
             .map((s) => s.trim())
@@ -5310,7 +5311,8 @@ export default {
       if (path === "/api/trending") {
         const region = (url.searchParams.get("region") || "US").toUpperCase().slice(0, 2);
         const continuation = (url.searchParams.get("continuation") || "").trim();
-        return cachedGet(request, ctx, 300, async () => {
+        const forceFresh = url.searchParams.get("fresh") === "1";
+        return cachedGet(request, ctx, forceFresh ? 0 : 300, async () => {
           const clientCtx = { client: { ...WEB_CONTEXT.client, gl: region } };
           let items = [];
           let nextCont = "";
@@ -5350,8 +5352,9 @@ export default {
         const upload = (url.searchParams.get("upload") || "any").trim();
         const continuation = (url.searchParams.get("continuation") || "").trim();
         if (!q && !continuation) return jsonResponse({ items: [], channels: [], playlists: [], continuation: "" }, request);
+        const forceFresh = url.searchParams.get("fresh") === "1";
 
-        return cachedGet(request, ctx, 240, async () => {
+        return cachedGet(request, ctx, forceFresh ? 0 : 240, async () => {
           const body = continuation ? { continuation, context: WEB_CONTEXT } : { query: q, context: WEB_CONTEXT };
           if (!continuation) {
             const sp = buildYouTubeSearchParams(filter, sort, duration, upload);
@@ -6036,8 +6039,9 @@ export default {
         const sort = (url.searchParams.get("sort") || "latest").toLowerCase();
         const chQuery = (url.searchParams.get("q") || "").trim();
         const continuation = (url.searchParams.get("continuation") || "").trim();
+        const forceFresh = url.searchParams.get("fresh") === "1";
 
-        return cachedGet(request, ctx, 300, async () => {
+        return cachedGet(request, ctx, forceFresh ? 0 : 300, async () => {
           const PARAMS_VIDEOS = "EgZ2aWRlb3PyBgQKAjoA";
           const PARAMS_PLAYLISTS = "EglwbGF5bGlzdHPyBgQKAkIA";
           const PARAMS_SHORTS = "EgZzaG9ydHPyBgUKA5oBAA==";
@@ -6201,7 +6205,7 @@ export default {
       }
 
       // 9.6. Ultra-Fast Single-Call Subscriptions Video Feed (/api/subs-feed?ids=UC1,UC2,...)
-      // Fetches up to 12 subscribed channels via ~80ms official YouTube RSS XML in 4-socket waves!
+      // Fetches up to 24 subscribed channels via official YouTube RSS XML in bounded 4-socket waves!
       if (path === "/api/subs-feed") {
         const rawIds = (url.searchParams.get("ids") || "").trim();
         const ids = Array.from(
@@ -6215,7 +6219,8 @@ export default {
           .sort()
           .slice(0, 24);
         if (!ids.length) return jsonResponse({ items: [] }, request, 200, 60);
-        return cachedGet(request, ctx, 180, async () => {
+        const forceFresh = url.searchParams.get("fresh") === "1";
+        return cachedGet(request, ctx, forceFresh ? 0 : 180, async () => {
           const allVids = [];
           for (let i = 0; i < ids.length; i += 4) {
             const batch = ids.slice(i, i + 4);
