@@ -2609,6 +2609,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         // - NEVER lets a previous ad's short duration poison `effDur` on subsequent main-video ticks!
         // - If `reportedCur > 65` (e.g. 5:26) or `deliveredVid === item.videoId` (with isAd !== true), ALWAYS exits ad mode immediately!
         const deliveredVid = info.videoData?.video_id || "";
+        const pState = typeof info.playerState === "number" ? info.playerState : stateRef.current;
         // Warm-switch stale-tick guard: ignore trailing ticks from the previous video before YouTube finishes switching!
         if (deliveredVid && item.videoId && deliveredVid === item.videoId) {
           prevWarmVidRef.current = "";
@@ -2631,7 +2632,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         const knownMainDur = Math.max(itemDurationRef.current || 0, maxMainDurRef.current);
         const reportedDur = typeof info.duration === "number" && info.duration > 0 ? info.duration : 0;
         const reportedCur = typeof info.currentTime === "number" && Number.isFinite(info.currentTime) ? info.currentTime : -1;
-        const pState = typeof info.playerState === "number" ? info.playerState : stateRef.current;
 
         let detectedAd: boolean | null = null;
         if (typeof info.videoLoadedFraction === "number" && Number.isFinite(info.videoLoadedFraction)) {
@@ -2710,7 +2710,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         const isKnownShortMainVideo = Boolean(
           knownMainDur > 0 && knownMainDur <= 65 && reportedDur > 0 && Math.abs(reportedDur - knownMainDur) <= 3
         );
-        const isLiveStream = Boolean(item.isLive || itemDurationRef.current === -1);
+        const isLiveStream = Boolean(item.durationSec === -1 || itemDurationRef.current === -1);
         const isResumingMainPos = Boolean(
           resumeStartRef.current > 5 && Math.abs(reportedCur - resumeStartRef.current) <= 5
         );
@@ -4437,16 +4437,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         )}
 
         {/* Center Gesture Ripple Indicator */}
-        {gestureFlash && gestureFlash !== "play" && gestureFlash !== "pause" && !isAdPlaying && (
+        {gestureFlash && !isAdPlaying && (
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
             <div className="w-16 h-16 rounded-full bg-black/65 border border-white/15 text-white flex items-center justify-center shadow-2xl animate-pop">
-              {gestureFlash === "play" ? (
-                <Play className="w-7 h-7 fill-current ml-0.5" />
-              ) : gestureFlash === "pause" ? (
-                <Pause className="w-7 h-7" />
-              ) : (
-                <span className="text-sm font-en font-bold">{gestureFlash}s</span>
-              )}
+              <span className="text-sm font-en font-bold">{gestureFlash === "play" ? "▶" : gestureFlash === "pause" ? "Ⅱ" : `${gestureFlash}s`}</span>
             </div>
           </div>
         )}
