@@ -3046,6 +3046,17 @@ export async function resolveYouTubePlayable(
     })());
   }
 
+  const wrapPipedMediaUrl = (rawUrl?: string): string | undefined => {
+    if (!rawUrl) return undefined;
+    return proxy ? `${proxy}/api/media?url=${encodeURIComponent(rawUrl)}` : rawUrl;
+  };
+  const wrapPipedHlsUrl = (rawUrl?: string): string | undefined => {
+    if (!rawUrl) return undefined;
+    return proxy
+      ? `${proxy}/api/hls?url=${encodeURIComponent(rawUrl)}&targetH=720`
+      : rawUrl;
+  };
+
   const pipedProbes = PUBLIC_PIPED_INSTANCES.slice(0, 4).map(async (base) => {
     const d = await fetchJsonTimeout<{
       title?: string;
@@ -3069,9 +3080,12 @@ export async function resolveYouTubePlayable(
       }))
       .sort((a, b) => b.parsedHeight - a.parsedHeight);
 
-    const hlsUrl = typeof d.hls === "string" && d.hls ? d.hls : undefined;
-    const videoUrl = muxedVideos[0]?.url;
-    const audioUrl = audioStreams[0]?.url || videoUrl;
+    const hlsRawUrl = typeof d.hls === "string" && d.hls ? d.hls : undefined;
+    const videoRawUrl = muxedVideos[0]?.url;
+    const audioRawUrl = audioStreams[0]?.url || videoRawUrl;
+    const hlsUrl = wrapPipedHlsUrl(hlsRawUrl);
+    const videoUrl = wrapPipedMediaUrl(videoRawUrl);
+    const audioUrl = wrapPipedMediaUrl(audioRawUrl);
 
     // A video request must never be reported as playable using audio-only data.
     if (preferAudioOnly ? !audioUrl : (!videoUrl && !hlsUrl)) {
@@ -3091,7 +3105,7 @@ export async function resolveYouTubePlayable(
       qualities: muxedVideos.map((stream) => ({
         label: stream.quality || `${stream.parsedHeight || 360}p`,
         height: stream.parsedHeight || 0,
-        url: stream.url!,
+        url: wrapPipedMediaUrl(stream.url)!,
         hasAudio: true,
       })),
       embedUrl,
