@@ -2302,46 +2302,54 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     try {
       if (chip.kind === "subs-latest") {
         setActiveFeedMode({ kind: "subs-latest" });
-        const rssIds = data.youtubeSubscriptions.slice(0, 24).map((s) => s.channelId);
-        const fastRss = rssIds.length ? await fetchSubscriptionsBatchFeed(rssIds, data.settings.ytProxyUrl, false) : [];
-        if (homeFeedReqIdRef.current !== reqId) return;
-        if (fastRss.length > 0) {
-          const enriched = fastRss.map((v) => {
-            const subMeta = v.channelId ? subById.get(v.channelId) : undefined;
+        const rssIds = data.youtubeSubscriptions
+          .map((sub) => sub.channelId)
+          .filter((id) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(id));
+        const chunks: string[][] = [];
+        for (let i = 0; i < rssIds.length; i += 24) chunks.push(rssIds.slice(i, i + 24));
+        const collected: YouTubeVideoCard[] = [];
+        const seen = new Set<string>();
+        const publish = () => {
+          const enriched = collected.map((video) => {
+            const meta = video.channelId ? subById.get(video.channelId) : undefined;
             return {
-              ...v,
-              channelAvatar: v.channelAvatar || subMeta?.avatar || "",
-              channelVerified: v.channelVerified || Boolean(subMeta?.verified),
-              channel: v.channel || subMeta?.name || "",
+              ...video,
+              channelAvatar: video.channelAvatar || meta?.avatar || "",
+              channelVerified: video.channelVerified || Boolean(meta?.verified),
+              channel: video.channel || meta?.name || "",
             };
           });
-          setFeedVideos(sortVideosNewestFirst(enriched));
+          setFeedVideos(sortVideosNewestFirst(enriched.filter((video) => {
+            if (!video?.videoId || seen.has(video.videoId)) return false;
+            seen.add(video.videoId);
+            return true;
+          })));
           setHomeSubsConts([]);
           setFeedHasMore(false);
-        } else {
+        };
+
+        for (let i = 0; i < chunks.length; i += 2) {
+          const wave = await Promise.all(chunks.slice(i, i + 2).map((ids) =>
+            fetchSubscriptionsBatchFeed(ids, data.settings.ytProxyUrl, true).catch(() => [])
+          ));
+          if (homeFeedReqIdRef.current !== reqId) return;
+          for (const list of wave) collected.push(...list);
+          if (wave.some((list) => list.length > 0)) publish();
+        }
+
+        if (collected.length === 0) {
           const settled = await Promise.allSettled(
-            data.youtubeSubscriptions.slice(0, 10).map((s) =>
-              fetchYouTubeChannel(s.channelId, data.settings.ytProxyUrl, { tab: "videos" }).then((ch) => ({ channelId: s.channelId, ch }))
+            rssIds.slice(0, 16).map((channelId) =>
+              fetchYouTubeChannel(channelId, data.settings.ytProxyUrl, { tab: "videos", bypassCache: true })
+                .then((channel) => channel?.videos || [])
             )
           );
           if (homeFeedReqIdRef.current !== reqId) return;
-          const allVids: YouTubeVideoCard[] = [];
-          const seen = new Set<string>();
-          const conts: Array<{ channelId: string; token: string }> = [];
-          for (const r of settled) {
-            if (r.status === "fulfilled" && r.value.ch?.videos?.length) {
-              for (const v of r.value.ch.videos.slice(0, 10)) {
-                if (v && !seen.has(v.videoId)) { seen.add(v.videoId); allVids.push(v); }
-              }
-              if (r.value.ch.videosContinuation) {
-                conts.push({ channelId: r.value.channelId, token: r.value.ch.videosContinuation });
-              }
-            }
+          for (const result of settled) {
+            if (result.status === "fulfilled") collected.push(...result.value);
           }
-          setFeedVideos(sortVideosNewestFirst(allVids));
-          setHomeSubsConts(conts);
-          setFeedHasMore(conts.length > 0);
         }
+        if (homeFeedReqIdRef.current === reqId) publish();
       } else if (chip.kind === "channel" && chip.channelId) {
         setActiveFeedMode({ kind: "channel", channelId: chip.channelId });
         const ch = await fetchYouTubeChannel(chip.channelId, data.settings.ytProxyUrl, { tab: "videos" });
