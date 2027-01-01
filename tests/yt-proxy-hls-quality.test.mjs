@@ -268,7 +268,7 @@ test("playback and comments race the Worker with direct Piped recovery", async (
   );
   const trending = youtube.slice(
     youtube.indexOf("export async function fetchTrendingVideos("),
-    youtube.indexOf("/* =========================================================================\\n   2. LIVE AUTOCOMPLETE"),
+    youtube.indexOf("/* =========================================================================\n   2. LIVE AUTOCOMPLETE"),
   );
   const search = youtube.slice(
     youtube.indexOf("export async function searchYouTubeFull("),
