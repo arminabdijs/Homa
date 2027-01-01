@@ -14,6 +14,26 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     return { hasError: true, message: error?.message || "خطای غیرمنتظره در نمایش رابط کاربری" };
   }
 
+  componentDidCatch(error: Error) {
+    const msg = String(error?.message || "");
+    if (/dynamically imported module|importing a module script|chunkloaderror|loading chunk/i.test(msg)) {
+      try {
+        const last = Number(sessionStorage.getItem("homa_chunk_reload_at") || "0");
+        if (Date.now() - last > 15000) {
+          sessionStorage.setItem("homa_chunk_reload_at", String(Date.now()));
+          Promise.all([
+            "caches" in window ? caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k)))) : Promise.resolve(),
+            "serviceWorker" in navigator
+              ? navigator.serviceWorker.getRegistrations().then((rs) => Promise.all(rs.map((r) => r.unregister())))
+              : Promise.resolve(),
+          ])
+            .catch(() => {})
+            .finally(() => window.location.reload());
+        }
+      } catch {}
+    }
+  }
+
   handleEmergencyExport = () => {
     const raw = localStorage.getItem(STORAGE_KEY) || "{}";
     const blob = new Blob([raw], { type: "application/json" });

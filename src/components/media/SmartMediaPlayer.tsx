@@ -1153,6 +1153,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [localSubNonce, setLocalSubNonce] = useState(0);
   const [nativeCaptionFallback, setNativeCaptionFallback] = useState(false);
   const nativeCaptionFallbackRef = useRef(false);
+  const nativeFallbackSrcRef = useRef<string>("");
   nativeCaptionFallbackRef.current = nativeCaptionFallback;
   const rawLocalSubCuesRef = useRef<{ vid: string; cues: SubtitleCue[]; code?: string } | null>(null);
   const subTransJobIdRef = useRef(0);
@@ -1401,6 +1402,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setNativeCaptionFallback(true);
     const tl = (targetLang || "").trim().toLowerCase();
     const cleanSrc = srcCode && srcCode !== "auto" && srcCode !== "local" ? srcCode : "";
+    nativeFallbackSrcRef.current = cleanSrc;
     const applyTrack = () => {
       if (!nativeCaptionFallbackRef.current) return;
       sendYtCommand("loadModule", ["captions"]);
@@ -1424,6 +1426,17 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
       sendYtCommand("setOption", ["captions", "fontSize", 0]);
     };
+    // If iframe was booted with `cc_load_policy=0`, YouTube may not have loaded its captions module ->
+    // remount ONCE right at current second with `cc_load_policy=1&cc_lang_pref=...` so captions render 100% from user's residential IP!
+    if (!forceNativeCaptions && item.videoId) {
+      const safeSec = Math.max(0, Math.floor(curTimeRef.current || resumeStartRef.current || 0));
+      resumeStartRef.current = safeSec;
+      setForceNativeCaptions(true);
+      setYtBridgeReady(false);
+      setYtIframeLoaded(false);
+      setIframeEpoch((e) => e + 1);
+      return true;
+    }
     applyTrack();
     window.setTimeout(applyTrack, 500);
     window.setTimeout(applyTrack, 1500);
@@ -2135,7 +2148,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           if (!cancelled) setLoadingSubCues(false);
         }
       });
-    }, 550);
+    }, hasRealVideoStartedRef.current ? 0 : 400);
     return () => {
       cancelled = true;
       window.clearTimeout(delayId);
@@ -2257,19 +2270,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           let fbOrig: SubtitleCue[] = [];
           let fbCode = "";
           try {
-            const winFb = await Promise.any([
-              fetchBrowserDirectSubtitles(item.videoId, translateLang, ytProxyUrl).then((br) => {
-                if (!br.cues.length) throw new Error("0 br");
-                return { cues: br.cues, origCues: br.origCues, code: br.code || "" };
-              }),
-              fetchDirectFallbackSubtitles(item.videoId, translateLang, ytProxyUrl, true).then((wc) => {
-                if (!wc.length) throw new Error("0 fresh worker");
-                return { cues: wc, origCues: [] as SubtitleCue[], code: activeSubtitleTrack?.code || "" };
-              }),
-            ]);
-            fbCues = winFb.cues;
-            fbOrig = winFb.origCues;
-            fbCode = winFb.code;
+            const br = await fetchBrowserDirectSubtitles(item.videoId, translateLang, ytProxyUrl);
+            fbCues = br.cues;
+            fbOrig = br.origCues;
+            fbCode = br.code || "";
           } catch {}
           if (cancelled) return;
           if (fbCues.length > 0) {
@@ -2440,10 +2444,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // =========================================================================
   // TWO-WAY YOUTUBE POSTMESSAGE BRIDGE + 4-SIGNAL AD DETECTOR + HISTORY SYNC
   // =========================================================================
+  const lastBridgeEpochRef = useRef<number>(iframeEpoch);
   useEffect(() => {
     if (!useOfficialEmbed || !item.videoId || pipActive) return;
+    const isFreshIframeRemount = lastBridgeEpochRef.current !== iframeEpoch;
+    lastBridgeEpochRef.current = iframeEpoch;
+    if (isFreshIframeRemount) {
+      setYtBridgeReady(false);
+    }
     let lastSaveTs = 0;
-    let gotFirstMessage = ytBridgeReadyRef.current;
+    let gotFirstMessage = isFreshIframeRemount ? false : ytBridgeReadyRef.current;
     adActiveRef.current = false;
     let confirmedMainVidLocal = false;
     let lockedQualityApplied = false;
@@ -2500,7 +2510,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (msg.event === "onReady") {
         setYtBridgeReady(true);
         setYtIframeLoaded(true);
-        killYtNativeCaptions();
+        if (nativeCaptionFallbackRef.current) {
+          const tlNow = (translateLang || "").trim().toLowerCase();
+          const srcNow = nativeFallbackSrcRef.current || "";
+          const pCode = srcNow || (tlNow && tlNow !== "off" ? tlNow : "en");
+          const tOpt: Record<string, unknown> = { languageCode: pCode };
+          if (tlNow && tlNow !== "off" && !pCode.toLowerCase().startsWith(tlNow)) {
+            tOpt.translationLanguage = { languageCode: tlNow };
+          }
+          sendYtCommand("loadModule", ["captions"]);
+          sendYtCommand("setOption", ["captions", "track", tOpt]);
+          sendYtCommand("setOption", ["cc", "track", tOpt]);
+        } else {
+          killYtNativeCaptions();
+        }
         // If parked in invisible Standby Warmup mode, keep player silent & paused ready for 0ms launch!
         if (standbyRef.current) {
           sendYtCommand("mute");
@@ -3352,7 +3375,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         recordVideoWatchProgress(item.videoId, curTimeRef.current, d);
       }
     };
-  }, [useOfficialEmbed, item.videoId, reloadTick, pipActive]);
+  }, [useOfficialEmbed, item.videoId, reloadTick, iframeEpoch, pipActive]);
 
   // hls.js loads strictly on-demand when Relay HLS is active (0KB bandwidth stolen from initial video startup!)
 
@@ -5280,6 +5303,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                       win.postMessage(JSON.stringify({ event: "listening", id: widgetIdRef.current, channel: "widget" }), "*");
                       win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: widgetIdRef.current }), "*");
                       win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onError"], id: widgetIdRef.current }), "*");
+                      win.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onPlaybackQualityChange"], id: widgetIdRef.current }), "*");
 
                       if (!nativeCaptionFallbackRef.current) {
                         win.postMessage(JSON.stringify({ event: "command", func: "setOption", args: ["captions", "track", {}], id: widgetIdRef.current }), "*");

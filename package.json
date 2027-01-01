@@ -1,7 +1,7 @@
 {
   "name": "homa-workspace",
   "private": true,
-  "version": "14.75.0",
+  "version": "14.76.0",
   "type": "module",
   "description": "هَما — فضای شخصی زمان، تمرکز و یادگیری",
   "scripts": {
