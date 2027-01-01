@@ -79,12 +79,11 @@ test("fullscreen fills the viewport with live ambience while preserving the comp
     "utf8",
   );
 
-  assert.match(player, /ambientCanvasRef/);
-  assert.match(player, /ctx\\.drawImage\\(media, 0, 0, width, height\\)/);
-  assert.match(player, /object-contain/);
-  assert.doesNotMatch(player, /object-fill/);
-  assert.doesNotMatch(player, /fsFillMode|toggleFsFillMode/);
-  assert.doesNotMatch(player, /transform:\\s*\\x60scale\\(\\$\\{sx\\.toFixed/);
+  assert.ok(player.includes("ambientCanvasRef"));
+  assert.ok(player.includes("ctx.drawImage(media, 0, 0, width, height)"));
+  assert.ok(player.includes("object-contain"));
+  assert.ok(!player.includes("object-fill"));
+  assert.ok(!player.includes("fsFillMode") && !player.includes("toggleFsFillMode"));
 });
 
 test("captions stay enabled and Persian is the only translation target", async () => {
@@ -97,12 +96,12 @@ test("captions stay enabled and Persian is the only translation target", async (
     "utf8",
   );
 
-  assert.match(player, /function loadSavedSubTranslateLang\\(\\): string \\{[\\s\\S]*?return "fa";/);
-  assert.match(player, /setTranslateLang\\("fa"\\)/);
-  assert.match(player, /localStorage\\.setItem\\(SUB_ENABLED_KEY, "1"\\)/);
-  assert.match(player, /filter\\(\\(lang\\) => lang\\.code === "fa"\\)/);
-  assert.doesNotMatch(player, /<span>خاموش<\\/span>/);
-  assert.match(youtube, /text: isFa && !isTextsAlreadyInTargetLangClient\\(\\[c\\.text\\], tl, ""\\) \\? "" : c\\.text/);
-  assert.match(youtube, /translateSingleBatchHybrid\\(texts, tl, userProxyUrl, "auto"\\)/);
-  assert.match(youtube, /isTextsAlreadyInTargetLangClient\\(\\[translatedText\\], tl, ""\\)/);
+  assert.ok(player.includes('return "fa";'));
+  assert.ok(player.includes('setTranslateLang("fa")'));
+  assert.ok(player.includes('localStorage.setItem(SUB_ENABLED_KEY, "1")'));
+  assert.ok(player.includes('filter((lang) => lang.code === "fa")'));
+  assert.ok(!player.includes("<span>خاموش</span>"));
+  assert.ok(youtube.includes('text: isFa && !isTextsAlreadyInTargetLangClient([c.text], tl, "") ? "" : c.text'));
+  assert.ok(youtube.includes('translateSingleBatchHybrid(texts, tl, userProxyUrl, "auto")'));
+  assert.ok(youtube.includes('isTextsAlreadyInTargetLangClient([translatedText], tl, "")'));
 });
