@@ -883,6 +883,7 @@ async function sendYouTubeOAuthAction(
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : "request_failed" };
   }
+  return { ok: false, reason: "unsupported_action" };
 }
 
 const inflightJsonMap = new Map<string, Promise<unknown>>();
