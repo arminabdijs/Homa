@@ -3156,6 +3156,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             hls.startLevel = bestIdx;
             hls.loadLevel = bestIdx;
             hls.nextLevel = bestIdx;
+            hls.currentLevel = bestIdx;
             setQualityStatusLabel(`${tier}p`);
           } else {
             pinnedHlsLevelRef.current = -1;
@@ -6026,9 +6027,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           >
             <span className="w-2 h-2 border-t-2 border-r-2 border-white/70 rounded-tr-[3px]" />
           </div>
-          {/* Subtle dim mask when paused inside floating PiP so YouTube pause shelf stays 100% hidden */}
+          {/* Minimal pause dim only: preserve sharpness and never blur the paused frame. */}
           {useOfficialEmbed && hasRealVideoStarted && (!mpPlaying || ytPlayerState === 0) && (
-            <div className="pointer-events-none absolute inset-0 z-25 bg-[#07080c]/72 backdrop-blur-[4px] transition-opacity" />
+            <div className="pointer-events-none absolute inset-0 z-25 bg-black/[0.005] transition-opacity" />
           )}
 
           <div
@@ -6384,6 +6385,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
+              <button type="button" onClick={toggleVideoFitMode} aria-pressed={videoFitMode === "cover"} title={videoFitMode === "cover" ? "نمایش کامل تصویر بدون برش" : "پرکردن قاب با حفظ نسبت تصویر؛ لبه‌ها ممکن است بریده شوند"} aria-label={videoFitMode === "cover" ? "نمایش کامل تصویر" : "پرکردن قاب با حفظ نسبت تصویر"} className={clsx("w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center transition", videoFitMode === "cover" ? "text-accent bg-white/15" : "text-white/85 hover:text-white")}>
+                {videoFitMode === "cover" ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+
               {onToggleFocusCinema && !compact && !effectiveFullscreen && (
                 <button
                   type="button"
@@ -6411,10 +6416,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   {theaterMode ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                 </button>
               )}
-
-              <button type="button" onClick={toggleVideoFitMode} aria-pressed={videoFitMode === "cover"} title={videoFitMode === "cover" ? "نمایش کامل تصویر بدون برش" : "پرکردن قاب با حفظ نسبت تصویر؛ لبه‌ها ممکن است بریده شوند"} aria-label={videoFitMode === "cover" ? "نمایش کامل تصویر" : "پرکردن قاب با حفظ نسبت تصویر"} className={clsx("w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center transition", videoFitMode === "cover" ? "text-accent bg-white/15" : "text-white/85 hover:text-white")}>
-                {videoFitMode === "cover" ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-              </button>
 
 
               {!compact && (
