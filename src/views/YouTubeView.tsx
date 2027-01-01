@@ -1260,6 +1260,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       data.youtubeLikedVideos.find((x) => x.videoId === h.videoId) ||
       data.youtubeWatchLater.find((x) => x.videoId === h.videoId);
     if (fromSaved) return fromSaved;
+    const createdAt = Date.now();
     return {
       id: `yt_${h.videoId}`,
       title: "در حال بارگذاری ویدیو...",
@@ -1268,6 +1269,8 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       url: `https://www.youtube.com/watch?v=${h.videoId}`,
       thumbnail: getFastThumbnailUrl(h.videoId, "direct", data.settings.ytProxyUrl, true),
       channel: "YouTube",
+      addedAt: createdAt,
+      updatedAt: createdAt,
     };
   }, []);
 
@@ -1925,7 +1928,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     setNavIdx(nextIdx);
     if (usePlannerStore.getState().route === "youtube") {
       try {
-        const nextHash = buildYouTubeHash(entry.page, entry.watchItem?.videoId, entry.channelId);
+        const nextHash = buildYouTubeHash(entry.page, entry.watchItem?.videoId || undefined, entry.channelId);
         window.history.pushState({ sbYtNavIdx: nextIdx, sbYtNavId: nextSnap.id }, "", nextHash);
       } catch {}
     }
@@ -4769,6 +4772,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
           videoId: warmSeedVid,
           url: `https://www.youtube.com/watch?v=${warmSeedVid}`,
           addedAt: 0,
+          updatedAt: 0,
         };
         return (
         <div
