@@ -101,6 +101,7 @@ function buildSameOriginPipUrl(videoId: string, playlistId?: string, startSec = 
 type SettingsPanel = "root" | "speed" | "subtitles" | "subtitle-translate";
 type SubtitleSize = "sm" | "md" | "lg";
 type SubtitleBgStyle = "youtube" | "solid" | "outline";
+type VideoFitMode = "contain" | "cover";
 type SubtitleColor = "white" | "yellow" | "cyan" | "lime" | "amber" | "pink";
 
 const SUB_TLANG_KEY = "sb_yt_sub_tlang_v2";
@@ -109,6 +110,14 @@ const SUB_SIZE_KEY = "sb_yt_sub_size_v1";
 const SUB_BG_KEY = "sb_yt_sub_bg_v1";
 const SUB_COLOR_KEY = "sb_yt_sub_color_v1";
 const SUB_BILINGUAL_KEY = "sb_yt_sub_bilingual_v1";
+const QUALITY_LOCK_KEY = "sb_yt_quality_lock_v1";
+const VIDEO_FIT_KEY = "sb_yt_video_fit_v1";
+function loadSavedQualityLock(): boolean {
+  try { return localStorage.getItem(QUALITY_LOCK_KEY) !== "0"; } catch { return true; }
+}
+function loadSavedVideoFitMode(): VideoFitMode {
+  try { return localStorage.getItem(VIDEO_FIT_KEY) === "cover" ? "cover" : "contain"; } catch { return "contain"; }
+}
 
 const SUBTITLE_COLOR_PRESETS: Array<{ id: SubtitleColor; label: string; hex: string }> = [
   { id: "white", label: "سفید", hex: "#ffffff" },
@@ -850,6 +859,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [localUrl, setLocalUrl] = useState<string | null>(null);
   const [ytStream, setYtStream] = useState<ResolvedYouTubeStream | null>(null);
   const [selectedQualityUrl, setSelectedQualityUrl] = useState<string>("");
+  const [qualityLockEnabled, setQualityLockEnabled] = useState<boolean>(() => loadSavedQualityLock());
+  const qualityLockEnabledRef = useRef<boolean>(qualityLockEnabled);
+  qualityLockEnabledRef.current = qualityLockEnabled;
+  const pinnedHlsLevelRef = useRef<number>(-1);
+  const embedQualityCodeRef = useRef<string>("default");
+  const [qualityStatusLabel, setQualityStatusLabel] = useState<string>("720p → 480p → خودکار");
+  const [videoFitMode, setVideoFitMode] = useState<VideoFitMode>(() => loadSavedVideoFitMode());
   const [preferHls, setPreferHls] = useState<boolean>(false);
   const [fallbackIdx, setFallbackIdx] = useState<number>(0);
   const [muted, setMuted] = useState(false);
@@ -3131,14 +3147,24 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
           if (cancelled) return;
           hlsMediaRecoveryCountRef.current = 0;
-          // Start at 720p, or 480p when 720p is absent, while leaving ABR
-          // enabled so HLS.js can step down when bandwidth/device decoding needs it.
-          // If neither preferred tier exists, start in full Auto mode.
+          // Lock manually to 720p, then 480p. Use Auto only if both are absent.
+          // A slow connection buffers at the chosen tier instead of silently downshifting.
           const bestIdx = pickBestHlsLevel720(data.levels || []);
-          hls.startLevel = bestIdx >= 0 ? bestIdx : -1;
-          hls.currentLevel = -1;
-          hls.nextLevel = -1;
-          hls.loadLevel = -1;
+          if (qualityLockEnabledRef.current && bestIdx >= 0) {
+            pinnedHlsLevelRef.current = bestIdx;
+            const tier = classifyResolutionTier(data.levels[bestIdx]?.width, data.levels[bestIdx]?.height);
+            hls.startLevel = bestIdx;
+            hls.loadLevel = bestIdx;
+            hls.nextLevel = bestIdx;
+            setQualityStatusLabel(`${tier}p`);
+          } else {
+            pinnedHlsLevelRef.current = -1;
+            hls.startLevel = -1;
+            hls.currentLevel = -1;
+            hls.nextLevel = -1;
+            hls.loadLevel = -1;
+            setQualityStatusLabel(qualityLockEnabledRef.current ? "خودکار · 720p/480p موجود نیست" : "خودکار");
+          }
 
           if (resumeStartRef.current > 2) {
             try { videoEl.currentTime = resumeStartRef.current; } catch {}
@@ -3147,7 +3173,19 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         });
 
         hls.on(Hls.Events.ERROR, (_evt, data) => {
-          if (cancelled || !data.fatal) return;
+          if (cancelled) return;
+          // hls.js may reset a manual level to Auto after fragment errors; re-apply the pinned tier.
+          const pinnedLevel = pinnedHlsLevelRef.current;
+          if (qualityLockEnabledRef.current && pinnedLevel >= 0 &&
+            (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR || data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT)) {
+            window.setTimeout(() => {
+              if (!cancelled && hlsRef.current === hls && qualityLockEnabledRef.current) {
+                hls.loadLevel = pinnedLevel;
+                hls.nextLevel = pinnedLevel;
+              }
+            }, 0);
+          }
+          if (!data.fatal) return;
           if (data.type === Hls.ErrorTypes.MEDIA_ERROR && hlsMediaRecoveryCountRef.current < 1) {
             hlsMediaRecoveryCountRef.current += 1;
             hls.recoverMediaError();
@@ -3194,6 +3232,29 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
     };
   }, [useHlsPlayback, ytStream?.hlsUrl, ytStream?.videoUrl]);
+
+  useEffect(() => {
+    const hls = hlsRef.current;
+    if (!hls || !hls.levels?.length) return;
+    const bestIdx = pickBestHlsLevel720(hls.levels);
+    if (qualityLockEnabled && bestIdx >= 0) {
+      pinnedHlsLevelRef.current = bestIdx;
+      const level = hls.levels[bestIdx];
+      const tier = classifyResolutionTier(level?.width, level?.height);
+      hls.startLevel = bestIdx;
+      hls.loadLevel = bestIdx;
+      hls.nextLevel = bestIdx;
+      hls.currentLevel = bestIdx;
+      setQualityStatusLabel(`${tier}p`);
+    } else {
+      pinnedHlsLevelRef.current = -1;
+      hls.startLevel = -1;
+      hls.currentLevel = -1;
+      hls.nextLevel = -1;
+      hls.loadLevel = -1;
+      setQualityStatusLabel(qualityLockEnabled ? "خودکار · 720p/480p موجود نیست" : "خودکار");
+    }
+  }, [qualityLockEnabled]);
 
   const activeMediaEl = (): HTMLMediaElement | null => videoRef.current || audioRef.current;
 
