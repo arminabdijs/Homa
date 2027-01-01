@@ -995,7 +995,7 @@ export async function fetchTrendingVideos(
     })());
   }
 
-  const pipedProbes: Array<Promise<TrendingResult>> = PUBLIC_PIPED_INSTANCES.slice(0, 4).map(async (base) => {
+  const pipedProbes: Array<Promise<TrendingResult>> = cont ? [] : PUBLIC_PIPED_INSTANCES.slice(0, 4).map(async (base) => {
     const list = await fetchJsonTimeout<Array<{
       url?: string;
       title?: string;
@@ -1033,7 +1033,7 @@ export async function fetchTrendingVideos(
     return { items: mapped, via: "public" as const };
   });
 
-  const invidiousProbes: Array<Promise<TrendingResult>> = PUBLIC_INVIDIOUS_INSTANCES.slice(0, 3).map(async (base) => {
+  const invidiousProbes: Array<Promise<TrendingResult>> = cont ? [] : PUBLIC_INVIDIOUS_INSTANCES.slice(0, 3).map(async (base) => {
     const list = await fetchJsonTimeout<Array<{
       videoId?: string;
       title?: string;
@@ -1095,7 +1095,8 @@ export async function fetchSearchSuggestions(query: string, userProxyUrl?: strin
       return d.suggestions.slice(0, 8);
     }));
   }
-  candidates.push(...PUBLIC_PIPED_INSTANCES.slice(0, 3).map(async (base) => {
+  if ((tab === "videos" || tab === "all") && sort === "latest" && !q && !continuation) {
+    candidates.push(...PUBLIC_PIPED_INSTANCES.slice(0, 3).map(async (base) => {
     const list = await fetchJsonTimeout<string[]>(
       `${base}/suggestions?query=${encodeURIComponent(q)}`,
       2600
@@ -1204,7 +1205,9 @@ export async function searchYouTubeFull(
     })());
   }
 
-  const publicProbes: Array<Promise<SearchResult>> = PUBLIC_PIPED_INSTANCES.slice(0, 4).map(async (base) => {
+  const canUsePipedSearchFallback = !continuation && sort === "relevance" && duration === "any" && upload === "any";
+  const publicProbes: Array<Promise<SearchResult>> = canUsePipedSearchFallback
+    ? PUBLIC_PIPED_INSTANCES.slice(0, 4).map(async (base) => {
     const d = await fetchJsonTimeout<{
       items?: Array<{
         type?: string;
@@ -1279,7 +1282,8 @@ export async function searchYouTubeFull(
 
     if (!items.length && !channels.length && !playlists.length) throw new Error("Piped search returned no results");
     return { items, channels, playlists, via: "public" as const };
-  });
+  })
+    : [];
 
   try {
     const winner = await Promise.any([...candidates, ...publicProbes]);
@@ -2830,7 +2834,8 @@ export async function fetchYouTubeChannel(
       verified: Boolean(d.verified),
       videos,
     };
-  }));
+    }));
+  }
 
   try {
     const out = await Promise.any(candidates);
@@ -3049,9 +3054,14 @@ export async function resolveYouTubePlayable(
         `${proxy}/api/streams/${encodeURIComponent(videoId)}?${params.toString()}`,
         6500
       );
+      const hasPreferredQuality = (d?.qualities || []).some((quality) => {
+        const height = Number(quality.height) ||
+          (parseInt(String(quality.label || "").match(/\d+/)?.[0] || "0", 10) || 0);
+        return height === 720 || height === 480;
+      });
       const hasPlayable = preferAudioOnly
         ? Boolean(d?.audioUrl || d?.videoUrl || d?.hlsUrl)
-        : Boolean(d?.videoUrl || d?.hlsUrl);
+        : Boolean(d?.hlsUrl || hasPreferredQuality || (!d?.qualities?.length && d?.videoUrl));
       if (!hasPlayable) throw new Error("Worker returned no stream suitable for the requested media mode");
 
       return {
@@ -3139,12 +3149,15 @@ export async function resolveYouTubePlayable(
     const hlsRawUrl = typeof d.hls === "string" && d.hls ? d.hls : undefined;
     const videoRawUrl = muxedVideos[0]?.url;
     const audioRawUrl = audioStreams[0]?.url || videoRawUrl;
+    const preferredMuxed = muxedVideos.find((stream) => stream.parsedHeight === 720 || stream.parsedHeight === 480);
     const hlsUrl = wrapPipedHlsUrl(hlsRawUrl);
-    const videoUrl = wrapPipedMediaUrl(videoRawUrl);
+    const selectedVideoRawUrl = preferredMuxed?.url || (hlsUrl ? videoRawUrl : undefined);
+    const videoUrl = wrapPipedMediaUrl(selectedVideoRawUrl);
     const audioUrl = wrapPipedMediaUrl(audioRawUrl);
 
-    // A video request must never be reported as playable using audio-only data.
-    if (preferAudioOnly ? !audioUrl : (!videoUrl && !hlsUrl)) {
+    // A regular video needs an adaptive HLS source or an exact preferred 720p/480p file.
+    // If neither exists, let YouTube's official player handle Auto instead of pinning 360p/1080p.
+    if (preferAudioOnly ? !audioUrl : (!hlsUrl && !preferredMuxed)) {
       throw new Error("Piped returned no playable stream for this media mode");
     }
 
