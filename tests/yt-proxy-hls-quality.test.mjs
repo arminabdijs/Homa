@@ -73,14 +73,36 @@ test("HLS targetH preserves the full manifest and Auto when neither preferred ti
   assert.match(output, /RESOLUTION=640x360/);
 });
 
-test("fullscreen player preserves native aspect ratio and does not use object-fill", async () => {
+test("fullscreen fills the viewport with live ambience while preserving the complete foreground video", async () => {
   const player = await readFile(
     new URL("../src/components/media/SmartMediaPlayer.tsx", import.meta.url),
     "utf8",
   );
 
+  assert.match(player, /ambientCanvasRef/);
+  assert.match(player, /ctx\\.drawImage\\(media, 0, 0, width, height\\)/);
   assert.match(player, /object-contain/);
   assert.doesNotMatch(player, /object-fill/);
-  assert.doesNotMatch(player, /transform:\s*\x60scale\(\$\{sx\.toFixed/);
-  assert.match(player, /useState<"ambient" \| "black">/);
+  assert.doesNotMatch(player, /fsFillMode|toggleFsFillMode/);
+  assert.doesNotMatch(player, /transform:\\s*\\x60scale\\(\\$\\{sx\\.toFixed/);
+});
+
+test("captions stay enabled and Persian is the only translation target", async () => {
+  const player = await readFile(
+    new URL("../src/components/media/SmartMediaPlayer.tsx", import.meta.url),
+    "utf8",
+  );
+  const youtube = await readFile(
+    new URL("../src/lib/youtube.ts", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(player, /function loadSavedSubTranslateLang\\(\\): string \\{[\\s\\S]*?return "fa";/);
+  assert.match(player, /setTranslateLang\\("fa"\\)/);
+  assert.match(player, /localStorage\\.setItem\\(SUB_ENABLED_KEY, "1"\\)/);
+  assert.match(player, /filter\\(\\(lang\\) => lang\\.code === "fa"\\)/);
+  assert.doesNotMatch(player, /<span>خاموش<\\/span>/);
+  assert.match(youtube, /text: isFa && !isTextsAlreadyInTargetLangClient\\(\\[c\\.text\\], tl, ""\\) \\? "" : c\\.text/);
+  assert.match(youtube, /translateSingleBatchHybrid\\(texts, tl, userProxyUrl, "auto"\\)/);
+  assert.match(youtube, /isTextsAlreadyInTargetLangClient\\(\\[translatedText\\], tl, ""\\)/);
 });
