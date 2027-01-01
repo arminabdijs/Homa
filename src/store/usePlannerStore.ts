@@ -887,6 +887,46 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       return false;
     },
 
+    async connectGoogleYouTube() {
+      const result = await connectYouTubeAccount();
+      set({ youtubeConnected: result.ok });
+      if (result.error) get().addToast(result.error, { type: "error" });
+      return result;
+    },
+
+    async registerUniversal(input) {
+      const result = await registerUniversalAccount(input);
+      if (result.ok && result.user) {
+        set({
+          universalUser: result.user,
+          syncStatus: result.user.mode === "cloud" ? "synced" : "offline",
+          syncMessage: result.user.mode === "cloud" ? "همگام‌سازی ابری فعال" : "حساب محلی فعال",
+        });
+      }
+      return { ok: result.ok, message: result.message };
+    },
+
+    async loginUniversal(input) {
+      const result = await loginUniversalAccount(input);
+      if (result.ok && result.user) {
+        set({
+          universalUser: result.user,
+          syncStatus: result.user.mode === "cloud" ? "synced" : "offline",
+          syncMessage: result.user.mode === "cloud" ? "همگام‌سازی ابری فعال" : "حساب محلی فعال",
+        });
+      }
+      return { ok: result.ok, message: result.message };
+    },
+
+    logoutUniversal() {
+      logoutUniversalAccount();
+      set({
+        universalUser: null,
+        syncStatus: "disconnected",
+        syncMessage: "ذخیره روی این دستگاه",
+      });
+    },
+
     replaceAllData(next, syncCloud = true) {
       const rawNorm = normalizeState(next);
       const normalized = syncCloud ? rawNorm : preserveLocalYouTubeState(get().data, rawNorm);
