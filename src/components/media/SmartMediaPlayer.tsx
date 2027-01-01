@@ -3085,7 +3085,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       const lockedHlsUrl = appendHlsTargetHeight(hlsUrl, TARGET_MAX_HEIGHT);
       if (Hls.isSupported()) {
         const hls = new Hls({
-          enableWorker: false,
+          enableWorker: true,
           lowLatencyMode: false,
           capLevelToPlayerSize: false,
           startLevel: -1,
@@ -3122,8 +3122,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           hls.destroy();
           hlsRef.current = null;
           if (ytStream?.videoUrl && preferHls) {
+            const preferredFallback = pickBestQuality720(ytStream.qualities || []);
             setPreferHls(false);
-            setSelectedQualityUrl(ytStream.videoUrl);
+            setSelectedQualityUrl(preferredFallback?.url || ytStream.videoUrl);
             return;
           }
           setRelayBypassing(false);
