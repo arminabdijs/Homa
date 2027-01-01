@@ -277,4 +277,10 @@ test("playback and comments race the Worker with direct Piped recovery", async (
   assert.match(comments, /Public Piped mirrors and the configured Worker race each other/);
   assert.match(comments, /Promise\.any\(tasks\)/);
   assert.match(comments, /Never send a Piped continuation token to the Worker/);
+  assert.match(streams, /const preferredMuxed = muxedVideos\\.find/);
+  assert.match(streams, /!hlsUrl && !preferredMuxed/);
+  assert.match(trending, /cont \\? \\[\\] : PUBLIC_PIPED_INSTANCES/);
+  assert.match(trending, /cont \\? \\[\\] : PUBLIC_INVIDIOUS_INSTANCES/);
+  assert.match(search, /canUsePipedSearchFallback = !continuation && sort === "relevance"/);
+  assert.match(channel, /tab === "videos" \\|\\| tab === "all"/);
 });
