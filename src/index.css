@@ -224,6 +224,8 @@
 
 .modal-overlay {
   background-color: var(--backdrop);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 
 .font-tnum {
@@ -542,7 +544,6 @@ input[type="range"].sb-range::-webkit-slider-thumb {
   .backdrop-blur-md,
   .backdrop-blur-lg,
   .backdrop-blur-xl,
-  .backdrop-blur-2xl,
   .surface-glass {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
@@ -568,10 +569,4 @@ input[type="range"].sb-range::-webkit-slider-thumb {
 }
 .sb-search-pinned {
   animation: sbSearchPinIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-/* Smooth RTL trailing-edge fade on horizontal chip/nav rails (prevents harsh mid-letter clipping!) */
-.sb-rail-fade-rtl {
-  -webkit-mask-image: linear-gradient(to right, transparent 0px, #000 22px, #000 100%);
-  mask-image: linear-gradient(to right, transparent 0px, #000 22px, #000 100%);
 }

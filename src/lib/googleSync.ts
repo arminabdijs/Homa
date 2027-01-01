@@ -1,7 +1,7 @@
 import { bridgeGoogleIdTokenToCloud, bridgeGoogleToUniversalCloud, logoutUniversalAccount } from "./universalAuth";
 import type { CloudSnapshot, GoogleProfile, PlannerState, SyncMeta, SyncStatus } from "../types/planner";
 import { todayKey } from "./jalali";
-import { getLocalOwnerUid, mergeStates, normalizeState, prepareStateForCloud, preserveLocalYouTubeState, setLocalOwnerUid } from "./storage";
+import { mergeStates, normalizeState, prepareStateForCloud, preserveLocalYouTubeState } from "./storage";
 import {
   decryptPayload,
   encryptPayload,
@@ -84,7 +84,6 @@ declare global {
 export interface SyncCallbacks {
   getState: () => PlannerState;
   replaceState: (next: PlannerState, syncToCloud?: boolean) => void;
-  resetLocalForAccountSwitch?: (nextUid: string) => Promise<void>;
   onStatusChange: (status: SyncStatus, message: string, profile: GoogleProfile | null) => void;
   onConflict: (remote: PlannerState) => void;
   onToast: (message: string, type?: "default" | "warn" | "error") => void;
@@ -519,13 +518,11 @@ export function scheduleGooglePush() {
     if (pushTimer) { window.clearTimeout(pushTimer); pushTimer = null; }
     return;
   }
-  if (pushTimer) {
-    window.clearTimeout(pushTimer);
-    pushTimer = null;
-  }
+  if (pushTimer) return;
+  const intervalMs = intervalMin * 60 * 1000;
   const lastAt = getSyncMeta().lastSyncedAt || 0;
-  const elapsed = lastAt > 0 ? Date.now() - lastAt : 999999;
-  const delayMs = Math.max(12000, 35000 - elapsed);
+  const elapsed = lastAt > 0 ? Date.now() - lastAt : 0;
+  const delayMs = lastAt > 0 ? Math.max(60000, intervalMs - elapsed) : intervalMs;
   pushTimer = window.setTimeout(() => {
     pushTimer = null;
     pushToGoogleNow(false);
@@ -726,16 +723,6 @@ export async function signInGoogle(): Promise<GoogleProfile | null> {
     const profile = await fetchUserProfile();
     if (profile && tok) {
       const bridged = await bridgeGoogleToUniversalCloud(tok, profile);
-      if (!bridged.ok) {
-        const gKey = `google_${(profile.email || profile.sub || "").trim().toLowerCase()}`;
-        const prevOwner = getLocalOwnerUid();
-        if (prevOwner && prevOwner.startsWith("google_") && prevOwner !== gKey && callbacks?.resetLocalForAccountSwitch) {
-          await callbacks.resetLocalForAccountSwitch(gKey);
-        }
-        if (!prevOwner || prevOwner.startsWith("google_")) {
-          setLocalOwnerUid(gKey);
-        }
-      }
       if (grantedDriveScope) {
         await pullAndReconcile(false, false);
       }
@@ -760,11 +747,7 @@ export async function signInGoogle(): Promise<GoogleProfile | null> {
   }
 }
 
-export function signOutGoogle(silent = false) {
-  if (pushTimer) {
-    window.clearTimeout(pushTimer);
-    pushTimer = null;
-  }
+export function signOutGoogle() {
   if (accessToken && window.google?.accounts?.oauth2) {
     try { window.google.accounts.oauth2.revoke(accessToken); } catch {}
   }
@@ -778,9 +761,7 @@ export function signOutGoogle(silent = false) {
   setSyncMeta({ fileId: null, lastSyncedAt: null });
   emitStatus("disconnected", "ذخیره روی این دستگاه");
   logoutUniversalAccount(true);
-  if (!silent) {
-    callbacks?.onToast("از حساب کاربری خارج شدید.");
-  }
+  callbacks?.onToast("از حساب کاربری خارج شدید. اطلاعات محلی همچنان محفوظ هستند.");
 }
 
 export async function getYouTubeAccessToken(interactive = false): Promise<string | null> {

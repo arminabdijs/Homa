@@ -385,11 +385,9 @@ export function buildDirectEmbedUrl(
   startSec = 0,
   preferredQuality?: string,
   mute = false,
-  useNoCookie = false,
-  ccLoadPolicy = false,
-  ccLangPref = ""
+  useNoCookie = false
 ): string {
-  // Official www.youtube.com/embed (`controls=0&fs=0` -> Homa Cinema HUD + optional native residential-IP CC fallback!)
+  // Official www.youtube.com/embed (`controls=0&fs=0&cc_load_policy=0` -> 100% Madar Cinema HUD & Custom Subtitle Template ONLY!)
   const params = new URLSearchParams({
     enablejsapi: "1",
     controls: "0",
@@ -399,14 +397,11 @@ export function buildDirectEmbedUrl(
     disablekb: "1",
     rel: "0",
     hl: "fa",
-    cc_load_policy: ccLoadPolicy ? "1" : "0",
+    cc_load_policy: "0",
     iv_load_policy: "3",
     playsinline: "1",
     autoplay: autoplay ? "1" : "0",
   });
-  if (ccLoadPolicy && ccLangPref && ccLangPref !== "off") {
-    params.set("cc_lang_pref", ccLangPref);
-  }
   if (typeof window !== "undefined" && window.location?.origin) {
     params.set("origin", window.location.origin);
   }
@@ -888,13 +883,13 @@ async function sendYouTubeOAuthAction(
 
 const inflightJsonMap = new Map<string, Promise<unknown>>();
 
-async function fetchJsonTimeout<T>(url: string, timeoutMs = 11000, retries = 1): Promise<T> {
+async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T> {
   const existing = inflightJsonMap.get(url);
   if (existing) return existing as Promise<T>;
 
-  const runAttempt = async (ms: number): Promise<T> => {
+  const reqPromise = (async () => {
     const ctrl = new AbortController();
-    const id = window.setTimeout(() => ctrl.abort(), ms);
+    const id = window.setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       // Pure header-free GET -> CORS Simple Request (ZERO OPTIONS preflight -> 2x faster TTFB!)
       const res = await fetch(url, { signal: ctrl.signal });
@@ -902,19 +897,6 @@ async function fetchJsonTimeout<T>(url: string, timeoutMs = 11000, retries = 1):
       return (await res.json()) as T;
     } finally {
       window.clearTimeout(id);
-    }
-  };
-
-  const reqPromise = (async () => {
-    try {
-      return await runAttempt(timeoutMs);
-    } catch (err) {
-      if (retries > 0) {
-        await new Promise((r) => window.setTimeout(r, 320));
-        return await runAttempt(Math.max(timeoutMs, 12000));
-      }
-      throw err;
-    } finally {
       inflightJsonMap.delete(url);
     }
   })();
@@ -985,7 +967,7 @@ export async function fetchTrendingVideos(
       const qs = new URLSearchParams({ region, ...(cont ? { continuation: cont } : {}) }).toString();
       const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[]; continuation?: string }>(
         `${proxy}/api/trending?${qs}`,
-        11000
+        5500
       );
       if (Array.isArray(d?.items) && d.items.length > 0) {
         const out = { items: sortVideosNewestFirst(filterOutShorts(d.items)), continuation: d.continuation || "", via: "worker" as const };
@@ -1092,7 +1074,7 @@ export async function fetchSearchSuggestions(query: string, userProxyUrl?: strin
     try {
       const d = await fetchJsonTimeout<{ suggestions?: string[] }>(
         `${proxy}/api/suggestions?q=${encodeURIComponent(q)}`,
-        5000, 0
+        2600
       );
       if (Array.isArray(d?.suggestions)) {
         const res = d.suggestions.slice(0, 8);
@@ -1173,7 +1155,7 @@ export async function searchYouTubeFull(
         channels?: YouTubeChannelCard[];
         playlists?: YouTubePlaylistCard[];
         continuation?: string;
-      }>(`${proxy}/api/search?${qs}`, 11500);
+      }>(`${proxy}/api/search?${qs}`, 6500);
       if (
         (Array.isArray(d?.items) && d.items.length > 0) ||
         (Array.isArray(d?.channels) && d.channels.length > 0) ||
@@ -1338,8 +1320,7 @@ export const SUBTITLE_TRANSLATE_LANGUAGES: SubtitleTranslateLang[] = [
 export function buildSubtitleFetchUrl(
   baseTrackUrl: string,
   sourceCode: string,
-  translateLang: string,
-  forNativeTrack = false
+  translateLang: string
 ): string {
   if (!baseTrackUrl) return "";
   if (baseTrackUrl.startsWith("local://")) return baseTrackUrl;
@@ -1349,21 +1330,12 @@ export function buildSubtitleFetchUrl(
   try {
     const u = new URL(baseTrackUrl);
     if (u.pathname === "/api/subtitles") {
-      u.searchParams.set("sv", "6");
-      if (!forNativeTrack) {
-        // Return extracted cues in 0.4-2.5s (NEVER stall 11s translating 10-hour videos synchronously in Worker!)
-        // SmartMediaPlayer translates the exact current playback position progressively to fluent Persian in ~0.5s!
-        u.searchParams.set("raw", "1");
-        u.searchParams.delete("tlang");
-      } else if (needTlang) {
-        u.searchParams.set("tlang", cleanTlang);
-      }
-    } else if (needTlang) {
-      u.searchParams.set("tlang", cleanTlang);
+      u.searchParams.set("sv", "3");
     }
+    if (needTlang) u.searchParams.set("tlang", cleanTlang);
     return u.toString();
   } catch {
-    if (!needTlang || !forNativeTrack) return baseTrackUrl;
+    if (!needTlang) return baseTrackUrl;
     const sep = baseTrackUrl.includes("?") ? "&" : "?";
     return `${baseTrackUrl}${sep}tlang=${encodeURIComponent(cleanTlang)}`;
   }
@@ -1375,7 +1347,7 @@ export async function fetchYouTubeCaptions(
 ): Promise<YouTubeSubtitleTrack[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
-  const ck = `captions18:${videoId}:${proxy}`;
+  const ck = `captions16:${videoId}:${proxy}`;
   const cached = cacheGet<YouTubeSubtitleTrack[]>(ck);
   if (cached && cached.length > 0) return cached;
   try {
@@ -1465,12 +1437,12 @@ export interface SubtitleFetchResult {
 
 export async function fetchSubtitleCuesWithMeta(vttUrl: string): Promise<SubtitleFetchResult> {
   if (!vttUrl) return { cues: [], status: "empty" };
-  const ck = `vtt20:${vttUrl}`;
+  const ck = `vtt17:${vttUrl}`;
   const cached = cacheGet<SubtitleFetchResult>(ck);
   if (cached && (cached.cues.length > 0 || cached.status === "music-only")) return cached;
   try {
     const ctrl = new AbortController();
-    const tid = window.setTimeout(() => ctrl.abort(), 13500);
+    const tid = window.setTimeout(() => ctrl.abort(), 22000);
     try {
       const res = await fetch(vttUrl, { signal: ctrl.signal });
       if (!res.ok) return { cues: [], status: "empty" };
@@ -1505,14 +1477,13 @@ export async function fetchSubtitleCues(vttUrl: string): Promise<SubtitleCue[]> 
 
 export async function fetchDirectFallbackSubtitles(
   videoId: string,
-  _translateLang: string,
-  userProxyUrl?: string,
-  fresh = false
+  translateLang: string,
+  userProxyUrl?: string
 ): Promise<SubtitleCue[]> {
   const proxy = getEffectiveProxyUrl(userProxyUrl);
   if (!proxy || !videoId) return [];
-  const freshParam = fresh ? `&fresh=1&r=${Date.now()}` : "";
-  return await fetchSubtitleCues(`${proxy}/api/subtitles?vid=${encodeURIComponent(videoId)}&sv=6&raw=1${freshParam}`);
+  const tlangParam = translateLang && translateLang !== "off" ? `&tlang=${encodeURIComponent(translateLang)}` : "";
+  return await fetchSubtitleCues(`${proxy}/api/subtitles?vid=${encodeURIComponent(videoId)}&sv=3${tlangParam}`);
 }
 
 function normalizeSubMarkerDigits(s: string): string {
@@ -1989,7 +1960,6 @@ export async function translateSubtitleCuesProgressively(
     sourceCode?: string;
     cacheKey?: string;
     priorityTimeSec?: number;
-    maxBatches?: number;
     onProgress?: (translatedCues: SubtitleCue[], origCues: SubtitleCue[], done: boolean) => void;
     isCancelled?: () => boolean;
   }
@@ -2051,17 +2021,10 @@ export async function translateSubtitleCuesProgressively(
       order.push(bIdx);
     }
   };
-  // Windowed On-Demand Ordering: translate current window first (+next 4 batches ~= 12-15 minutes),
-  // NEVER fire 350 nonstop translation requests on a 16-hour video!
-  const maxBatches = Math.max(2, Math.min(batches.length, opts?.maxBatches ?? 5));
-  for (let offset = 0; offset < maxBatches; offset++) {
-    pushIdx(prioBatchIdx + offset);
-  }
-  if (order.length < maxBatches && prioBatchIdx > 0) {
-    pushIdx(prioBatchIdx - 1);
-  }
-  const activeOrder = order.slice(0, maxBatches);
-  const coversEntireVideo = activeOrder.length >= batches.length;
+  pushIdx(prioBatchIdx);
+  pushIdx(prioBatchIdx + 1);
+  pushIdx(0);
+  for (let i = 0; i < batches.length; i++) pushIdx(i);
 
   const result: SubtitleCue[] = merged.map((c) => ({ ...c }));
   let translatedBatches = 0;
@@ -2070,6 +2033,7 @@ export async function translateSubtitleCuesProgressively(
     if (opts?.isCancelled?.()) return;
     const b = batches[bIdx];
     const texts = b.items.map((x) => x.text);
+    // Per-batch guard: skip already-Persian batches in 0ms (handles partial Worker translation cleanly!)
     if (isTextsAlreadyInTargetLangClient(texts, tl, "")) {
       if (isFa) {
         for (let k = 0; k < b.items.length; k++) {
@@ -2090,25 +2054,25 @@ export async function translateSubtitleCuesProgressively(
     if (changed) translatedBatches++;
   };
 
-  // Wave 0: translate current timestamp batch IMMEDIATELY (~0.5s!)
-  const firstWaveCount = Math.min(2, activeOrder.length);
-  await Promise.all(activeOrder.slice(0, firstWaveCount).map((bIdx) => runBatch(bIdx)));
+  // Wave 0: translate priority batch(es) IMMEDIATELY so user sees fluent Persian in ~0.6s!
+  const firstWaveCount = Math.min(2, order.length);
+  await Promise.all(order.slice(0, firstWaveCount).map((bIdx) => runBatch(bIdx)));
   if (opts?.isCancelled?.()) return { cues: result, origCues: merged };
 
-  const allDoneAfterFirst = firstWaveCount >= activeOrder.length;
+  const allDoneAfterFirst = firstWaveCount >= order.length;
   opts?.onProgress?.(splitLongTranslatedCuesClient(result), merged, allDoneAfterFirst);
 
-  // Wave 1..2: finish ONLY the remaining batches inside the active ~12-min window (max 3 extra batches!)
-  for (let pos = firstWaveCount; pos < activeOrder.length; pos += 2) {
+  // Remaining batches: smooth waves of 2 across the ENTIRE video!
+  for (let pos = firstWaveCount; pos < order.length; pos += 2) {
     if (opts?.isCancelled?.()) return { cues: result, origCues: merged };
-    const wave = activeOrder.slice(pos, pos + 2);
+    const wave = order.slice(pos, pos + 2);
     await Promise.all(wave.map((bIdx) => runBatch(bIdx)));
     if (opts?.isCancelled?.()) return { cues: result, origCues: merged };
-    opts?.onProgress?.(splitLongTranslatedCuesClient(result), merged, pos + 2 >= activeOrder.length);
+    opts?.onProgress?.(splitLongTranslatedCuesClient(result), merged, pos + 2 >= order.length);
   }
 
   const finalSplit = splitLongTranslatedCuesClient(result);
-  if (fullCacheKey && coversEntireVideo && translatedBatches > 0) {
+  if (fullCacheKey && translatedBatches > 0) {
     cacheSet(fullCacheKey, finalSplit, 20 * 60 * 1000);
   }
   return { cues: finalSplit, origCues: merged };
@@ -2147,11 +2111,10 @@ export async function fetchBrowserDirectSubtitles(
   };
 
   const runners: Array<Promise<{ cues: SubtitleCue[]; code: string }>> = [
-    ...PUBLIC_INVIDIOUS_INSTANCES.slice(0, 2).map(async (base) => {
+    ...PUBLIC_INVIDIOUS_INSTANCES.map(async (base) => {
       const d = await fetchJsonTimeout<{ captions?: Array<{ url?: string; label?: string; language_code?: string; languageCode?: string }> }>(
         `${base}/api/v1/captions/${encodeURIComponent(videoId)}`,
-        2800,
-        0
+        4500
       );
       const list = (d?.captions || [])
         .filter((c) => c?.url)
@@ -2166,11 +2129,10 @@ export async function fetchBrowserDirectSubtitles(
       if (!cues.length) throw new Error("0 inv cues");
       return { cues, code: picked.code };
     }),
-    ...PUBLIC_PIPED_INSTANCES.slice(0, 1).map(async (base) => {
+    ...PUBLIC_PIPED_INSTANCES.map(async (base) => {
       const d = await fetchJsonTimeout<{ subtitles?: Array<{ url?: string; code?: string; autoGenerated?: boolean }> }>(
         `${base}/streams/${encodeURIComponent(videoId)}`,
-        2800,
-        0
+        4500
       );
       const list = (d?.subtitles || [])
         .filter((s) => s?.url && s?.code)
@@ -2207,7 +2169,7 @@ export async function fetchSubscriptionsBatchFeed(
   try {
     const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[] }>(
       `${proxy}/api/subs-feed?ids=${encodeURIComponent(clean.join(","))}`,
-      13000
+      6500
     );
     const items = sortVideosNewestFirst(filterOutShorts(d?.items));
     if (items.length > 0) cacheSet(ck, items, 3 * 60 * 1000);
@@ -2236,7 +2198,7 @@ export async function fetchWatchDetails(
       const qs = cont ? `?continuation=${encodeURIComponent(cont)}` : "";
       const d = await fetchJsonTimeout<YouTubeWatchMetadata>(
         `${proxy}/api/watch/${encodeURIComponent(videoId)}${qs}`,
-        11500
+        5500
       );
       if (d && (d.title || (Array.isArray(d.related) && d.related.length > 0))) {
         const normalized: YouTubeWatchMetadata = {
@@ -2282,7 +2244,7 @@ export async function fetchTurboHomeFeed(
     if (qsStr) params.set("queries", qsStr);
     const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[]; mixes?: YouTubePlaylistCard[] }>(
       `${proxy}/api/home-feed?${params.toString()}`,
-      12500
+      6500
     );
     if (Array.isArray(d?.items) && d.items.length > 0) {
       const out = { items: sortVideosNewestFirst(filterOutShorts(d.items)), mixes: Array.isArray(d.mixes) ? d.mixes : [] };
@@ -2591,7 +2553,7 @@ export async function fetchYouTubeComments(
       else if (tok && sort === "top") params.set("token", tok);
       const d = await fetchJsonTimeout<{ comments?: YouTubeComment[]; disabled?: boolean; continuation?: string }>(
         `${proxy}/api/comments/${encodeURIComponent(videoId)}?${params.toString()}`,
-        12000
+        6000
       );
       if (Array.isArray(d?.comments)) {
         const out = { comments: d.comments, disabled: Boolean(d.disabled), continuation: d.continuation || "" };
@@ -2660,7 +2622,7 @@ export async function fetchYouTubeChannel(
       }).toString();
       const d = await fetchJsonTimeout<YouTubeChannelPage>(
         `${proxy}/api/channel/${encodeURIComponent(channelId)}?${qs}`,
-        13500
+        9000
       );
       if (d && (d.name || Array.isArray(d.videos) || Array.isArray(d.playlists) || Array.isArray(d.live))) {
         const cleaned: YouTubeChannelPage = {
@@ -2932,7 +2894,7 @@ export async function resolveYouTubePlayable(
     try {
       const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
         `${proxy}/api/streams/${encodeURIComponent(videoId)}?${new URLSearchParams({ ...(bypassCache ? { fresh: "1" } : {}), ...(preferAudioOnly ? { audio: "1" } : {}) }).toString()}`,
-        14000
+        9500
       );
       if (d?.videoUrl || d?.audioUrl || d?.hlsUrl) {
         const out: ResolvedYouTubeStream = {

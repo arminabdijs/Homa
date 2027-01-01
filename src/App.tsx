@@ -8,57 +8,16 @@ import { WelcomeOnboarding } from "./components/modals/WelcomeOnboarding";
 import { ToastStack } from "./components/modals/ToastStack";
 import { TodayView } from "./views/TodayView";
 
-const CHUNK_RELOAD_KEY = "homa_chunk_reload_at";
-
-async function recoverStaleChunkOnce(): Promise<boolean> {
-  try {
-    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || "0");
-    if (Date.now() - last < 15000) return false;
-    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
-    if ("caches" in window) {
-      const keys = await caches.keys();
-      await Promise.all(keys.map((k) => caches.delete(k)));
-    }
-    if ("serviceWorker" in navigator) {
-      const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map((r) => r.update().catch(() => {})));
-    }
-    window.location.reload();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function lazyWithRetry<T extends React.ComponentType<any>>(
-  factory: () => Promise<{ default: T }>
-): React.LazyExoticComponent<T> {
-  return lazy(async () => {
-    try {
-      return await factory();
-    } catch (err) {
-      const msg = String(err instanceof Error ? err.message : err || "");
-      if (/dynamically imported module|importing a module script|chunkloaderror|loading chunk|failed to fetch/i.test(msg)) {
-        const reloading = await recoverStaleChunkOnce();
-        if (reloading) {
-          return await new Promise<{ default: T }>(() => {});
-        }
-      }
-      throw err;
-    }
-  });
-}
-
-const TasksView = lazyWithRetry(() => import("./views/TasksView").then((m) => ({ default: m.TasksView })));
-const CalendarView = lazyWithRetry(() => import("./views/CalendarView").then((m) => ({ default: m.CalendarView })));
-const FocusView = lazyWithRetry(() => import("./views/FocusView").then((m) => ({ default: m.FocusView })));
-const ArenaView = lazyWithRetry(() => import("./views/ArenaView").then((m) => ({ default: m.ArenaView })));
-const ProjectsView = lazyWithRetry(() => import("./views/ProjectsView").then((m) => ({ default: m.ProjectsView })));
-const HabitsView = lazyWithRetry(() => import("./views/HabitsView").then((m) => ({ default: m.HabitsView })));
-const NotesView = lazyWithRetry(() => import("./views/NotesView").then((m) => ({ default: m.NotesView })));
-const AnalyticsView = lazyWithRetry(() => import("./views/AnalyticsView").then((m) => ({ default: m.AnalyticsView })));
-const YouTubeView = lazyWithRetry(() => import("./views/YouTubeView").then((m) => ({ default: m.YouTubeView })));
-const SettingsView = lazyWithRetry(() => import("./views/SettingsView").then((m) => ({ default: m.SettingsView })));
+const TasksView = lazy(() => import("./views/TasksView").then((m) => ({ default: m.TasksView })));
+const CalendarView = lazy(() => import("./views/CalendarView").then((m) => ({ default: m.CalendarView })));
+const FocusView = lazy(() => import("./views/FocusView").then((m) => ({ default: m.FocusView })));
+const ArenaView = lazy(() => import("./views/ArenaView").then((m) => ({ default: m.ArenaView })));
+const ProjectsView = lazy(() => import("./views/ProjectsView").then((m) => ({ default: m.ProjectsView })));
+const HabitsView = lazy(() => import("./views/HabitsView").then((m) => ({ default: m.HabitsView })));
+const NotesView = lazy(() => import("./views/NotesView").then((m) => ({ default: m.NotesView })));
+const AnalyticsView = lazy(() => import("./views/AnalyticsView").then((m) => ({ default: m.AnalyticsView })));
+const YouTubeView = lazy(() => import("./views/YouTubeView").then((m) => ({ default: m.YouTubeView })));
+const SettingsView = lazy(() => import("./views/SettingsView").then((m) => ({ default: m.SettingsView })));
 import { syncNetworkTime } from "./lib/clock";
 import { usePlannerStore } from "./store/usePlannerStore";
 
@@ -74,7 +33,13 @@ export const App: React.FC = () => {
     if (route === "youtube" && !ytMounted) setYtMounted(true);
   }, [route, ytMounted]);
 
-  // YouTubeView chunk loads cleanly on-demand when user opens the tab (zero boot CPU/RAM overhead!)
+  // Preload YouTubeView JS chunk silently when browser is idle so opening YouTube tab takes 0ms
+  useEffect(() => {
+    const tid = window.setTimeout(() => {
+      import("./views/YouTubeView").catch(() => {});
+    }, 1800);
+    return () => window.clearTimeout(tid);
+  }, []);
   const selectedDate = usePlannerStore((s) => s.data.selectedDate);
   const setCmdOpen = usePlannerStore((s) => s.setCmdOpen);
   const setAuthModalOpen = usePlannerStore((s) => s.setAuthModalOpen);

@@ -265,16 +265,21 @@ export async function buildRandomDiscoveryFeed(
   const chosen = shuffleArray(poolToPick).slice(0, 2);
   _lastRandomLabels = chosen.map((c) => c.label);
 
-  // Strictly 2 parallel lightweight topic searches -> ultra-fast, zero socket saturation!
-  const topicRes = await Promise.all(
-    chosen.map((t) =>
+  // Strictly 3 parallel calls (2 random topics + Trending) so browser/worker connections never saturate!
+  const [trendRes, ...topicRes] = await Promise.all([
+    fetchTrendingVideos(region, userProxyUrl).catch(() => ({ items: [] as YouTubeVideoCard[] })),
+    ...chosen.map((t) =>
       searchYouTubeFull(t.query, "videos", userProxyUrl)
-        .then((r) => r.items.slice(0, 18))
+        .then((r) => r.items.slice(0, 14))
         .catch(() => [] as YouTubeVideoCard[])
-    )
-  );
+    ),
+  ]);
 
-  const buckets: YouTubeVideoCard[][] = topicRes.filter((b) => b.length > 0);
+  const buckets: YouTubeVideoCard[][] = [
+    ...topicRes.map((list) => list.slice(0, 14)),
+    trendRes.items.slice(0, 12),
+  ].filter((b) => b.length > 0);
+
   const seen = new Set<string>();
   const mixed: YouTubeVideoCard[] = [];
   const maxLen = Math.max(0, ...buckets.map((b) => b.length));
@@ -288,10 +293,13 @@ export async function buildRandomDiscoveryFeed(
     }
   }
 
-  // Fallback to Trending only if topic searches yielded fewer than 8 videos
-  if (mixed.length < 8) {
-    const trendRes = await fetchTrendingVideos(region, userProxyUrl).catch(() => ({ items: [] as YouTubeVideoCard[] }));
-    for (const v of trendRes.items) {
+  // Safety fallback if first wave returned empty (transient network blip)
+  if (mixed.length === 0) {
+    const fallbackTopic = shuffleArray(CURATED_INTEREST_TOPICS)[0];
+    const fb = await searchYouTubeFull(fallbackTopic?.query || "popular tech music documentary 2026", "videos", userProxyUrl)
+      .then((r) => r.items)
+      .catch(() => [] as YouTubeVideoCard[]);
+    for (const v of fb) {
       if (v && v.videoId && !seen.has(v.videoId)) {
         seen.add(v.videoId);
         mixed.push(v);

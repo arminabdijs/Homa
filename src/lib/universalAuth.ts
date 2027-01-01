@@ -1,6 +1,6 @@
 import type { CloudSnapshot, PlannerState, SyncStatus, UniversalUser } from "../types/planner";
 import { todayKey } from "./jalali";
-import { getLocalOwnerUid, mergeStates, normalizeState, prepareStateForCloud, setLocalOwnerUid } from "./storage";
+import { mergeStates, normalizeState, prepareStateForCloud } from "./storage";
 import { decryptPayload, encryptPayload, isEncryptedEnvelope, safeJsonParse, sha256Hex } from "./security";
 import { getEffectiveProxyUrl } from "./ytConfig";
 
@@ -8,7 +8,7 @@ const SESSION_KEY = "sb_universal_session_v1";
 const LOCAL_USERS_KEY = "sb_local_accounts_v1";
 const LAST_SYNC_KEY = "sb_universal_last_sync_v1";
 const LAST_REMOTE_TS_KEY = "sb_universal_remote_ts_v1";
-const LAST_HASH_KEY = "sb_universal_last_hash_v4";
+const LAST_HASH_KEY = "sb_universal_last_hash_v3";
 
 interface StoredSession {
   user: UniversalUser;
@@ -26,8 +26,6 @@ interface LocalAccountRecord {
 export interface UniversalSyncCallbacks {
   getState: () => PlannerState;
   replaceState: (next: PlannerState, syncToCloud?: boolean) => void;
-  resetLocalForAccountSwitch?: (nextUid: string) => Promise<void>;
-  isMediaPlaying?: () => boolean;
   onStatusChange: (status: SyncStatus, message: string, user: UniversalUser | null) => void;
   onToast: (message: string, type?: "default" | "warn" | "error") => void;
 }
@@ -43,6 +41,19 @@ let lastAutoPushAt = 0;
 let lastLightPullAt = 0;
 let hasPendingLocalChanges = false;
 let kvQuotaBlockedUntil = 0;
+
+async function compressGzipIfSupported(text: string): Promise<Uint8Array | null> {
+  if (typeof CompressionStream === "undefined" || text.length < 1024) return null;
+  try {
+    const cs = new CompressionStream("gzip");
+    const stream = new Blob([text]).stream().pipeThrough(cs);
+    const ab = await new Response(stream).arrayBuffer();
+    const bytes = new Uint8Array(ab);
+    return bytes.byteLength > 0 && bytes.byteLength < text.length ? bytes : null;
+  } catch {
+    return null;
+  }
+}
 
 function getCloudSyncIntervalMin(): number {
   const raw = cbs?.getState()?.settings?.cloudSyncIntervalMin;
@@ -111,52 +122,6 @@ export function getUniversalLastSync(): number | null {
 function saveSession(session: StoredSession | null) {
   if (session) localStorage.setItem(SESSION_KEY, JSON.stringify(session));
   else localStorage.removeItem(SESSION_KEY);
-}
-
-async function isolateIfSwitchingAccount(nextUid: string): Promise<boolean> {
-  const prevOwner = getLocalOwnerUid();
-  const isDifferentRealOwner = Boolean(
-    prevOwner &&
-      prevOwner !== nextUid &&
-      !prevOwner.startsWith("google_")
-  );
-  if (isDifferentRealOwner) {
-    if (pushTimer) {
-      window.clearTimeout(pushTimer);
-      pushTimer = null;
-    }
-    lastUploadedHash = "";
-    hasPendingLocalChanges = false;
-    setLastRemoteTs(0);
-    try {
-      localStorage.removeItem(LAST_HASH_KEY);
-      localStorage.removeItem(LAST_SYNC_KEY);
-      localStorage.removeItem(LAST_REMOTE_TS_KEY);
-    } catch {}
-    if (cbs?.resetLocalForAccountSwitch) {
-      await cbs.resetLocalForAccountSwitch(nextUid);
-    }
-    setLocalOwnerUid(nextUid);
-    return true;
-  }
-  setLocalOwnerUid(nextUid);
-  return false;
-}
-
-export async function flushUniversalCloudBeforeLogout(): Promise<void> {
-  if (!hasPendingLocalChanges) return;
-  const session = getUniversalSession();
-  if (!session || session.user.mode !== "cloud" || !session.token || !navigator.onLine) return;
-  if (pushTimer) {
-    window.clearTimeout(pushTimer);
-    pushTimer = null;
-  }
-  try {
-    await Promise.race([
-      pushUniversalCloudNow(true),
-      new Promise<void>((resolve) => window.setTimeout(resolve, 3500)),
-    ]);
-  } catch {}
 }
 
 function getApiBase(): string {
@@ -275,7 +240,6 @@ export async function registerUniversalAccount(input: {
 
       if (res.ok && data?.token && data?.user) {
         const user: UniversalUser = { ...data.user, mode: "cloud" };
-        await isolateIfSwitchingAccount(user.uid);
         saveSession({ user, token: data.token });
         emit("synced", "همگام‌سازی ابری سراسری فعال");
         await pushUniversalCloudNow(true);
@@ -302,7 +266,6 @@ export async function registerUniversalAccount(input: {
   saveLocalAccounts(accounts);
 
   const user: UniversalUser = { uid, identifier, displayName, mode: "local" };
-  await isolateIfSwitchingAccount(user.uid);
   saveSession({ user, token: "" });
   emit("synced", "حساب فعال (ذخیره روی دستگاه)");
   cbs?.onToast(`خوش آمدید ${displayName}! تمام امکانات برای شما فعال شد.`);
@@ -330,7 +293,6 @@ export async function loginUniversalAccount(input: {
 
       if (res.ok && data?.token && data?.user) {
         const user: UniversalUser = { ...data.user, mode: "cloud" };
-        await isolateIfSwitchingAccount(user.uid);
         saveSession({ user, token: data.token });
         await pullUniversalCloud(true, true);
         cbs?.onToast(`خوش آمدید ${user.displayName}! اطلاعات شما همگام‌سازی شد.`);
@@ -355,7 +317,6 @@ export async function loginUniversalAccount(input: {
   }
 
   const user: UniversalUser = { uid: rec.uid, identifier: rec.identifier, displayName: rec.displayName, mode: "local" };
-  await isolateIfSwitchingAccount(user.uid);
   saveSession({ user, token: "" });
   emit("synced", "حساب فعال (ذخیره روی دستگاه)");
   cbs?.onToast(`خوش آمدید ${user.displayName}!`);
@@ -386,7 +347,6 @@ export async function bridgeGoogleIdTokenToCloud(
         email: user.identifier,
         picture: data.user.picture || "",
       };
-      await isolateIfSwitchingAccount(user.uid);
       saveSession({ user, token: data.token });
       await pullUniversalCloud(true, false);
       return { ok: true, user, profile };
@@ -414,7 +374,6 @@ export async function bridgeGoogleToUniversalCloud(
         displayName: data.user.displayName || profile?.name || "کاربر هَما",
         mode: "cloud",
       };
-      await isolateIfSwitchingAccount(user.uid);
       saveSession({ user, token: data.token });
       await pullUniversalCloud(true, false);
       return { ok: true, user };
@@ -424,24 +383,11 @@ export async function bridgeGoogleToUniversalCloud(
 }
 
 export function logoutUniversalAccount(silent = false) {
-  if (pushTimer) {
-    window.clearTimeout(pushTimer);
-    pushTimer = null;
-  }
   saveSession(null);
   lastUploadedHash = "";
-  hasPendingLocalChanges = false;
-  lastAutoPushAt = 0;
-  lastLightPullAt = 0;
-  setLastRemoteTs(0);
-  try {
-    localStorage.removeItem(LAST_HASH_KEY);
-    localStorage.removeItem(LAST_SYNC_KEY);
-    localStorage.removeItem(LAST_REMOTE_TS_KEY);
-  } catch {}
   emit("disconnected", "ذخیره روی این دستگاه");
   if (!silent) {
-    cbs?.onToast("از حساب کاربری خارج شدید.");
+    cbs?.onToast("از حساب کاربری خارج شدید. اطلاعات محلی همچنان محفوظ هستند.");
   }
 }
 
@@ -471,14 +417,17 @@ export async function pushUniversalCloudNow(force = false, precomputedHash = "",
       return;
     }
 
-    emit("syncing", "در حال ذخیره ابری...");
+    emit("syncing", "در حال ذخیره فشرده ابری...");
     const statePayload = cloudPassphrase
       ? await encryptPayload(JSON.stringify(cloudState), cloudPassphrase)
       : cloudState;
 
     const rawBody = JSON.stringify({ state: statePayload, dayTag: todayKey().replaceAll("/", "-") });
+    const gzipped = await compressGzipIfSupported(rawBody);
+    const bodyToSend: BodyInit = gzipped ? new Blob([gzipped as unknown as BlobPart], { type: "application/octet-stream" }) : rawBody;
+    const payloadBytes = gzipped ? gzipped.byteLength : rawBody.length;
     const headers: Record<string, string> = {
-      "Content-Type": "application/json",
+      "Content-Type": gzipped ? "application/octet-stream" : "application/json",
       Authorization: `Bearer ${session.token}`,
     };
 
@@ -487,8 +436,8 @@ export async function pushUniversalCloudNow(force = false, precomputedHash = "",
       {
         method: "PUT",
         headers,
-        body: rawBody,
-        ...(useKeepalive && rawBody.length <= 58000 ? { keepalive: true } : {}),
+        body: bodyToSend,
+        ...(useKeepalive && payloadBytes <= 60000 ? { keepalive: true } : {}),
       },
       20000,
       force && !useKeepalive ? 1 : 0
@@ -548,13 +497,12 @@ export function scheduleUniversalPush() {
     emit("synced", "ذخیره محلی شد (همگام‌سازی ابری دستی)");
     return;
   }
-  if (pushTimer) {
-    window.clearTimeout(pushTimer);
-    pushTimer = null;
-  }
-  const sinceLastPush = lastAutoPushAt > 0 ? Date.now() - lastAutoPushAt : 999999;
-  const minGapMs = intervalMin >= 60 ? 60000 : 35000;
-  const delayMs = Math.max(18000, minGapMs - sinceLastPush);
+  // Keep an existing timer running so 100+ clicks/watched videos coalesce into ONE single compressed KV write!
+  if (pushTimer) return;
+  const lastWriteAt = Math.max(lastAutoPushAt, getUniversalLastSync() || 0);
+  const elapsed = lastWriteAt > 0 ? Date.now() - lastWriteAt : 0;
+  const minCoalesceMs = intervalMin <= 5 ? 45000 : 60000;
+  const delayMs = lastWriteAt > 0 ? Math.max(minCoalesceMs, intervalMs - elapsed) : Math.min(intervalMs, 90000);
   pushTimer = window.setTimeout(() => {
     pushTimer = null;
     void pushUniversalCloudNow(false);
@@ -589,22 +537,17 @@ export async function pullUniversalCloud(isSignIn = false, userInitiated = false
       }
       if (!res.ok) throw new Error(data?.message || data?.error || "خطا در دریافت اطلاعات ابری");
 
-      // Ultra-fast 0.01ms unchanged path: skips JSON.stringify & SHA-256 completely if no local edits!
+      // Fast 45-byte unchanged path (~40ms!)
       if (data?.unchanged) {
-        if (!hasPendingLocalChanges && !userInitiated) {
-          emit("synced", `همگام‌سازی ابری فعال (${formatIntervalFa(getCloudSyncIntervalMin())})`);
-          return;
-        }
         const localCloud = prepareStateForCloud(cbs.getState());
         const localHash = await sha256Hex(JSON.stringify({ ...localCloud, updatedAt: 0 }));
         const intervalMs = getCloudSyncIntervalMs();
         const lastSyncAt = Math.max(lastAutoPushAt, getUniversalLastSync() || 0);
         const intervalDue = intervalMs > 0 && (lastSyncAt === 0 || Date.now() - lastSyncAt >= intervalMs);
-        if (localHash !== lastUploadedHash && (userInitiated || hasPendingLocalChanges || intervalDue)) {
+        if (localHash !== lastUploadedHash && (userInitiated || intervalDue)) {
           await pushUniversalCloudNow(true, localHash);
           if (userInitiated) cbs.onToast("تغییرات جدید با موفقیت در ابر ذخیره شد.");
         } else {
-          if (localHash === lastUploadedHash) hasPendingLocalChanges = false;
           emit(
             "synced",
             localHash !== lastUploadedHash
@@ -638,28 +581,11 @@ export async function pullUniversalCloud(isSignIn = false, userInitiated = false
       const remote = normalizeState(remoteRaw);
       const local = cbs.getState();
 
-      const localIsEmptyFresh =
-        local.tasks.length === 0 &&
-        local.notes.length === 0 &&
-        local.youtubeSubscriptions.length === 0 &&
-        local.youtubeHistory.length === 0 &&
-        Object.keys(local.youtubeWatchProgress || {}).length === 0;
-      const merged = localIsEmptyFresh ? remote : mergeStates(local, remote);
+      const merged = mergeStates(local, remote);
       if (isSignIn) {
         merged.settings.onboarded = true;
-        cbs.replaceState({ ...merged, selectedDate: todayKey() }, false);
-        const mergedCloudStr = JSON.stringify({ ...prepareStateForCloud(merged), updatedAt: 0 });
-        const remoteCloudStr = JSON.stringify({ ...prepareStateForCloud(remote), updatedAt: 0 });
-        const mergedHash = await sha256Hex(mergedCloudStr);
-        if (mergedCloudStr !== remoteCloudStr) {
-          await pushUniversalCloudNow(true, mergedHash);
-        } else {
-          lastUploadedHash = mergedHash;
-          hasPendingLocalChanges = false;
-          try { localStorage.setItem(LAST_HASH_KEY, mergedHash); } catch {}
-          localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
-          emit("synced", "همگام‌سازی ابری فعال");
-        }
+        cbs.replaceState(merged, false);
+        await pushUniversalCloudNow(true);
         return;
       }
 
@@ -669,23 +595,21 @@ export async function pullUniversalCloud(isSignIn = false, userInitiated = false
       const mergedCloudStr = JSON.stringify({ ...prepareStateForCloud(merged), updatedAt: 0 });
       const remoteCloudStr = JSON.stringify({ ...prepareStateForCloud(remote), updatedAt: 0 });
 
-      const remoteHasValidTs = remoteTs > 0 || (typeof data.updatedAt === "number" && data.updatedAt > 0);
-      if (mergedCloudStr !== localCloudStr && remoteHasValidTs) {
+      if (mergedCloudStr !== localCloudStr && remoteTs > 0) {
         cbs.replaceState({ ...merged, selectedDate: local.selectedDate || todayKey() }, false);
       }
       const mergedHash = await sha256Hex(mergedCloudStr);
-      const remoteHash = mergedCloudStr === remoteCloudStr ? mergedHash : await sha256Hex(remoteCloudStr);
       const intervalMs = getCloudSyncIntervalMs();
       const lastSyncAt = Math.max(lastAutoPushAt, getUniversalLastSync() || 0);
       const intervalDue = intervalMs > 0 && (lastSyncAt === 0 || Date.now() - lastSyncAt >= intervalMs);
-      if (mergedCloudStr !== remoteCloudStr && (userInitiated || hasPendingLocalChanges || (localTs > remoteTs && intervalDue))) {
+      // Upload back ONLY when non-YouTube planner data actually differs AND (manual click OR chosen interval elapsed)!
+      if (mergedCloudStr !== remoteCloudStr && (userInitiated || (localTs > remoteTs && intervalDue))) {
         await pushUniversalCloudNow(true, mergedHash);
-        if (userInitiated) cbs.onToast("اطلاعات و ویدیوهای دیده‌شده شما در ابر همگام‌سازی شد.");
+        if (userInitiated) cbs.onToast("اطلاعات برنامه‌ریزی شما با موفقیت در ابر همگام‌سازی شد.");
       } else {
-        // Only record actual remoteHash so un-uploaded local watched changes are NEVER skipped!
-        lastUploadedHash = remoteHash;
-        if (mergedCloudStr === remoteCloudStr) hasPendingLocalChanges = false;
-        try { localStorage.setItem(LAST_HASH_KEY, remoteHash); } catch {}
+        lastUploadedHash = mergedHash;
+        hasPendingLocalChanges = false;
+        try { localStorage.setItem(LAST_HASH_KEY, mergedHash); } catch {}
         localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
         emit("synced", "همگام‌سازی ابری فعال");
         if (userInitiated) cbs.onToast("اطلاعات شما کاملاً همگام است.");
@@ -745,9 +669,6 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
   const user = getUniversalUser();
   const initIntervalMin = getCloudSyncIntervalMin();
   if (user) {
-    if (!getLocalOwnerUid() || getLocalOwnerUid().startsWith("google_")) {
-      setLocalOwnerUid(user.uid);
-    }
     emit(
       navigator.onLine ? "synced" : "offline",
       user.mode === "cloud"
@@ -774,13 +695,15 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
     }
   };
 
-  // Reliable Tab-Leave / App-Switch Flush (standard `application/json` + `keepalive` <= 58 KB -> ZERO CORS errors!)
+  // Ultra-low-usage Tab-Leave Flush:
+  // Coalesces ALL changes from the session into 1 single ~12 KB gzipped KV write the moment user switches away or closes Desktop/Mobile!
+  // Zero network requests if nothing changed (`!hasPendingLocalChanges`) or Manual-only mode!
   const flushOnLeaveIfDirty = () => {
     if (!hasPendingLocalChanges) return;
     const sess = getUniversalSession();
     if (!sess || sess.user.mode !== "cloud" || !navigator.onLine) return;
     if (Date.now() < kvQuotaBlockedUntil || getCloudSyncIntervalMs() <= 0) return;
-    if (Date.now() - lastAutoPushAt < 8000) return;
+    if (Date.now() - lastAutoPushAt < 18000) return;
     if (pushTimer) {
       window.clearTimeout(pushTimer);
       pushTimer = null;
@@ -788,12 +711,12 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
     void pushUniversalCloudNow(false, "", true);
   };
 
-  // Fast 45-byte `?since` check on tab/app return (0 KV writes, 12s cooldown -> other device's watched marks appear immediately!)
+  // Ultra-lightweight 45-byte `?since` check when opening/returning to Mobile or Desktop (0 KV writes!)
   const checkFreshFromOtherDevice = () => {
     const sess = getUniversalSession();
     if (!sess || sess.user.mode !== "cloud" || !navigator.onLine) return;
     if (getCloudSyncIntervalMs() <= 0) return;
-    if (Date.now() - lastLightPullAt < 12000) return;
+    if (Date.now() - lastLightPullAt < 20000) return;
     void pullUniversalCloud(false, false);
   };
 
@@ -802,7 +725,6 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
     else checkFreshFromOtherDevice();
   });
   window.addEventListener("pagehide", flushOnLeaveIfDirty);
-  window.addEventListener("focus", checkFreshFromOtherDevice);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
       flushOnLeaveIfDirty();
@@ -811,6 +733,7 @@ export function initUniversalAuth(callbacks: UniversalSyncCallbacks) {
     }
   });
 
+  // Gentle 5-minute heartbeat (checks only when chosen interval has elapsed; 0 KV writes if SHA-256 unchanged!)
   window.setInterval(() => {
     if (document.visibilityState === "visible") {
       runIntervalCheckIfDue();

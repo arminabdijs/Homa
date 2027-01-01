@@ -48,10 +48,9 @@ import {
   preserveLocalYouTubeState,
   saveYouTubeVaultLocally,
   uid,
-  wipeAllLocalAccountData,
 } from "../lib/storage";
 import { connectYouTubeAccount, getStoredProfile, getYouTubeAccessToken, hasYouTubeAccess, initGoogleSync, scheduleGooglePush, signInGoogle, signOutGoogle, subscribeYouTubeAuth } from "../lib/googleSync";
-import { flushUniversalCloudBeforeLogout, getUniversalUser, initUniversalAuth, loginUniversalAccount, logoutUniversalAccount, registerUniversalAccount, scheduleUniversalPush } from "../lib/universalAuth";
+import { getUniversalUser, initUniversalAuth, loginUniversalAccount, logoutUniversalAccount, registerUniversalAccount, scheduleUniversalPush } from "../lib/universalAuth";
 import { playAlarmLoop, stopAlarm } from "../lib/audio";
 import { deleteLocalMediaFile } from "../lib/mediaVault";
 import { clearYouTubeClientCache, fetchYouTubeOAuthSync, sendYouTubeAccountAction, videoCardToMediaItem, type FullYouTubeAccountSyncResult } from "../lib/youtube";
@@ -223,7 +222,7 @@ interface PlannerStore {
   connectGoogleYouTube: () => Promise<{ ok: boolean; error?: string }>;
   registerUniversal: (input: { identifier: string; password: string; displayName?: string }) => Promise<{ ok: boolean; message: string }>;
   loginUniversal: (input: { identifier: string; password: string }) => Promise<{ ok: boolean; message: string }>;
-  logoutUniversal: () => Promise<void>;
+  logoutUniversal: () => void;
 
   // Data & Settings
   replaceAllData: (next: PlannerState, syncCloud?: boolean) => void;
@@ -440,22 +439,6 @@ function fastClonePlannerState(prev: PlannerState): PlannerState {
   };
 }
 
-// Instant 0.1ms clone for YouTube-only commits (skips all 8 `structuredClone` calls on Planner data!)
-function fastCloneYouTubeOnly(prev: PlannerState): PlannerState {
-  return {
-    ...prev,
-    deletedIds: prev.deletedIds ? { ...prev.deletedIds } : {},
-    youtubeHistory: [...(prev.youtubeHistory || [])],
-    youtubeSubscriptions: [...(prev.youtubeSubscriptions || [])],
-    youtubeWatchLater: [...(prev.youtubeWatchLater || [])],
-    youtubeLikedVideos: [...(prev.youtubeLikedVideos || [])],
-    youtubeWatchProgress: { ...(prev.youtubeWatchProgress || {}) },
-    youtubeSavedPlaylists: [...(prev.youtubeSavedPlaylists || [])],
-    youtubeInterests: [...(prev.youtubeInterests || [])],
-    youtubeVideoNotes: { ...(prev.youtubeVideoNotes || {}) },
-  };
-}
-
 let _lastArenaBootSyncKey = "";
 
 export const usePlannerStore = create<PlannerStore>((set, get) => {
@@ -464,16 +447,14 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     opts: { undoLabel?: string; sync?: boolean; ytVault?: boolean } = {}
   ) {
     const prev = get().data;
-    const next = opts.ytVault ? fastCloneYouTubeOnly(prev) : fastClonePlannerState(prev);
+    const next = fastClonePlannerState(prev);
     updater(next);
     if (!opts.ytVault || opts.sync !== false) {
       next.updatedAt = Date.now();
     }
-    if (!opts.ytVault) {
-      const sel = next.selectedDate || todayKey();
-      if (next.days[sel]) next.days[sel].score = computeDayScore(next, sel);
-      next.history[sel] = computeDayScore(next, sel);
-    }
+    const sel = next.selectedDate || todayKey();
+    if (next.days[sel]) next.days[sel].score = computeDayScore(next, sel);
+    next.history[sel] = computeDayScore(next, sel);
 
     const undoStack = opts.undoLabel
       ? [...get().undoStack.slice(-19), { label: opts.undoLabel, snapshot: prev }]
@@ -481,8 +462,8 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
 
     set({ data: next, undoStack });
     if (opts.ytVault) {
-      persistYouTubeVaultDebounced(next, 250);
-      persistStateDebounced(next, 1200);
+      saveYouTubeVaultLocally(next);
+      persistStateDebounced(next, 800);
     } else {
       persistStateDebounced(next, 600);
     }
@@ -674,13 +655,6 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           const vaultStrictlyNewer = (Number(idbVault.updatedAt) || 0) > (Number(cur.updatedAt) || 0) + 1500;
           if (!hasAnyYouTubeData(cur) || idbProgCount > curProgCount || vaultStrictlyNewer) {
             const mergedProg = { ...(idbVault.youtubeWatchProgress || {}), ...(cur.youtubeWatchProgress || {}) };
-            const delMap = cur.deletedIds || {};
-            for (const vid of Object.keys(mergedProg)) {
-              const delAt = Number(delMap[`ytw_${vid}`]) || 0;
-              if (delAt > 0 && (Number(mergedProg[vid]?.watchedAt) || 0) <= delAt) {
-                delete mergedProg[vid];
-              }
-            }
             const adoptLists = !hasAnyYouTubeData(cur) || vaultStrictlyNewer;
             const nextState: PlannerState = {
               ...cur,
@@ -698,38 +672,9 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         })
         .catch(() => {});
 
-      const resetLocalForAccountSwitch = async () => {
-        const keepTheme = get().data.settings.theme || "dark";
-        clearYouTubeClientCache();
-        await wipeAllLocalAccountData();
-        const fresh = createDefaultState();
-        fresh.settings.theme = keepTheme;
-        fresh.settings.onboarded = true;
-        applyThemeDom(keepTheme);
-        set((s) => ({
-          data: fresh,
-          undoStack: [],
-          conflictRemote: null,
-          mediaPlayer: {
-            ...s.mediaPlayer,
-            activeItem: null,
-            activePlaylistId: null,
-            activeQueue: [],
-            playing: false,
-            currentTime: 0,
-            duration: 0,
-          },
-        }));
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("homa:account-reset"));
-        }
-      };
-
       subscribeYouTubeAuth((connected) => set({ youtubeConnected: connected }));
       initUniversalAuth({
         getState: () => get().data,
-        resetLocalForAccountSwitch,
-        isMediaPlaying: () => Boolean(get().mediaPlayer.playing),
         replaceState: (next, syncToCloud = false) => {
           const rawNorm = normalizeState(next);
           const normalized = syncToCloud ? rawNorm : preserveLocalYouTubeState(get().data, rawNorm);
@@ -761,7 +706,6 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       });
       initGoogleSync({
         getState: () => get().data,
-        resetLocalForAccountSwitch,
         replaceState: (next, syncCloud = false) => get().replaceAllData(next, syncCloud),
         onStatusChange: (status, message, profile) => {
           set((s) => {
@@ -941,82 +885,6 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         return true;
       }
       return false;
-    },
-
-    async connectGoogleYouTube() {
-      const res = await connectYouTubeAccount();
-      if (res.ok) {
-        set({ youtubeConnected: true });
-        void get().syncYouTubeAccountNow({ interactive: false, showToast: true });
-      }
-      return res;
-    },
-
-    async registerUniversal(input) {
-      const res = await registerUniversalAccount(input);
-      if (res.ok && res.user) {
-        commit((d) => {
-          d.settings.onboarded = true;
-          if (!d.settings.displayName && res.user?.displayName) {
-            d.settings.displayName = res.user.displayName;
-          }
-        });
-        set({ universalUser: res.user, authModalOpen: false });
-      }
-      return { ok: res.ok, message: res.message };
-    },
-
-    async loginUniversal(input) {
-      const res = await loginUniversalAccount(input);
-      if (res.ok && res.user) {
-        commit((d) => {
-          d.settings.onboarded = true;
-          if (!d.settings.displayName && res.user?.displayName) {
-            d.settings.displayName = res.user.displayName;
-          }
-        }, { sync: false });
-        set({ universalUser: res.user, authModalOpen: false });
-      }
-      return { ok: res.ok, message: res.message };
-    },
-
-    async logoutUniversal() {
-      await flushUniversalCloudBeforeLogout();
-      if (get().googleProfile) {
-        signOutGoogle(true);
-      }
-      logoutUniversalAccount(true);
-      const keepTheme = get().data.settings.theme || "dark";
-      clearYouTubeClientCache();
-      await wipeAllLocalAccountData();
-      const fresh = createDefaultState();
-      fresh.settings.theme = keepTheme;
-      fresh.settings.onboarded = true;
-      applyThemeDom(keepTheme);
-      _lastArenaBootSyncKey = "";
-      set((s) => ({
-        data: fresh,
-        undoStack: [],
-        conflictRemote: null,
-        googleProfile: null,
-        universalUser: null,
-        youtubeConnected: false,
-        syncStatus: "disconnected",
-        syncMessage: "ذخیره روی این دستگاه",
-        mediaPlayer: {
-          ...s.mediaPlayer,
-          activeItem: null,
-          activePlaylistId: null,
-          activeQueue: [],
-          playing: false,
-          currentTime: 0,
-          duration: 0,
-        },
-      }));
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("homa:account-reset"));
-      }
-      get().addToast("از حساب کاربری خارج شدید و اطلاعات این دستگاه برای حفظ حریم خصوصی پاکسازی شد.");
     },
 
     replaceAllData(next, syncCloud = true) {
@@ -2032,8 +1900,10 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           updatedAt: now,
         };
         if (d.deletedIds) {
-          if (merged.id) delete d.deletedIds[merged.id];
-          if (item.videoId) delete d.deletedIds[`ytw_${item.videoId}`];
+          const nextDel = { ...d.deletedIds };
+          if (merged.id) delete nextDel[merged.id];
+          if (item.videoId) delete nextDel[`ytw_${item.videoId}`];
+          d.deletedIds = nextDel;
         }
         d.youtubeHistory = [merged, ...d.youtubeHistory.filter((x) => !keyMatch(x))].slice(0, 300);
       }, { sync: true, ytVault: true });
@@ -2042,10 +1912,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
     clearYouTubeHistory() {
       commit((d) => {
         const now = Date.now();
-        if (!d.deletedIds) d.deletedIds = {};
+        const nextDel = { ...(d.deletedIds || {}) };
         for (const h of d.youtubeHistory || []) {
-          if (h?.id) d.deletedIds[h.id] = now;
+          if (h?.id) nextDel[h.id] = now;
         }
+        d.deletedIds = nextDel;
         d.youtubeHistory = [];
       }, { undoLabel: "پاکسازی تاریخچه پخش", sync: true, ytVault: true });
       get().addToast("تاریخچه پخش پاک شد.", { canUndo: true });
@@ -2068,7 +1939,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             subscribedAt: now,
             updatedAt: now,
           };
-          if (d.deletedIds?.[channel.channelId]) delete d.deletedIds[channel.channelId];
+          if (d.deletedIds?.[channel.channelId]) {
+            const nextDel = { ...d.deletedIds };
+            delete nextDel[channel.channelId];
+            d.deletedIds = nextDel;
+          }
           d.youtubeSubscriptions = [entry, ...d.youtubeSubscriptions].map((s, idx) => ({ ...s, priorityOrder: idx }));
         }
       }, { sync: true, ytVault: true });
@@ -2117,7 +1992,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           d.youtubeWatchLater = d.youtubeWatchLater.filter((x) => (x.videoId || x.id) !== key);
           if (removed) d.deletedIds = { ...(d.deletedIds || {}), [removed.id]: now };
         } else {
-          if (d.deletedIds?.[item.id]) delete d.deletedIds[item.id];
+          if (d.deletedIds?.[item.id]) {
+            const nextDel = { ...d.deletedIds };
+            delete nextDel[item.id];
+            d.deletedIds = nextDel;
+          }
           d.youtubeWatchLater = [{ ...item, updatedAt: now }, ...d.youtubeWatchLater];
         }
       }, { sync: true, ytVault: true });
@@ -2140,7 +2019,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           d.youtubeLikedVideos = d.youtubeLikedVideos.filter((x) => (x.videoId || x.id) !== key);
           if (removed) d.deletedIds = { ...(d.deletedIds || {}), [removed.id]: now };
         } else {
-          if (d.deletedIds?.[item.id]) delete d.deletedIds[item.id];
+          if (d.deletedIds?.[item.id]) {
+            const nextDel = { ...d.deletedIds };
+            delete nextDel[item.id];
+            d.deletedIds = nextDel;
+          }
           d.youtubeLikedVideos = [{ ...item, updatedAt: now }, ...d.youtubeLikedVideos];
         }
       }, { sync: true, ytVault: true });
@@ -2186,7 +2069,11 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             addedAt: now,
             updatedAt: now,
           };
-          if (d.deletedIds?.[entry.id]) delete d.deletedIds[entry.id];
+          if (d.deletedIds?.[entry.id]) {
+            const nextDel = { ...d.deletedIds };
+            delete nextDel[entry.id];
+            d.deletedIds = nextDel;
+          }
           d.youtubeSavedPlaylists = [entry, ...d.youtubeSavedPlaylists];
         }
       }, { sync: true, ytVault: true });
@@ -2206,16 +2093,14 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       if (cur && Math.abs(cur.progressSec - cleanProg) < 10 && (cur.durationSec || 0) === cleanDur && !completionChanged) return;
 
       const now = Date.now();
-      const crossedWatchMark = cleanProg >= 5 && (cur?.progressSec || 0) < 5;
-      const shouldScheduleCloud = Boolean(!cur || completionChanged || crossedWatchMark);
-      const nextDeleted =
-        prevData.deletedIds?.[`ytw_${videoId}`]
-          ? (() => {
-              const copy = { ...(prevData.deletedIds || {}) };
-              delete copy[`ytw_${videoId}`];
-              return copy;
-            })()
-          : prevData.deletedIds;
+      const nextDeleted = prevData.deletedIds?.[`ytw_${videoId}`]
+        ? (() => {
+            const copy = { ...(prevData.deletedIds || {}) };
+            delete copy[`ytw_${videoId}`];
+            return copy;
+          })()
+        : prevData.deletedIds;
+      const shouldScheduleCloud = Boolean(!cur || completionChanged || Math.abs(cleanProg - (cur.progressSec || 0)) >= 30);
       const next: PlannerState = {
         ...prevData,
         ...(shouldScheduleCloud ? { updatedAt: now } : {}),
@@ -2234,8 +2119,9 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         },
       };
       set({ data: next });
-      persistYouTubeVaultDebounced(next, completionChanged ? 300 : 2500);
-      persistStateDebounced(next, 4000);
+      persistYouTubeVaultDebounced(next, completionChanged ? 120 : 650);
+      persistStateDebounced(next, 1200);
+      // Coalesced cloud sync (0 KV writes during playback — batches into 1 single compressed write on leave/interval!)
       if (shouldScheduleCloud) {
         scheduleUniversalPush();
         scheduleGooglePush();
@@ -2309,8 +2195,7 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       commit((d) => {
         if (!d.youtubeVideoNotes?.[videoId]) return;
         d.youtubeVideoNotes[videoId] = d.youtubeVideoNotes[videoId].filter((n) => n.id !== noteId);
-        if (!d.deletedIds) d.deletedIds = {};
-        d.deletedIds[noteId] = Date.now();
+        d.deletedIds = { ...(d.deletedIds || {}), [noteId]: Date.now() };
       }, { sync: true, ytVault: true });
     },
 
@@ -2360,16 +2245,16 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       const now = Date.now();
       commit((d) => {
         if (!d.youtubeWatchProgress) d.youtubeWatchProgress = {};
-        if (!d.deletedIds) d.deletedIds = {};
+        const nextDel = { ...(d.deletedIds || {}) };
         if (currentlyWatched) {
           delete d.youtubeWatchProgress[vid];
-          d.deletedIds[`ytw_${vid}`] = now;
+          nextDel[`ytw_${vid}`] = now;
           for (const h of d.youtubeHistory || []) {
-            if (h.videoId === vid && h.id) d.deletedIds[h.id] = now;
+            if (h.videoId === vid && h.id) nextDel[h.id] = now;
           }
           d.youtubeHistory = d.youtubeHistory.filter((h) => h.videoId !== vid);
         } else {
-          delete d.deletedIds[`ytw_${vid}`];
+          delete nextDel[`ytw_${vid}`];
           const dur = item.durationSec || 0;
           d.youtubeWatchProgress[vid] = {
             videoId: vid,
@@ -2379,12 +2264,14 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
             watchedAt: now,
             completed: true,
           };
+          // Also clear subscription unread badge if this was the channel's newest video
           d.youtubeSubscriptions = (d.youtubeSubscriptions || []).map((sub) =>
             sub.latestVideoId === vid
               ? { ...sub, lastSeenVideoId: vid, hasNewContent: false, newCount: 0, updatedAt: now }
               : sub
           );
         }
+        d.deletedIds = nextDel;
       }, { sync: true, ytVault: true });
       get().addToast(currentlyWatched ? "نشان «دیده شده» برداشته شد." : "به عنوان «دیده شده» علامت‌گذاری شد.");
 
@@ -2806,21 +2693,9 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
         }
 
         d.deletedIds = nextDeleted;
-      }, { sync: false, ytVault: true });
+      }, { sync: true, ytVault: true });
 
-      const changed =
-        addedSubs > 0 ||
-        removedSubs > 0 ||
-        addedPlaylists > 0 ||
-        removedPlaylists > 0 ||
-        addedLikes > 0 ||
-        removedLikes > 0;
-
-      if (changed) {
-        scheduleUniversalPush();
-        scheduleGooglePush();
-      }
-
+      // Flush updated YouTube vault IMMEDIATELY to localStorage & IndexedDB so removed items can NEVER resurrect on reload!
       saveYouTubeVaultLocally(get().data);
 
       const addedHistory = get().syncYouTubeWatchedCards(
@@ -2829,6 +2704,13 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
       );
 
       if (typeof window !== "undefined") {
+        const changed =
+          addedSubs > 0 ||
+          removedSubs > 0 ||
+          addedPlaylists > 0 ||
+          removedPlaylists > 0 ||
+          addedLikes > 0 ||
+          removedLikes > 0;
         window.dispatchEvent(
           new CustomEvent("homa:yt-account-synced", {
             detail: {
@@ -3043,27 +2925,16 @@ export const usePlannerStore = create<PlannerStore>((set, get) => {
           }
         }
 
-        const nextDeleted =
-          item.videoId && prevData.deletedIds?.[`ytw_${item.videoId}`]
-            ? (() => {
-                const copy = { ...(prevData.deletedIds || {}) };
-                delete copy[`ytw_${item.videoId}`];
-                return copy;
-              })()
-            : prevData.deletedIds;
         const nextData: PlannerState = {
           ...prevData,
-          updatedAt: now,
-          ...(nextDeleted !== prevData.deletedIds ? { deletedIds: nextDeleted } : {}),
           youtubeHistory: nextHistory,
           youtubeWatchProgress: nextProgress,
           youtubeSubscriptions: nextSubs,
         };
         set({ data: nextData });
-        persistYouTubeVaultDebounced(nextData, 1200);
-        persistStateDebounced(nextData, 3000);
-        scheduleUniversalPush();
-        scheduleGooglePush();
+        // Save YouTube playback state to durable local IndexedDB vault (ZERO Cloudflare KV writes!)
+        persistYouTubeVaultDebounced(nextData, 450);
+        persistStateDebounced(nextData, 1000);
       }
     },
 
