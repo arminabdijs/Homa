@@ -266,6 +266,18 @@ test("playback and comments race the Worker with direct Piped recovery", async (
     youtube.indexOf("export async function fetchYouTubeComments("),
     youtube.indexOf("export async function fetchYouTubeCommentReplies("),
   );
+  const trending = youtube.slice(
+    youtube.indexOf("export async function fetchTrendingVideos("),
+    youtube.indexOf("/* =========================================================================\\n   2. LIVE AUTOCOMPLETE"),
+  );
+  const search = youtube.slice(
+    youtube.indexOf("export async function searchYouTubeFull("),
+    youtube.indexOf("export async function searchYouTube("),
+  );
+  const channel = youtube.slice(
+    youtube.indexOf("export async function fetchYouTubeChannel("),
+    youtube.indexOf("export async function fetchYouTubePlaylistItems("),
+  );
   assert.match(streams, /Start the Worker and public Piped recovery at the same time/);
   assert.match(streams, /Promise\.any\(candidates\)/);
   assert.match(streams, /6500/);
