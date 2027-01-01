@@ -105,3 +105,63 @@ test("captions stay enabled and Persian is the only translation target", async (
   assert.ok(youtube.includes('translateSingleBatchHybrid(texts, tl, userProxyUrl, "auto")'));
   assert.ok(youtube.includes('isTextsAlreadyInTargetLangClient([translatedText], tl, "")'));
 });
+
+
+test("native YouTube playback falls back to the official iframe instead of remaining black", async () => {
+  const player = await readFile(
+    new URL("../src/components/media/SmartMediaPlayer.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.ok(player.includes('const [useEmbedFallback, setUseEmbedFallback] = useState(false)'));
+  assert.ok(player.includes("const useOfficialEmbed = Boolean(isYouTube && useEmbedFallback)"));
+  assert.ok(player.includes("setUseEmbedFallback(true)"));
+  assert.ok(!player.includes("const useOfficialEmbed: boolean = false"));
+  assert.ok(player.includes("hlsMediaRecoveryCountRef.current < 1"));
+});
+
+test("YouTube data loaders continue to public providers when Worker data is empty", async () => {
+  const youtube = await readFile(
+    new URL("../src/lib/youtube.ts", import.meta.url),
+    "utf8",
+  );
+  const trending = youtube.slice(
+    youtube.indexOf("export async function fetchTrendingVideos("),
+    youtube.indexOf("/* =========================================================================\\n   2. LIVE AUTOCOMPLETE"),
+  );
+  const search = youtube.slice(
+    youtube.indexOf("export async function searchYouTubeFull("),
+    youtube.indexOf("export async function searchYouTube(query:"),
+  );
+  const channel = youtube.slice(
+    youtube.indexOf("export async function fetchYouTubeChannel("),
+    youtube.indexOf("export async function fetchYouTubePlaylistItems("),
+  );
+  const streams = youtube.slice(
+    youtube.indexOf("export async function resolveYouTubePlayable("),
+  );
+
+  assert.match(trending, /PUBLIC_PIPED_INSTANCES\.slice\(0, 4\)/);
+  assert.match(trending, /PUBLIC_INVIDIOUS_INSTANCES\.slice\(0, 3\)/);
+  assert.match(search, /PUBLIC_PIPED_INSTANCES\.slice\(0, 4\)/);
+  assert.match(channel, /PUBLIC_PIPED_INSTANCES\.slice\(0, 3\)/);
+  assert.match(streams, /PUBLIC_PIPED_INSTANCES\.slice\(0, 2\)/);
+  assert.doesNotMatch(trending, /return \{ items: \[\], continuation: "", via: "none" \};\\s*\\}/);
+  assert.doesNotMatch(search, /return \{ items: \[\], channels: \[\], playlists: \[\], continuation: "", via: "none" \};\\s*\\}/);
+});
+
+test("subscription feeds are not capped at 144 channels and refresh every batch", async () => {
+  const view = await readFile(
+    new URL("../src/views/YouTubeView.tsx", import.meta.url),
+    "utf8",
+  );
+  const worker = await readFile(
+    new URL("../cloudflare-worker/yt-proxy.js", import.meta.url),
+    "utf8",
+  );
+  assert.ok(!view.includes(".slice(0, 144)"));
+  assert.ok(view.includes("for (let c = 0; c < chunks.length; c += 2)"));
+  assert.ok(view.includes("fetchSubscriptionsBatchFeed(ids, data.settings.ytProxyUrl, forceFresh)"));
+  assert.ok(worker.includes('const forceFresh = url.searchParams.get("fresh") === "1"'));
+  assert.ok(worker.includes("forceFresh ? 0 : 180"));
+  assert.ok(worker.includes("forceFresh ? 0 : 300"));
+});
