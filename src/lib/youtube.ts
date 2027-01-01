@@ -968,95 +968,105 @@ export async function fetchTrendingVideos(
   const cached = cacheGet<{ items: YouTubeVideoCard[]; continuation?: string; via: "worker" | "public" | "none" }>(ck);
   if (!bypassCache && cached) return cached;
 
+  type TrendingResult = {
+    items: YouTubeVideoCard[];
+    continuation?: string;
+    via: "worker" | "public";
+  };
+  const candidates: Array<Promise<TrendingResult>> = [];
+
   if (proxy) {
-    try {
-      const qs = new URLSearchParams({ region, ...(cont ? { continuation: cont } : {}), ...(bypassCache ? { fresh: "1", __fresh: String(Date.now()) } : {}) }).toString();
+    const qs = new URLSearchParams({
+      region,
+      ...(cont ? { continuation: cont } : {}),
+      ...(bypassCache ? { fresh: "1", __fresh: String(Date.now()) } : {}),
+    }).toString();
+    candidates.push((async () => {
       const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[]; continuation?: string }>(
         `${proxy}/api/trending?${qs}`,
         5500
       );
-      if (Array.isArray(d?.items) && d.items.length > 0) {
-        const out = { items: sortVideosNewestFirst(filterOutShorts(d.items)), continuation: d.continuation || "", via: "worker" as const };
-        cacheSet(ck, out, 5 * 60 * 1000);
-        return out;
-      }
-    } catch {}
+      if (!Array.isArray(d?.items) || !d.items.length) throw new Error("Worker trending returned no items");
+      return {
+        items: sortVideosNewestFirst(filterOutShorts(d.items)),
+        continuation: d.continuation || "",
+        via: "worker" as const,
+      };
+    })());
   }
 
-  const probes: Array<Promise<YouTubeVideoCard[]>> = [
-    ...PUBLIC_PIPED_INSTANCES.slice(0, 4).map(async (base) => {
-      const list = await fetchJsonTimeout<
-        Array<{
-          url?: string;
-          title?: string;
-          uploaderName?: string;
-          uploaderUrl?: string;
-          uploaderAvatar?: string;
-          uploaderVerified?: boolean;
-          duration?: number;
-          thumbnail?: string;
-          views?: number;
-          uploadedDate?: string;
-          isShort?: boolean;
-        }>
-      >(`${base}/trending?region=${encodeURIComponent(region)}`, 4500);
-      const mapped = (Array.isArray(list) ? list : [])
-        .map((x) => {
-          if (x.isShort || isShortVideoItem({ title: x.title, url: x.url })) return null;
-          const vid = extractVideoIdFromPipedUrl(x.url);
-          if (!vid) return null;
-          return {
-            videoId: vid,
-            title: x.title || "",
-            channel: x.uploaderName || "",
-            channelId: extractChannelIdFromUrl(x.uploaderUrl),
-            channelAvatar: x.uploaderAvatar || "",
-            channelVerified: Boolean(x.uploaderVerified),
-            durationSec: Number(x.duration) || 0,
-            isLive: x.duration === -1,
-            thumbnail: x.thumbnail || getThumbnailUrl(vid),
-            views: Number(x.views) || 0,
-            uploadedText: x.uploadedDate || "",
-          };
-        })
-        .filter((x): x is NonNullable<typeof x> => Boolean(x));
-      if (!mapped.length) throw new Error("empty");
-      return mapped;
-    }),
-    ...PUBLIC_INVIDIOUS_INSTANCES.slice(0, 3).map(async (base) => {
-      const list = await fetchJsonTimeout<
-        Array<{
-          videoId?: string;
-          title?: string;
-          author?: string;
-          authorId?: string;
-          lengthSeconds?: number;
-          viewCount?: number;
-          publishedText?: string;
-          liveNow?: boolean;
-        }>
-      >(`${base}/api/v1/trending?region=${encodeURIComponent(region)}`, 4500);
-      const mapped = (Array.isArray(list) ? list : [])
-        .filter((x) => x.videoId)
-        .map((x) => ({
-          videoId: x.videoId!,
+  const pipedProbes: Array<Promise<TrendingResult>> = PUBLIC_PIPED_INSTANCES.slice(0, 4).map(async (base) => {
+    const list = await fetchJsonTimeout<Array<{
+      url?: string;
+      title?: string;
+      uploaderName?: string;
+      uploaderUrl?: string;
+      uploaderAvatar?: string;
+      uploaderVerified?: boolean;
+      duration?: number;
+      thumbnail?: string;
+      views?: number;
+      uploadedDate?: string;
+      isShort?: boolean;
+    }>>(`${base}/trending?region=${encodeURIComponent(region)}`, 4500);
+    const mapped = (Array.isArray(list) ? list : [])
+      .map((x) => {
+        if (x.isShort || isShortVideoItem({ title: x.title, url: x.url })) return null;
+        const vid = extractVideoIdFromPipedUrl(x.url);
+        if (!vid) return null;
+        return {
+          videoId: vid,
           title: x.title || "",
-          channel: x.author || "",
-          channelId: x.authorId || "",
-          durationSec: x.liveNow ? -1 : Number(x.lengthSeconds) || 0,
-          isLive: Boolean(x.liveNow),
-          thumbnail: getThumbnailUrl(x.videoId!),
-          views: Number(x.viewCount) || 0,
-          uploadedText: x.publishedText || "",
-        }));
-      if (!mapped.length) throw new Error("empty");
-      return mapped;
-    }),
-  ];
+          channel: x.uploaderName || "",
+          channelId: extractChannelIdFromUrl(x.uploaderUrl),
+          channelAvatar: x.uploaderAvatar || "",
+          channelVerified: Boolean(x.uploaderVerified),
+          durationSec: Number(x.duration) || 0,
+          isLive: x.duration === -1,
+          thumbnail: x.thumbnail || getThumbnailUrl(vid),
+          views: Number(x.views) || 0,
+          uploadedText: x.uploadedDate || "",
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    if (!mapped.length) throw new Error("Piped trending returned no items");
+    return { items: mapped, via: "public" as const };
+  });
+
+  const invidiousProbes: Array<Promise<TrendingResult>> = PUBLIC_INVIDIOUS_INSTANCES.slice(0, 3).map(async (base) => {
+    const list = await fetchJsonTimeout<Array<{
+      videoId?: string;
+      title?: string;
+      author?: string;
+      authorId?: string;
+      lengthSeconds?: number;
+      viewCount?: number;
+      publishedText?: string;
+      liveNow?: boolean;
+    }>>(`${base}/api/v1/trending?region=${encodeURIComponent(region)}`, 4500);
+    const mapped = (Array.isArray(list) ? list : [])
+      .filter((item) => item.videoId)
+      .map((item) => ({
+        videoId: item.videoId!,
+        title: item.title || "",
+        channel: item.author || "",
+        channelId: item.authorId || "",
+        durationSec: item.liveNow ? -1 : Number(item.lengthSeconds) || 0,
+        isLive: Boolean(item.liveNow),
+        thumbnail: getThumbnailUrl(item.videoId!),
+        views: Number(item.viewCount) || 0,
+        uploadedText: item.publishedText || "",
+      }));
+    if (!mapped.length) throw new Error("Invidious trending returned no items");
+    return { items: mapped, via: "public" as const };
+  });
 
   try {
-    const items = await Promise.any(probes);
-    const out = { items: sortVideosNewestFirst(filterOutShorts(items)).slice(0, 32), via: "public" as const };
+    const winner = await Promise.any([...candidates, ...pipedProbes, ...invidiousProbes]);
+    const out = {
+      ...winner,
+      items: sortVideosNewestFirst(filterOutShorts(winner.items)).slice(0, 32),
+    };
     cacheSet(ck, out, 5 * 60 * 1000);
     return out;
   } catch {
@@ -1075,28 +1085,30 @@ export async function fetchSearchSuggestions(query: string, userProxyUrl?: strin
   const cached = cacheGet<string[]>(ck);
   if (cached) return cached;
 
+  const candidates: Array<Promise<string[]>> = [];
   if (proxy) {
-    try {
-      const d = await fetchJsonTimeout<{ suggestions?: string[] }>(
-        `${proxy}/api/suggestions?q=${encodeURIComponent(q)}`,
-        2600
-      );
-      if (Array.isArray(d?.suggestions)) {
-        const res = d.suggestions.slice(0, 8);
-        cacheSet(ck, res, 10 * 60 * 1000);
-        return res;
-      }
-    } catch {}
+    candidates.push(fetchJsonTimeout<{ suggestions?: string[] }>(
+      `${proxy}/api/suggestions?q=${encodeURIComponent(q)}`,
+      2600
+    ).then((d) => {
+      if (!Array.isArray(d?.suggestions)) throw new Error("Worker suggestions unavailable");
+      return d.suggestions.slice(0, 8);
+    }));
   }
+  candidates.push(...PUBLIC_PIPED_INSTANCES.slice(0, 3).map(async (base) => {
+    const list = await fetchJsonTimeout<string[]>(
+      `${base}/suggestions?query=${encodeURIComponent(q)}`,
+      2600
+    );
+    const result = Array.isArray(list) ? list.filter((item) => typeof item === "string").slice(0, 8) : [];
+    if (!result.length) throw new Error("Piped suggestions empty");
+    return result;
+  }));
 
   try {
-    const probes = PUBLIC_PIPED_INSTANCES.slice(0, 2).map((b) =>
-      fetchJsonTimeout<string[]>(`${b}/suggestions?query=${encodeURIComponent(q)}`, 2600)
-    );
-    const list = await Promise.any(probes);
-    const res = Array.isArray(list) ? list.filter((x) => typeof x === "string").slice(0, 8) : [];
-    cacheSet(ck, res, 10 * 60 * 1000);
-    return res;
+    const result = await Promise.any(candidates);
+    cacheSet(ck, result, 10 * 60 * 1000);
+    return result;
   } catch {
     return [];
   }
@@ -1142,52 +1154,57 @@ export async function searchYouTubeFull(
     items: YouTubeVideoCard[];
     channels: YouTubeChannelCard[];
     playlists: YouTubePlaylistCard[];
+    continuation?: string;
     via: "worker" | "public" | "none";
   }>(ck);
   if (!opts?.bypassCache && cached) return cached;
 
+  type SearchResult = {
+    items: YouTubeVideoCard[];
+    channels: YouTubeChannelCard[];
+    playlists: YouTubePlaylistCard[];
+    continuation?: string;
+    via: "worker" | "public";
+  };
+  const candidates: Array<Promise<SearchResult>> = [];
+
   if (proxy) {
-    try {
-      const qs = new URLSearchParams({
-        q,
-        filter,
-        sort,
-        duration,
-        upload,
-        ...(continuation ? { continuation } : {}),
-        ...(opts?.bypassCache ? { fresh: "1", __fresh: String(Date.now()) } : {}),
-      }).toString();
+    const qs = new URLSearchParams({
+      q,
+      filter,
+      sort,
+      duration,
+      upload,
+      ...(continuation ? { continuation } : {}),
+      ...(opts?.bypassCache ? { fresh: "1", __fresh: String(Date.now()) } : {}),
+    }).toString();
+    candidates.push((async () => {
       const d = await fetchJsonTimeout<{
         items?: YouTubeVideoCard[];
         channels?: YouTubeChannelCard[];
         playlists?: YouTubePlaylistCard[];
         continuation?: string;
       }>(`${proxy}/api/search?${qs}`, 6500);
-      if (
+      const hasData =
         (Array.isArray(d?.items) && d.items.length > 0) ||
         (Array.isArray(d?.channels) && d.channels.length > 0) ||
-        (Array.isArray(d?.playlists) && d.playlists.length > 0)
-      ) {
-        const out = {
-          items: (() => {
-            const cleaned = filterOutShorts(d.items).map((it) => ({
-              ...it,
-              thumbnail: it.thumbnail || getThumbnailUrl(it.videoId),
-            }));
-            return sort === "views" || sort === "rating" ? cleaned : sortVideosNewestFirst(cleaned);
-          })(),
-          channels: d.channels || [],
-          playlists: d.playlists || [],
-          continuation: d.continuation || "",
-          via: "worker" as const,
-        };
-        cacheSet(ck, out, 3 * 60 * 1000);
-        return out;
-      }
-    } catch {}
+        (Array.isArray(d?.playlists) && d.playlists.length > 0);
+      if (!hasData) throw new Error("Worker search returned no results");
+      const cleaned = filterOutShorts(d.items).map((item) => ({
+        ...item,
+        thumbnail: item.thumbnail || getThumbnailUrl(item.videoId),
+      }));
+      return {
+        items: sort === "views" || sort === "rating" ? cleaned : sortVideosNewestFirst(cleaned),
+        channels: d.channels || [],
+        playlists: d.playlists || [],
+        continuation: d.continuation || "",
+        via: "worker" as const,
+      };
+    })());
   }
 
-  const probes = PUBLIC_PIPED_INSTANCES.slice(0, 4).map(async (base) => {
+  const publicProbes: Array<Promise<SearchResult>> = PUBLIC_PIPED_INSTANCES.slice(0, 4).map(async (base) => {
     const d = await fetchJsonTimeout<{
       items?: Array<{
         type?: string;
@@ -1214,59 +1231,62 @@ export async function searchYouTubeFull(
     const channels: YouTubeChannelCard[] = [];
     const playlists: YouTubePlaylistCard[] = [];
 
-    for (const x of d.items || []) {
-      if (x.type === "channel") {
-        const cid = extractChannelIdFromUrl(x.url);
-        if (cid) {
+    for (const item of d.items || []) {
+      if (item.type === "channel") {
+        const channelId = extractChannelIdFromUrl(item.url);
+        if (channelId) {
           channels.push({
-            channelId: cid,
-            name: x.name || "",
-            avatar: x.thumbnail || "",
-            subscribers: Number(x.subscribers) || 0,
-            videosCount: Number(x.videos) || 0,
-            description: x.description || "",
-            verified: Boolean(x.verified),
+            channelId,
+            name: item.name || "",
+            avatar: item.thumbnail || "",
+            subscribers: Number(item.subscribers) || 0,
+            videosCount: Number(item.videos) || 0,
+            description: item.description || "",
+            verified: Boolean(item.verified),
           });
         }
-      } else if (x.type === "playlist") {
-        const pid = (x.url || "").match(/[?&]list=([a-zA-Z0-9_-]+)/)?.[1];
-        if (pid) {
+      } else if (item.type === "playlist") {
+        const playlistId = (item.url || "").match(/[?&]list=([a-zA-Z0-9_-]+)/)?.[1];
+        if (playlistId) {
           playlists.push({
-            playlistId: pid,
-            title: x.name || x.title || "پلی‌لیست یوتیوب",
-            channel: x.uploaderName || "",
-            videosCount: Number(x.videos) || 0,
-            thumbnail: x.thumbnail || "",
+            playlistId,
+            title: item.name || item.title || "پلی‌لیست یوتیوب",
+            channel: item.uploaderName || "",
+            videosCount: Number(item.videos) || 0,
+            thumbnail: item.thumbnail || "",
           });
         }
       } else {
-        if (x.isShort || isShortVideoItem({ title: x.title, url: x.url })) continue;
-        const vid = extractVideoIdFromPipedUrl(x.url);
-        if (vid) {
+        if (item.isShort || isShortVideoItem({ title: item.title, url: item.url })) continue;
+        const videoId = extractVideoIdFromPipedUrl(item.url);
+        if (videoId) {
           items.push({
-            videoId: vid,
-            title: x.title || "",
-            channel: x.uploaderName || "",
-            channelId: extractChannelIdFromUrl(x.uploaderUrl),
-            channelAvatar: x.uploaderAvatar || "",
-            channelVerified: Boolean(x.uploaderVerified),
-            durationSec: Number(x.duration) || 0,
-            isLive: x.duration === -1,
-            thumbnail: x.thumbnail || getThumbnailUrl(vid),
-            views: Number(x.views) || 0,
-            uploadedText: x.uploadedDate || "",
+            videoId,
+            title: item.title || "",
+            channel: item.uploaderName || "",
+            channelId: extractChannelIdFromUrl(item.uploaderUrl),
+            channelAvatar: item.uploaderAvatar || "",
+            channelVerified: Boolean(item.uploaderVerified),
+            durationSec: Number(item.duration) || 0,
+            isLive: item.duration === -1,
+            thumbnail: item.thumbnail || getThumbnailUrl(videoId),
+            views: Number(item.views) || 0,
+            uploadedText: item.uploadedDate || "",
           });
         }
       }
     }
 
-    if (!items.length && !channels.length && !playlists.length) throw new Error("empty");
-    return { items, channels, playlists };
+    if (!items.length && !channels.length && !playlists.length) throw new Error("Piped search returned no results");
+    return { items, channels, playlists, via: "public" as const };
   });
 
   try {
-    const res = await Promise.any(probes);
-    const out = { ...res, items: sort === "views" || sort === "rating" ? res.items : sortVideosNewestFirst(res.items), via: "public" as const };
+    const winner = await Promise.any([...candidates, ...publicProbes]);
+    const out = {
+      ...winner,
+      items: sort === "views" || sort === "rating" ? winner.items : sortVideosNewestFirst(winner.items),
+    };
     cacheSet(ck, out, 3 * 60 * 1000);
     return out;
   } catch {
