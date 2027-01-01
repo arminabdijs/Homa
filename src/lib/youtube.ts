@@ -2733,90 +2733,91 @@ export async function fetchYouTubeChannel(
     if (cached) return cached;
   }
 
+  const candidates: Array<Promise<YouTubeChannelPage>> = [];
   if (proxy) {
-    try {
-      const qs = new URLSearchParams({
-        tab,
-        sort,
-        ...(q ? { q } : {}),
-        ...(continuation ? { continuation } : {}),
-        ...(opts?.bypassCache ? { fresh: "1", __fresh: String(Date.now()) } : {}),
-      }).toString();
+    const qs = new URLSearchParams({
+      tab,
+      sort,
+      ...(q ? { q } : {}),
+      ...(continuation ? { continuation } : {}),
+      ...(opts?.bypassCache ? { fresh: "1", __fresh: String(Date.now()) } : {}),
+    }).toString();
+    candidates.push((async () => {
       const d = await fetchJsonTimeout<YouTubeChannelPage>(
         `${proxy}/api/channel/${encodeURIComponent(channelId)}?${qs}`,
         6500
       );
-      if (d && (d.name || Array.isArray(d.videos) || Array.isArray(d.playlists) || Array.isArray(d.live))) {
-        const cleaned: YouTubeChannelPage = {
-          ...d,
-          videos: filterOutShorts(d.videos),
-          live: Array.isArray(d.live) ? filterOutShorts(d.live) : d.live,
-          shorts: [],
-          shortsContinuation: "",
-        };
-        const hasAnyContent =
-          (cleaned.videos?.length || 0) > 0 ||
-          (cleaned.playlists?.length || 0) > 0 ||
-          (cleaned.live?.length || 0) > 0;
-        if (hasAnyContent) {
-          cacheSet(ck, cleaned, 5 * 60 * 1000);
-          return cleaned;
-        }
-      }
-    } catch {}
+      const cleaned: YouTubeChannelPage = {
+        ...d,
+        videos: filterOutShorts(d?.videos),
+        live: Array.isArray(d?.live) ? filterOutShorts(d.live) : d?.live,
+        shorts: [],
+        shortsContinuation: "",
+      };
+      const hasAnyContent =
+        (cleaned.videos?.length || 0) > 0 ||
+        (cleaned.playlists?.length || 0) > 0 ||
+        (cleaned.live?.length || 0) > 0;
+      if (!cleaned.name && !hasAnyContent) throw new Error("Worker channel response was empty");
+      if (!hasAnyContent) throw new Error("Worker channel has no feed items");
+      return cleaned;
+    })());
   }
 
+  candidates.push(...PUBLIC_PIPED_INSTANCES.slice(0, 3).map(async (base) => {
+    const d = await fetchJsonTimeout<{
+      id?: string;
+      name?: string;
+      avatarUrl?: string;
+      bannerUrl?: string;
+      description?: string;
+      subscriberCount?: number;
+      verified?: boolean;
+      relatedStreams?: Array<{
+        url?: string;
+        title?: string;
+        uploaderName?: string;
+        duration?: number;
+        thumbnail?: string;
+        views?: number;
+        uploadedDate?: string;
+        isShort?: boolean;
+      }>;
+    }>(`${base}/channel/${encodeURIComponent(channelId)}`, 4500);
+    const videos = (d.relatedStreams || [])
+      .map((item) => {
+        if (item.isShort || isShortVideoItem({ title: item.title, url: item.url })) return null;
+        const videoId = extractVideoIdFromPipedUrl(item.url);
+        if (!videoId) return null;
+        return {
+          videoId,
+          title: item.title || "",
+          channel: item.uploaderName || d.name || "",
+          channelId: d.id || channelId,
+          channelAvatar: d.avatarUrl || "",
+          durationSec: Number(item.duration) || 0,
+          isLive: item.duration === -1,
+          thumbnail: item.thumbnail || getThumbnailUrl(videoId),
+          views: Number(item.views) || 0,
+          uploadedText: item.uploadedDate || "",
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    if (!videos.length) throw new Error("Piped channel returned no videos");
+    return {
+      channelId: d.id || channelId,
+      name: d.name || "کانال یوتیوب",
+      avatar: d.avatarUrl || "",
+      banner: d.bannerUrl || "",
+      description: d.description || "",
+      subscriberCount: Number(d.subscriberCount) || 0,
+      verified: Boolean(d.verified),
+      videos,
+    };
+  }));
+
   try {
-    const probes = PUBLIC_PIPED_INSTANCES.slice(0, 3).map(async (base) => {
-      const d = await fetchJsonTimeout<{
-        id?: string;
-        name?: string;
-        avatarUrl?: string;
-        bannerUrl?: string;
-        description?: string;
-        subscriberCount?: number;
-        verified?: boolean;
-        relatedStreams?: Array<{
-          url?: string;
-          title?: string;
-          uploaderName?: string;
-          duration?: number;
-          thumbnail?: string;
-          views?: number;
-          uploadedDate?: string;
-          isShort?: boolean;
-        }>;
-      }>(`${base}/channel/${encodeURIComponent(channelId)}`, 5000);
-      return {
-        channelId: d.id || channelId,
-        name: d.name || "کانال یوتیوب",
-        avatar: d.avatarUrl || "",
-        banner: d.bannerUrl || "",
-        description: d.description || "",
-        subscriberCount: Number(d.subscriberCount) || 0,
-        verified: Boolean(d.verified),
-        videos: (d.relatedStreams || [])
-          .map((x) => {
-            if (x.isShort || isShortVideoItem({ title: x.title, url: x.url })) return null;
-            const vid = extractVideoIdFromPipedUrl(x.url);
-            if (!vid) return null;
-            return {
-              videoId: vid,
-              title: x.title || "",
-              channel: x.uploaderName || d.name || "",
-              channelId: d.id || channelId,
-              channelAvatar: d.avatarUrl || "",
-              durationSec: Number(x.duration) || 0,
-              isLive: x.duration === -1,
-              thumbnail: x.thumbnail || getThumbnailUrl(vid),
-              views: Number(x.views) || 0,
-              uploadedText: x.uploadedDate || "",
-            };
-          })
-          .filter((x): x is NonNullable<typeof x> => Boolean(x)),
-      };
-    });
-    const out = await Promise.any(probes);
+    const out = await Promise.any(candidates);
     cacheSet(ck, out, 5 * 60 * 1000);
     return out;
   } catch {
