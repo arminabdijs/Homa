@@ -1,3 +1,18 @@
+test("browser comment recovery preserves original language when Worker returns empty", async () => {
+  const source = await readFile(
+    new URL("../src/lib/youtube.ts", import.meta.url),
+    "utf8",
+  );
+  const fn = source.slice(
+    source.indexOf("export async function fetchYouTubeComments("),
+    source.indexOf("export async function fetchYouTubeCommentReplies("),
+  );
+  assert.match(fn, /Browser-side recovery when the configured Worker is unreachable/);
+  assert.match(fn, /PUBLIC_PIPED_INSTANCES\.slice\(0, 4\)/);
+  assert.match(fn, /String\(c\.commentText \?\? c\.text \?\? ""\)\.trim\(\)/);
+  assert.doesNotMatch(fn, /translateSingleBatchHybrid|translateSubtitleCuesProgressively/);
+});
+
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
