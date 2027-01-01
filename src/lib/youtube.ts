@@ -2204,7 +2204,6 @@ export async function fetchSubscriptionsBatchFeed(
       return (page?.videos || []).map((video) => ({ ...video, channelId: video.channelId || channelId }));
     }));
     for (const result of settled) if (result.status === "fulfilled") recovered.push(...result.value);
-    if (recovered.length >= 80) break;
   }
   const seen = new Set<string>();
   const out = sortVideosNewestFirst(recovered.filter((video) => {
@@ -2212,8 +2211,9 @@ export async function fetchSubscriptionsBatchFeed(
     seen.add(video.videoId);
     return true;
   }));
-  if (out.length > 0) cacheSet(ck, out, 75 * 1000);
-  return out;
+  const limited = out.slice(0, 260);
+  if (limited.length > 0) cacheSet(ck, limited, 75 * 1000);
+  return limited;
 }
 
 export async function fetchWatchDetails(
