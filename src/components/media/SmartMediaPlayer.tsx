@@ -740,6 +740,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const ambientCanvasRef = useRef<HTMLCanvasElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const hlsRef = useRef<HlsType | null>(null);
+  const hlsMediaRecoveryCountRef = useRef(0);
   const ytIframeRef = useRef<HTMLIFrameElement>(null);
   const pipWindowRef = useRef<Window | null>(null);
   const widgetIdRef = useRef<number>(_ytWidgetCounter++);
@@ -918,7 +919,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
   const [forceRelayForVid, setForceRelayForVid] = useState<string | null>(null);
   const [relayRetryTick, setRelayRetryTick] = useState<number>(0);
-  // YouTube iframe playback is intentionally disabled; relay-backed Homa HTML5 playback is the only supported mode.
+  // Native relay is preferred, but the official player remains a last-resort path
+  // so a blocked/expired direct stream cannot leave a permanent black video area.
+  const [useEmbedFallback, setUseEmbedFallback] = useState(false);
   const [useNoCookieEmbed, setUseNoCookieEmbed] = useState<boolean>(false);
   const [altEmbedMirrorIdx, setAltEmbedMirrorIdx] = useState<number>(-1);
   const noCookieTriedRef = useRef<boolean>(false);
@@ -1315,6 +1318,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     else if (useOfficialEmbed) sendYtCommand("setPlaybackRate", [Math.min(2, prev)]);
   };
 
+  const setResumeStartFromCurrentTime = () => {
+    const mediaTime = videoRef.current?.currentTime || audioRef.current?.currentTime || 0;
+    resumeStartRef.current = Math.max(0, Math.floor(mediaTime || lastMainTimeRef.current || curTimeRef.current || resumeStartRef.current || 0));
+  };
+
   const triggerRelayBypass = (reasonToast?: string, fromEmbedErrorCode: number | null = null) => {
     if (!item.videoId) return;
     const safeSec = Math.max(0, Math.floor(lastMainTimeRef.current || curTimeRef.current || resumeStartRef.current || 0));
@@ -1328,6 +1336,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setAdDurationSec(0);
     setEmbedErrorCode(null);
     setErrorMsg("");
+    setUseEmbedFallback(false);
     setRelayBypassing(true);
     setForceRelayForVid(item.videoId);
     setRelayRetryTick((t) => t + 1);
@@ -1487,6 +1496,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setForceRelayForVid(null);
       setRelayBypassing(false);
     }
+    setUseEmbedFallback(false);
+    hlsMediaRecoveryCountRef.current = 0;
     userExplicitlyPausedRef.current = false;
     warmReloadTriedRef.current = false;
     mutedReloadTriedRef.current = false;
@@ -1695,6 +1706,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         : null;
     if (silentResolved) {
       silentAdStreamRef.current = null;
+      setUseEmbedFallback(false);
       setEmbedErrorCode(null);
       setYtStream(silentResolved);
       if (silentResolved.subtitles?.length) {
@@ -1725,6 +1737,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       reloadTick === 0 &&
       relayRetryTick === 0
     ) {
+      setUseEmbedFallback(false);
       setYtStream(preResolvedStream);
       if (preResolvedStream.subtitles?.length) {
         setSubtitleTracks(preResolvedStream.subtitles);
@@ -1750,13 +1763,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         setRelayBypassing(false);
         if (!hasPlayable) {
           setRelayBypassing(false);
-          setErrorMsg(
-            mpAudioOnly
-              ? "برای این ویدیو استریم صوتی مستقل در دسترس نیست. حالت پخش صوتی را خاموش کنید یا دوباره تلاش کنید."
-              : "استریم مستقل این ویدیو در دسترس نیست. برای حفظ پلیر بدون نشان یوتیوب، پخش به iframe یوتیوب برنمی‌گردد؛ دوباره تلاش کنید."
-          );
+          if (mpAudioOnly) {
+            setErrorMsg("برای این ویدیو استریم صوتی مستقل در دسترس نیست. حالت پخش صوتی را خاموش کنید یا دوباره تلاش کنید.");
+          } else {
+            setResumeStartFromCurrentTime();
+            setErrorMsg("");
+            setUseEmbedFallback(true);
+          }
           return;
         }
+        setUseEmbedFallback(false);
         setEmbedErrorCode(null);
         setYtStream(resolved);
         if (resolved.subtitles?.length) {
@@ -1779,7 +1795,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       .catch(() => {
         if (cancelled) return;
         setRelayBypassing(false);
-        setErrorMsg("اتصال به سرویس پخش مستقل برقرار نشد. اتصال اینترنت را بررسی کنید و دوباره تلاش کنید.");
+        if (mpAudioOnly) {
+          setErrorMsg("اتصال به سرویس پخش صوتی مستقل برقرار نشد. اتصال اینترنت را بررسی کنید و دوباره تلاش کنید.");
+        } else {
+          setResumeStartFromCurrentTime();
+          setErrorMsg("");
+          setUseEmbedFallback(true);
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -2071,20 +2093,18 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const isLocalOrDirectAudio = item.kind === "local-audio" || item.kind === "audio-url";
   const isLocalOrDirectVideo = item.kind === "local-video" || item.kind === "video-url";
   const isYouTube = item.kind === "youtube";
+  const useOfficialEmbed = Boolean(isYouTube && useEmbedFallback);
 
-  const ytHasHls = Boolean(isYouTube && ytStream?.hlsUrl);
-  const ytHasDirectVideo = Boolean(isYouTube && ytStream && (selectedQualityUrl || ytStream.videoUrl));
-  const ytHasDirectAudio = Boolean(isYouTube && ytStream && (ytStream.audioUrl || ytStream.videoUrl));
+  const ytHasHls = Boolean(isYouTube && !useEmbedFallback && ytStream?.hlsUrl);
+  const ytHasDirectVideo = Boolean(isYouTube && !useEmbedFallback && ytStream && (selectedQualityUrl || ytStream.videoUrl));
+  const ytHasDirectAudio = Boolean(isYouTube && !useEmbedFallback && ytStream && (ytStream.audioUrl || ytStream.videoUrl));
 
   const useHlsPlayback = Boolean(
-    isYouTube && wantRelayStream && ytHasHls && (preferHls || !ytHasDirectVideo)
+    isYouTube && !useEmbedFallback && wantRelayStream && ytHasHls && (preferHls || !ytHasDirectVideo)
   );
   const useNativeYtVideo = Boolean(
-    isYouTube && wantRelayStream && (ytHasDirectVideo || ytHasHls)
+    isYouTube && !useEmbedFallback && wantRelayStream && (ytHasDirectVideo || ytHasHls)
   );
-  // Do not fall back to YouTube's iframe: its branding/controls cannot be reliably removed.
-  // When a direct stream is unavailable, the player shows a Homa error/retry state instead.
-  const useOfficialEmbed: boolean = false;
 
   const isNativeElement = isLocalOrDirectAudio || isLocalOrDirectVideo || useNativeYtVideo;
   const hasControllablePlayer = isNativeElement || useOfficialEmbed;
@@ -3094,6 +3114,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
           if (cancelled) return;
+          hlsMediaRecoveryCountRef.current = 0;
           // Start at 720p, or 480p when 720p is absent, while leaving ABR
           // enabled so HLS.js can step down when bandwidth/device decoding needs it.
           // If neither preferred tier exists, start in full Auto mode.
@@ -3111,7 +3132,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         hls.on(Hls.Events.ERROR, (_evt, data) => {
           if (cancelled || !data.fatal) return;
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && hlsMediaRecoveryCountRef.current < 1) {
+            hlsMediaRecoveryCountRef.current += 1;
             hls.recoverMediaError();
             return;
           }
@@ -3123,8 +3145,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setSelectedQualityUrl(preferredFallback?.url || ytStream.videoUrl);
             return;
           }
+          resumeStartRef.current = Math.max(0, Math.floor(videoEl.currentTime || curTimeRef.current || resumeStartRef.current || 0));
           setRelayBypassing(false);
-          setErrorMsg("پخش تطبیقی این ویدیو با خطا روبه‌رو شد. اتصال را بررسی کنید و دوباره تلاش کنید.");
+          setErrorMsg("");
+          setUseEmbedFallback(true);
         });
 
         hls.loadSource(lockedHlsUrl);
@@ -4799,7 +4823,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 triggerNextOrEnd();
               }}
               onError={() => {
-                if (useHlsPlayback) return;
+                if (useHlsPlayback && hlsRef.current) return;
+                if (useHlsPlayback && ytStream?.videoUrl) {
+                  setPreferHls(false);
+                  setSelectedQualityUrl(pickBestQuality720(ytStream.qualities || [])?.url || ytStream.videoUrl);
+                  return;
+                }
                 if (isYouTube && ytStream?.hlsUrl && !preferHls) {
                   setPreferHls(true);
                   return;
@@ -4812,10 +4841,15 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   setSelectedQualityUrl(nextUrl);
                   return;
                 }
-                if (isYouTube) {
+                if (isYouTube && !mpAudioOnly) {
+                  resumeStartRef.current = Math.max(0, Math.floor(videoRef.current?.currentTime || curTimeRef.current || resumeStartRef.current || 0));
                   if (item.videoId) { _adFreeStreamCache.delete(item.videoId); evictCachedAdFreeStream(item.videoId, ytProxyUrl); }
                   setRelayBypassing(false);
-                  setErrorMsg("پخش این منبع روی این دستگاه/شبکه با خطا روبه‌رو شد. دوباره تلاش کنید یا شبکه دیگری را امتحان کنید.");
+                  setErrorMsg("");
+                  setUseEmbedFallback(true);
+                } else if (isYouTube) {
+                  setRelayBypassing(false);
+                  setErrorMsg("پخش صوتی این منبع روی این دستگاه/شبکه با خطا روبه‌رو شد. دوباره تلاش کنید یا حالت صوتی را خاموش کنید.");
                 } else {
                   setErrorMsg("پخش ویدیو با خطا مواجه شد.");
                 }
