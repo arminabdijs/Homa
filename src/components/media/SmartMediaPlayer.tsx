@@ -146,11 +146,8 @@ function loadSavedSubTranslateLang(): string {
 }
 
 function loadSavedSubEnabled(): boolean {
-  try {
-    return localStorage.getItem(SUB_ENABLED_KEY) !== "0";
-  } catch {
-    return true;
-  }
+  // Every newly opened player starts with subtitles enabled.
+  return true;
 }
 
 function loadSavedSubBilingual(): boolean {
