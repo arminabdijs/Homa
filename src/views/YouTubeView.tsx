@@ -2817,10 +2817,10 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     return out;
   }, [data.youtubeSubscriptions, liveSubOrder]);
 
-  // Unified 60fps Mouse + Mobile Touch Drag-and-Drop on subscription pills:
-  // - Desktop Mouse/Pen: drags immediately after 9px movement
-  // - Mobile Touch: 250ms long-press activates drag mode (with haptic pulse, non-passive scroll lock & lifted ghost above finger!)
-  //   while quick tap opens the channel and immediate swipe scrolls natively!
+  // Unified subscription reordering:
+  // - Desktop: drag immediately with the mouse after a 9px threshold.
+  // - Mobile: a short 180ms hold arms touch-drag; a normal swipe still scrolls the row.
+  // - A quick tap always opens the channel.
   const startSubChipDragSession = useCallback(
     (
       startX: number,
@@ -3005,7 +3005,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         holdTimer = window.setTimeout(() => {
           holdTimer = null;
           activateDrag();
-        }, 250);
+        }, 180);
         window.addEventListener("touchmove", onTouchMove, { passive: false });
         window.addEventListener("touchend", cleanup, { passive: true });
         window.addEventListener("touchcancel", cleanup, { passive: true });
@@ -6513,7 +6513,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                           key={sub.channelId}
                           type="button"
                           data-sub-cid={sub.channelId}
-                          title="کلیک برای مشاهده کامل کانال · بکشید (در گوشی نگه دارید و بکشید) تا جایگاهش تغییر کند"
+                          title="کلیک برای باز کردن کانال · با ماوس بکشید یا در گوشی کمی نگه دارید و با لمس جابه‌جا کنید"
                           style={{ WebkitTouchCallout: "none", WebkitUserSelect: "none" }}
                           onContextMenu={(e) => e.preventDefault()}
                           onPointerDown={(e) => handleSubChipPointerDown(e, sub)}

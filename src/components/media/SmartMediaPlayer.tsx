@@ -147,9 +147,9 @@ function loadSavedSubTranslateLang(): string {
 
 function loadSavedSubEnabled(): boolean {
   try {
-    return localStorage.getItem(SUB_ENABLED_KEY) === "1";
+    return localStorage.getItem(SUB_ENABLED_KEY) !== "0";
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -177,10 +177,10 @@ function loadSavedSubBg(): SubtitleBgStyle {
   return "youtube";
 }
 
-// Strict Step-Down Quality Lock: 1080p -> (only if missing) 720p -> (only if missing) 480p -> 360p -> 240p -> 144p
-const QUALITY_CASCADE_CODES = ["hd1080", "hd720", "large", "medium", "small", "tiny"] as const;
-const QUALITY_LADDER_TIERS = [1080, 720, 480, 360, 240, 144] as const;
-const TARGET_MAX_HEIGHT = 1080;
+// Preferred quality: 720p -> 480p -> adaptive Auto when neither tier exists.
+const QUALITY_CASCADE_CODES = ["hd720", "large"] as const;
+const QUALITY_LADDER_TIERS = [720, 480] as const;
+const TARGET_MAX_HEIGHT = 720;
 
 function classifyResolutionTier(width?: number, height?: number): number {
   const w = Number(width) || 0;
@@ -197,14 +197,14 @@ function classifyResolutionTier(width?: number, height?: number): number {
 }
 
 function pickCascadeEmbedQuality(available: string[]): string {
-  if (!Array.isArray(available) || !available.length) return "hd1080";
+  if (!Array.isArray(available) || !available.length) return "default";
   for (const code of QUALITY_CASCADE_CODES) {
     if (available.includes(code)) return code;
   }
-  return "hd1080";
+  return "default";
 }
 
-function pickBestHlsLevel1080(levels: Array<{ width?: number; height?: number; bitrate?: number }>): number {
+function pickBestHlsLevel720(levels: Array<{ width?: number; height?: number; bitrate?: number }>): number {
   if (!levels.length) return -1;
   const parsed = levels
     .map((lv, index) => ({
@@ -213,18 +213,16 @@ function pickBestHlsLevel1080(levels: Array<{ width?: number; height?: number; b
       bw: Number(lv?.bitrate) || 0,
     }))
     .filter((x) => x.tier > 0);
-  if (!parsed.length) return -1;
-  // Walk strictly down: 1080 -> 720 -> 480 -> 360 -> 240 -> 144 (ONLY stepping down if higher tier does not exist!)
+
+  // Pin only the requested tiers. If neither exists, keep HLS.js Auto ABR untouched.
   for (const step of QUALITY_LADDER_TIERS) {
     const matches = parsed.filter((x) => x.tier === step).sort((a, b) => b.bw - a.bw);
     if (matches.length) return matches[0].index;
   }
-  const lowerOrEq = parsed.filter((x) => x.tier <= TARGET_MAX_HEIGHT).sort((a, b) => (b.tier - a.tier) || (b.bw - a.bw));
-  if (lowerOrEq.length) return lowerOrEq[0].index;
-  return parsed.sort((a, b) => a.tier - b.tier)[0].index;
+  return -1;
 }
 
-function pickBestQuality1080(
+function pickBestQuality720(
   qualities: Array<{ label: string; height?: number; url: string; hasAudio: boolean }>
 ): { label: string; height?: number; url: string; hasAudio: boolean } | null {
   if (!qualities.length) return null;
@@ -236,9 +234,8 @@ function pickBestQuality1080(
     const hit = parsed.find((x) => x.tier === step);
     if (hit) return hit.q;
   }
-  const lowerOrEq = parsed.filter((x) => x.tier > 0 && x.tier <= TARGET_MAX_HEIGHT).sort((a, b) => b.tier - a.tier);
-  if (lowerOrEq.length) return lowerOrEq[0].q;
-  return parsed.sort((a, b) => a.tier - b.tier)[0].q;
+  // No 720p/480p file: the caller should prefer HLS Auto, not silently pin 360p.
+  return null;
 }
 
 function appendHlsTargetHeight(rawUrl: string, targetH: number): string {
@@ -922,24 +919,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [osdBadge, setOsdBadge] = useState<string>("");
   const [boost2xActive, setBoost2xActive] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
-  const [relayFirstMode, setRelayFirstMode] = useState<boolean>(() => {
-    try { return localStorage.getItem("sb_yt_relay_first_v1") === "1"; } catch { return false; }
-  });
+  // YouTube videos always use Homa's native HTML5 player and relay stream.
+  // This is deliberately not user-toggleable: an iframe would reintroduce YouTube chrome.
+  const relayFirstMode = true;
   const toggleRelayFirstMode = () => {
-    setRelayFirstMode((prev) => {
-      const next = !prev;
-      try { localStorage.setItem("sb_yt_relay_first_v1", next ? "1" : "0"); } catch {}
-      if (next && item.kind === "youtube" && item.videoId) {
-        triggerRelayBypass("حالت پخش مستقل هَما (بدون یوتیوب و تبلیغ) فعال شد...");
-      } else if (!next && item.kind === "youtube" && item.videoId) {
-        const safeSec = Math.max(0, Math.floor(curTimeRef.current || 0));
-        resumeStartRef.current = safeSec;
-        setForceRelayForVid(null);
-        setMediaAudioOnly(false);
-        addToast("حالت پخش سریع استاندارد فعال شد.");
-      }
-      return next;
-    });
+    if (item.kind === "youtube" && item.videoId) {
+      triggerRelayBypass("در حال تلاش مجدد برای پخش مستقل هَما...");
+    }
   };
   const [forceRelayForVid, setForceRelayForVid] = useState<string | null>(null);
   const [relayRetryTick, setRelayRetryTick] = useState<number>(0);
@@ -1740,7 +1726,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       } else if (silentResolved.hlsUrl) {
         setPreferHls(true);
       } else if (silentResolved.qualities?.length) {
-        const picked = pickBestQuality1080(silentResolved.qualities);
+        const picked = pickBestQuality720(silentResolved.qualities);
         setSelectedQualityUrl(picked?.url || silentResolved.videoUrl || "");
       } else if (silentResolved.videoUrl) {
         setSelectedQualityUrl(silentResolved.videoUrl);
@@ -1759,7 +1745,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       }
       if (preResolvedStream.hlsUrl) setPreferHls(true);
       else if (preResolvedStream.qualities?.length) {
-        const picked = pickBestQuality1080(preResolvedStream.qualities);
+        const picked = pickBestQuality720(preResolvedStream.qualities);
         setSelectedQualityUrl(picked?.url || preResolvedStream.videoUrl || "");
       } else if (preResolvedStream.videoUrl) {
         setSelectedQualityUrl(preResolvedStream.videoUrl);
@@ -1776,16 +1762,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         const hasPlayable = Boolean(resolved.videoUrl || resolved.audioUrl || resolved.hlsUrl);
         setRelayBypassing(false);
         if (!hasPlayable) {
-          setForceRelayForVid(null);
-          if (mpAudioOnly) {
-            setMediaAudioOnly(false);
-            addToast("استریم صوتی مستقیم برای این ویدیو محدود شده است؛ پخش عادی ادامه می‌یابد.", { type: "warn" });
-          } else if (relayOriginErrorRef.current !== null) {
-            // Stay cleanly on error recovery screen — ZERO iframe remount loop!
-            setEmbedErrorCode(relayOriginErrorRef.current);
-          } else {
-            addToast("استریم مستقیم سرور رله برای این ویدیو موقتاً محدود است؛ پخش استاندارد ادامه می‌یابد.", { type: "warn" });
-          }
+          setRelayBypassing(false);
+          setErrorMsg(
+            mpAudioOnly
+              ? "برای این ویدیو استریم صوتی مستقل در دسترس نیست. حالت پخش صوتی را خاموش کنید یا دوباره تلاش کنید."
+              : "استریم مستقل این ویدیو در دسترس نیست. برای حفظ پلیر بدون نشان یوتیوب، پخش به iframe یوتیوب برنمی‌گردد؛ دوباره تلاش کنید."
+          );
           return;
         }
         setEmbedErrorCode(null);
@@ -1800,7 +1782,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         } else if (resolved.hlsUrl) {
           setPreferHls(true);
         } else if (resolved.qualities?.length) {
-          const picked = pickBestQuality1080(resolved.qualities);
+          const picked = pickBestQuality720(resolved.qualities);
           setSelectedQualityUrl(picked?.url || resolved.videoUrl || "");
         } else if (resolved.videoUrl) {
           setSelectedQualityUrl(resolved.videoUrl);
@@ -1810,15 +1792,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       .catch(() => {
         if (cancelled) return;
         setRelayBypassing(false);
-        setForceRelayForVid(null);
-        if (mpAudioOnly) {
-          setMediaAudioOnly(false);
-          addToast("استریم صوتی مستقیم برای این ویدیو محدود شده است؛ پخش عادی ادامه می‌یابد.", { type: "warn" });
-        } else if (relayOriginErrorRef.current !== null) {
-          setEmbedErrorCode(relayOriginErrorRef.current);
-        } else {
-          addToast("اتصال به سرور رله انجام نشد؛ پخش استاندارد ادامه می‌یابد.", { type: "warn" });
-        }
+        setErrorMsg("اتصال به سرویس پخش مستقل برقرار نشد. اتصال اینترنت را بررسی کنید و دوباره تلاش کنید.");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -2121,9 +2095,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const useNativeYtVideo = Boolean(
     isYouTube && wantRelayStream && (ytHasDirectVideo || ytHasHls)
   );
-  const useOfficialEmbed = Boolean(
-    isYouTube && !useNativeYtVideo && Boolean(item.videoId)
-  );
+  // Do not fall back to YouTube's iframe: its branding/controls cannot be reliably removed.
+  // When a direct stream is unavailable, the player shows a Homa error/retry state instead.
+  const useOfficialEmbed: boolean = false;
 
   const isNativeElement = isLocalOrDirectAudio || isLocalOrDirectVideo || useNativeYtVideo;
   const hasControllablePlayer = isNativeElement || useOfficialEmbed;
@@ -3133,8 +3107,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
           if (cancelled) return;
-          // Strict lock: 1080 -> (only if missing) 720 -> (only if missing) 480 -> 360 -> 240 -> 144!
-          const bestIdx = pickBestHlsLevel1080(data.levels || []);
+          // Prefer 720p, then 480p. If neither exists, keep the HLS.js Auto ABR ladder.
+          const bestIdx = pickBestHlsLevel720(data.levels || []);
           if (bestIdx >= 0) {
             hls.autoLevelCapping = bestIdx;
             hls.currentLevel = bestIdx;
@@ -3161,15 +3135,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             setSelectedQualityUrl(ytStream.videoUrl);
             return;
           }
-          setForceRelayForVid(null);
           setRelayBypassing(false);
-          if (relayOriginErrorRef.current !== null) {
-            setEmbedErrorCode(relayOriginErrorRef.current);
-          } else {
-            setYtStream((prev) =>
-              prev ? { ...prev, source: "direct-embed", videoUrl: undefined, audioUrl: undefined, hlsUrl: undefined } : prev
-            );
-          }
+          setErrorMsg("پخش تطبیقی این ویدیو با خطا روبه‌رو شد. اتصال را بررسی کنید و دوباره تلاش کنید.");
         });
 
         hls.loadSource(lockedHlsUrl);
@@ -3685,6 +3652,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   // =========================================================================
   // Helper: Optional OS Document PiP over other desktop apps (used ONLY when explicitly requested via button in Floating PiP!)
   const openOsDocumentPip = async () => {
+    if (item.kind === "youtube") {
+      addToast("پنجره شناور مبتنی بر iframe یوتیوب غیرفعال است؛ فقط تصویر بومی هَما مجاز است.");
+      return;
+    }
     const startSec = Math.floor(getCurrentSec());
     const startDur = getDurationSec();
 
@@ -3935,7 +3906,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
 
     // Priority 2: OS-Level Always-on-Top Resizable Document PiP (floats over ALL other programs & tabs!)
-    if (window.documentPictureInPicture?.requestWindow && item.videoId) {
+    if (item.kind !== "youtube" && window.documentPictureInPicture?.requestWindow && item.videoId) {
       await openOsDocumentPip();
       return;
     }
@@ -3949,6 +3920,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
 
+    if (item.kind === "youtube") {
+      addToast("در این مرورگر، پنجره شناور سیستم برای پخش بومی در دسترس نیست.");
+      return;
+    }
     await openOsDocumentPip();
   };
 
@@ -4832,7 +4807,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   setPreferHls(true);
                   return;
                 }
-                const fbList = ytStream?.fallbackVideoUrls || [];
+                const fbList = (ytStream?.fallbackVideoUrls || []).filter((url) => url && url !== selectedQualityUrl);
                 if (isYouTube && fallbackIdx < fbList.length) {
                   const nextUrl = fbList[fallbackIdx];
                   setFallbackIdx((i) => i + 1);
@@ -4841,15 +4816,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 }
                 if (isYouTube) {
                   if (item.videoId) { _adFreeStreamCache.delete(item.videoId); evictCachedAdFreeStream(item.videoId, ytProxyUrl); }
-                  setForceRelayForVid(null);
                   setRelayBypassing(false);
-                  if (relayOriginErrorRef.current !== null) {
-                    setEmbedErrorCode(relayOriginErrorRef.current);
-                  } else {
-                    setYtStream((prev) =>
-                      prev ? { ...prev, source: "direct-embed", videoUrl: undefined, audioUrl: undefined, hlsUrl: undefined } : prev
-                    );
-                  }
+                  setErrorMsg("پخش این منبع روی این دستگاه/شبکه با خطا روبه‌رو شد. دوباره تلاش کنید یا شبکه دیگری را امتحان کنید.");
                 } else {
                   setErrorMsg("پخش ویدیو با خطا مواجه شد.");
                 }
@@ -5509,11 +5477,11 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 border-t border-white/10 mt-1 pt-2.5 transition"
                 >
                   <span className="inline-flex items-center gap-2 font-bold">
-                    <ShieldCheck className={clsx("w-4 h-4", relayFirstMode ? "text-ok" : "text-white/75")} />
-                    <span>پخش مستقل (بدون یوتیوب)</span>
+                    <ShieldCheck className="w-4 h-4 text-ok" />
+                    <span>پخش بومی هَما (بدون رابط یوتیوب)</span>
                   </span>
                   <span className={clsx("text-[11px] font-bold", relayFirstMode ? "text-ok" : "text-white/60")}>
-                    {relayFirstMode ? "فعال" : "خاموش"}
+                    همیشه فعال
                   </span>
                 </button>
               )}

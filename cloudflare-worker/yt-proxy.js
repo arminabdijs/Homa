@@ -6133,8 +6133,8 @@ export default {
         const targetH = parseInt(url.searchParams.get("targetH") || "0", 10) || 0;
         let rawLines = text.split(/\r?\n/);
 
-        // Strict step-down quality lock (1080 -> 720 -> 480 -> 360 -> 240 -> 144):
-        // Keeps ONLY the highest existing tier <= targetH (never picks >targetH like 4K/1440p, never drops on slow bandwidth!)
+        // Quality preference is 720p, then 480p.
+        // If neither variant exists, preserve the complete master manifest so the client can use adaptive Auto.
         if (targetH > 0 && text.includes("#EXT-X-STREAM-INF")) {
           const classifyTier = (w, h) => {
             const shortSide = w > 0 && h > 0 ? Math.min(w, h) : h;
@@ -6166,7 +6166,7 @@ export default {
             }
           }
           if (variants.length > 0) {
-            const ladder = [1080, 720, 480, 360, 240, 144].filter((t) => t <= targetH);
+            const ladder = [720, 480].filter((t) => t <= targetH);
             let best = null;
             for (const step of ladder) {
               const matches = variants.filter((v) => v.tier === step);
@@ -6175,11 +6175,6 @@ export default {
                 best = matches[0];
                 break;
               }
-            }
-            if (!best) {
-              // Fallback: highest available <= targetH, else lowest available above targetH
-              const under = variants.filter((v) => v.tier > 0 && v.tier <= targetH).sort((a, b) => (b.tier - a.tier) || (b.bw - a.bw));
-              best = under[0] || variants.sort((a, b) => (a.tier - b.tier) || (b.bw - a.bw))[0];
             }
             if (best) {
               rawLines = [...headerLines, best.inf, best.uri];
