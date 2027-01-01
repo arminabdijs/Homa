@@ -2244,7 +2244,7 @@ export async function fetchSubscriptionsBatchFeed(
           }>;
         }>(`${base}/channel/${encodeURIComponent(channelId)}`, 4200);
         const videos = (d.relatedStreams || [])
-          .map((item) => {
+          .map((item): YouTubeVideoCard | null => {
             if (item.isShort || isShortVideoItem({ title: item.title, url: item.url })) return null;
             const videoId = extractVideoIdFromPipedUrl(item.url);
             if (!videoId) return null;
