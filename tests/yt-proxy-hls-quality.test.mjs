@@ -73,16 +73,19 @@ test("HLS targetH preserves the full manifest and Auto when neither preferred ti
   assert.match(output, /RESOLUTION=640x360/);
 });
 
-test("fullscreen fills the viewport with live ambience while preserving the complete foreground video", async () => {
+test("fullscreen preserves foreground aspect ratio and never stretches the live ambient frame", async () => {
   const player = await readFile(
     new URL("../src/components/media/SmartMediaPlayer.tsx", import.meta.url),
     "utf8",
   );
 
   assert.ok(player.includes("ambientCanvasRef"));
-  assert.ok(player.includes("ctx.drawImage(media, 0, 0, width, height)"));
+  assert.ok(player.includes('canvas.getContext("2d", { alpha: true })'));
+  assert.ok(player.includes("ctx.drawImage(media, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, width, height)"));
   assert.ok(player.includes("object-contain"));
+  assert.ok(!player.includes("ctx.drawImage(media, 0, 0, width, height)"));
   assert.ok(!player.includes("object-fill"));
+  assert.ok(!player.includes("z-[1] h-full w-full scale-110"));
   assert.ok(!player.includes("fsFillMode") && !player.includes("toggleFsFillMode"));
 });
 
@@ -98,9 +101,13 @@ test("captions stay enabled and Persian is the only translation target", async (
 
   assert.ok(player.includes('return "fa";'));
   assert.ok(player.includes('setTranslateLang("fa")'));
-  assert.ok(player.includes('localStorage.setItem(SUB_ENABLED_KEY, "1")'));
+  assert.ok(player.includes('return localStorage.getItem(SUB_ENABLED_KEY) !== "0";'));
+  assert.ok(player.includes('localStorage.setItem(SUB_ENABLED_KEY, next ? "1" : "0")'));
+  assert.ok(player.includes('aria-pressed={subtitlesEnabled}'));
+  assert.ok(player.includes('subtitlesEnabled ? "روشن" : "خاموش"'));
+  assert.ok(player.includes('compact ? "w-7 h-7" : "w-8 h-8"'));
+  assert.ok(!player.includes("زیرنویس فارسی همیشه روشن"));
   assert.ok(player.includes('filter((lang) => lang.code === "fa")'));
-  assert.ok(!player.includes("<span>خاموش</span>"));
   assert.ok(youtube.includes('text: isFa && !isTextsAlreadyInTargetLangClient([c.text], tl, "") ? "" : c.text'));
   assert.ok(youtube.includes('translateSingleBatchHybrid(texts, tl, userProxyUrl, "auto")'));
   assert.ok(youtube.includes('isTextsAlreadyInTargetLangClient([translatedText], tl, "")'));
@@ -162,4 +169,18 @@ test("subscription feeds are not capped at 144 channels and refresh every batch"
   assert.ok(worker.includes('const forceFresh = url.searchParams.get("fresh") === "1"'));
   assert.ok(worker.includes("forceFresh ? 0 : 180"));
   assert.ok(worker.includes("forceFresh ? 0 : 300"));
+});
+
+test("a missing caption track does not override the user's enabled subtitle preference", async () => {
+  const player = await readFile(
+    new URL("../src/components/media/SmartMediaPlayer.tsx", import.meta.url),
+    "utf8",
+  );
+  const handlerStart = player.indexOf("const handleToggleCC = async () => {");
+  const handlerEnd = player.indexOf("// Only unclip iframe during an active/paused ad", handlerStart);
+  assert.ok(handlerStart >= 0 && handlerEnd > handlerStart);
+  const handler = player.slice(handlerStart, handlerEnd);
+  const missingTrackMessage = handler.indexOf("زیرنویس قابل دریافت پیدا نشد");
+  assert.ok(missingTrackMessage > 0);
+  assert.ok(!handler.slice(missingTrackMessage).includes("updateSubtitlesEnabled(false)"));
 });
