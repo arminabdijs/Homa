@@ -1618,18 +1618,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       setLocalUrl(null);
       const vid = item.videoId;
       const targetStart = resumeStartRef.current || 0;
-      setYtStream({
-        source: "direct-embed",
-        videoId: vid,
-        title: item.title,
-        channel: item.channel || "",
-        durationSec: item.durationSec || 0,
-        thumbnail: posterThumb,
-        qualities: [],
-        related: [],
-        embedUrl: buildDirectEmbedUrl(vid, item.playlistId, true, targetStart, undefined, startEmbedMuted, false),
-      });
-      setLoading(false);
+      // Wait for the native relay resolver; never seed an iframe-only pseudo stream.
+      setYtStream(null);
+      setLoading(true);
 
       if (canWarmSwitch) {
         pendingActiveLoadRef.current = null;
