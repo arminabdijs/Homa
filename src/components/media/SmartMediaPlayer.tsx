@@ -5491,33 +5491,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   type="button"
                   onClick={() => {
                     setSettingsOpen(false);
-                    if (useOfficialEmbed) {
-                      triggerRelayBypass("در حال اتصال به پخش مستقیم بدون تبلیغ (سرور رله)...");
-                    } else {
-                      const safeSec = Math.max(0, Math.floor(curTimeRef.current || 0));
-                      resumeStartRef.current = safeSec;
-                      setForceRelayForVid(null);
-                      setYtStream({
-                        source: "direct-embed",
-                        videoId: item.videoId,
-                        title: item.title,
-                        channel: item.channel || "",
-                        durationSec: item.durationSec || 0,
-                        thumbnail: posterThumb,
-                        qualities: [],
-                        related: [],
-                        embedUrl: buildDirectEmbedUrl(item.videoId, item.playlistId, true, safeSec),
-                      });
-                    }
+                    triggerRelayBypass("در حال اتصال مجدد به موتور پخش بومی هَما...");
                   }}
                   className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 border-t border-white/10 mt-1 pt-2.5 transition"
                 >
                   <span className="inline-flex items-center gap-2 font-bold">
-                    <ShieldCheck className={clsx("w-4 h-4", !useOfficialEmbed ? "text-ok" : "text-white/75")} />
+                    <ShieldCheck className="w-4 h-4 text-ok" />
                     <span>موتور پخش</span>
                   </span>
                   <span className="text-[11px] text-white/75">
-                    {useOfficialEmbed ? "Embed ← رله بدون تبلیغ" : "سرور رله (فعال)"}
+                    پخش بومی هَما (فعال)
                   </span>
                 </button>
               )}
