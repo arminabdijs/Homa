@@ -2587,7 +2587,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       cancelled = true;
       window.clearTimeout(tid);
     };
-  }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, preCommentsToken, data.settings.ytProxyUrl, watchStartedVid]);
+  }, [page, watchItem?.videoId, watchRefreshNonce, commentsSort, data.settings.ytProxyUrl, watchStartedVid]);
 
   // Complete Global Newest-to-Oldest Subscriptions Feed across ALL subscribed channels!
   // - Wave 1 (first 24 channels) paints in ~250ms so user sees newest videos immediately
