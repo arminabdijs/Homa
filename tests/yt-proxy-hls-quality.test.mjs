@@ -105,6 +105,7 @@ test("captions stay enabled and Persian is the only translation target", async (
   assert.ok(player.includes('localStorage.setItem(SUB_ENABLED_KEY, next ? "1" : "0")'));
   assert.ok(player.includes('aria-pressed={subtitlesEnabled}'));
   assert.ok(player.includes('subtitlesEnabled ? "روشن" : "خاموش"'));
+  assert.ok(player.includes('compact ? "w-7 h-7" : "w-8 h-8"'));
   assert.ok(!player.includes("زیرنویس فارسی همیشه روشن"));
   assert.ok(player.includes('filter((lang) => lang.code === "fa")'));
   assert.ok(youtube.includes('text: isFa && !isTextsAlreadyInTargetLangClient([c.text], tl, "") ? "" : c.text'));
