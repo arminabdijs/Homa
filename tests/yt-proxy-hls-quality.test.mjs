@@ -273,7 +273,8 @@ test("playback and comments race the Worker with direct Piped recovery", async (
   assert.match(streams, /wrapPipedMediaUrl/);
   assert.match(streams, /wrapPipedHlsUrl/);
   assert.match(streams, /workerMediaHostSuffixes/);
-  assert.match(streams, /preferAudioOnly\s*\?\s*Boolean\(d\?\.audioUrl \|\| d\?\.videoUrl \|\| d\?\.hlsUrl\)\s*:\s*Boolean\(d\?\.videoUrl \|\| d\?\.hlsUrl\)/);
+  assert.ok(streams.includes("const hasPreferredQuality = (d?.qualities || []).some"));
+  assert.ok(streams.includes("Boolean(d?.hlsUrl || hasPreferredQuality || (!d?.qualities?.length && d?.videoUrl))"));
   assert.match(comments, /Public Piped mirrors and the configured Worker race each other/);
   assert.match(comments, /Promise\.any\(tasks\)/);
   assert.match(comments, /Never send a Piped continuation token to the Worker/);
