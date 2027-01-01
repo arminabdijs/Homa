@@ -638,13 +638,11 @@ const BilingualSubtitleOverlay: React.FC<{
       - Exact v30 unified Cinema look (single crimson progress bar, floating glass dock,
         bilingual subtitles, settings gear, A-B loop, quick notes, 100% edge-to-edge Fullscreen)
       - ALL v30 bugs fixed:
-        1. Zero "More videos" pause clash (sleek Cinema Pause Shield masks YouTube's shelf)
-        2. Skip Ad 100% clickable ALWAYS (4-signal ad detector + Skip-Ad safe cutout in gesture layer)
-        3. Official www.youtube.com/embed (logged-in session -> normal ad rate + 0ms startup!)
-        4. Play/Pause checks real YouTube playerState === 1 (never inverted on first click)
-        5. 100% Madar Custom Subtitle Template ONLY (YouTube native captions strictly disabled)
-        6. Instant 1-click PiP (Native OS PiP on HTML5 <video>, zero-chrome 360x202 Document PiP on Embed)
-        7. Optional 1-click switch to Ad-Free Native HTML5 inside Settings Gear (zero startup penalty!)
+        1. Homa-owned HTML5 video surface for YouTube sources; no YouTube iframe fallback
+        2. Native playback controls, gestures, progress and fullscreen remain in Homa
+        3. Custom subtitle overlay with Persian translation and automatic startup enablement
+        4. 720p -> 480p preference, then HLS adaptive Auto when neither tier exists
+        5. Native OS PiP when supported; Homa floating PiP fallback without an embedded player
    ========================================================================= */
 interface Props {
   item: MediaItem;
@@ -926,8 +924,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
   const [forceRelayForVid, setForceRelayForVid] = useState<string | null>(null);
   const [relayRetryTick, setRelayRetryTick] = useState<number>(0);
-  // Use official `www.youtube.com/embed/` by default so YouTube's ad frequency-cap cookie & browser/Brave adblock shields apply cleanly!
-  // (`youtube-nocookie.com` resets ad cooldown on every video; keep it strictly as Error 153 fallback!)
+  // YouTube iframe playback is intentionally disabled; relay-backed Homa HTML5 playback is the only supported mode.
   const [useNoCookieEmbed, setUseNoCookieEmbed] = useState<boolean>(false);
   const [altEmbedMirrorIdx, setAltEmbedMirrorIdx] = useState<number>(-1);
   const noCookieTriedRef = useRef<boolean>(false);
