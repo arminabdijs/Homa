@@ -3111,7 +3111,19 @@ function parsePlayerResponse(data, vid, engineName, originBase) {
       return Math.abs((Number(a.bitrate) || 128000) - 128000) - Math.abs((Number(b.bitrate) || 128000) - 128000);
     });
 
-  const muxed = directFormats.sort((a, b) => (Number(b.height) || 0) - (Number(a.height) || 0));
+  // Prefer broadly supported MP4/H.264 muxed streams before WebM variants.
+  const muxed = directFormats.sort((a, b) => {
+    const compatibilityScore = (format) => {
+      const mime = String(format?.mimeType || "").toLowerCase();
+      if (mime.startsWith("video/mp4") && mime.includes("avc1")) return 3;
+      if (mime.startsWith("video/mp4")) return 2;
+      if (mime.startsWith("video/webm")) return 1;
+      return 0;
+    };
+    const codecDiff = compatibilityScore(b) - compatibilityScore(a);
+    if (codecDiff !== 0) return codecDiff;
+    return (Number(b.height) || 0) - (Number(a.height) || 0);
+  });
 
   if (!muxed.length && !audioFormats.length && !hlsUrl) {
     throw new Error(
