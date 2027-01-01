@@ -5780,8 +5780,60 @@ export default {
         const continuationParam = (url.searchParams.get("continuation") || "").trim();
         const preToken = (url.searchParams.get("token") || "").trim();
         const sortMode = (url.searchParams.get("sort") || "top").toLowerCase();
-        return cachedGet(request, ctx, 240, async () => {
+        return cachedGet(request, ctx, 45, async () => {
           try {
+            // Piped delivers commentText as authored. Keep it unchanged; do not translate user comments.
+            const fetchPipedComments = async (nextpage = "") => {
+              const runners = SERVER_PIPED_FALLBACKS.slice(0, 4).map(async (base) => {
+                const endpoint = nextpage
+                  ? `${base}/nextpage/comments/${encodeURIComponent(vid)}?nextpage=${encodeURIComponent(nextpage)}`
+                  : `${base}/comments/${encodeURIComponent(vid)}`;
+                const response = await fetchWithTimeout(endpoint, {
+                  headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
+                }, 3200);
+                if (!response.ok) throw new Error(`Piped comments HTTP ${response.status}`);
+                const payload = await response.json();
+                if (!Array.isArray(payload?.comments)) throw new Error("Piped comments payload missing");
+                const comments = payload.comments.slice(0, 50).map((c) => ({
+                  id: String(c?.commentId || c?.id || ""),
+                  author: String(c?.author || "کاربر یوتیوب"),
+                  avatar: String(c?.thumbnail || ""),
+                  text: String(c?.commentText ?? c?.text ?? "").trim(),
+                  likes: parseCompactNum(String(c?.likeCount ?? "0")),
+                  time: String(c?.commentedTime || ""),
+                  hearted: Boolean(c?.hearted),
+                  pinned: Boolean(c?.pinned),
+                  verified: Boolean(c?.verified),
+                  replyCount: Number(c?.replyCount) || 0,
+                })).filter((c) => c.text);
+                if (!comments.length && !payload.disabled && !payload.nextpage) throw new Error("Piped comments page was empty");
+                return {
+                  comments,
+                  disabled: Boolean(payload.disabled),
+                  continuation: payload.nextpage ? `piped:${String(payload.nextpage)}` : "",
+                };
+              });
+              return await Promise.any(runners);
+            };
+
+            // Piped continuation tokens must never be sent back to InnerTube.
+            if (continuationParam.startsWith("piped:")) {
+              try {
+                const pipedPage = await fetchPipedComments(continuationParam.slice(6));
+                return jsonResponse(pipedPage, request, 200, 45);
+              } catch {
+                return jsonResponse({ comments: [], disabled: false, continuation: "" }, request, 200, 10);
+              }
+            }
+
+            // Top comments are fetched from public Piped mirrors first for reliability and latency.
+            if (sortMode === "top" && !continuationParam) {
+              try {
+                const pipedPage = await fetchPipedComments();
+                if (pipedPage.comments.length || pipedPage.disabled) return jsonResponse(pipedPage, request, 200, 45);
+              } catch {}
+            }
+
             let commentToken = continuationParam || (sortMode === "top" ? preToken : "");
             if (!commentToken) {
               const nextData = await ytInnerTube("next", { videoId: vid, context: WEB_CONTEXT }, {}, 4500, true);
@@ -5810,7 +5862,7 @@ export default {
                 commentToken = contNodes.find((n) => n.data?.token && String(n.data.token).length > 40)?.data?.token || "";
               }
             }
-            if (!commentToken) return jsonResponse({ comments: [], disabled: false, continuation: "" }, request, 200, 60);
+            if (!commentToken) return jsonResponse({ comments: [], disabled: false, continuation: "" }, request, 200, 10);
 
             let cmData = await ytInnerTube("next", { continuation: commentToken, context: WEB_CONTEXT }, {}, 4500, true);
             // If sort=newest was requested and sortFilterSubMenuRenderer appeared inside the first comments header response, follow it once!
@@ -5948,9 +6000,9 @@ export default {
             }
 
             const nextContinuation = extractContinuationToken(cmData);
-            return jsonResponse({ comments, disabled: false, continuation: nextContinuation }, request, 200, 240);
+            return jsonResponse({ comments, disabled: false, continuation: nextContinuation }, request, 200, 45);
           } catch {
-            return jsonResponse({ comments: [], disabled: false, continuation: "" }, request, 200, 60);
+            return jsonResponse({ comments: [], disabled: false, continuation: "" }, request, 200, 10);
           }
         });
       }
