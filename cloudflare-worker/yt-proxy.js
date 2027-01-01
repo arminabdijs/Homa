@@ -6273,13 +6273,15 @@ export default {
         if (!ids.length) return jsonResponse({ items: [] }, request, 200, 60);
         const forceFresh = url.searchParams.get("fresh") === "1";
         return cachedGet(request, ctx, forceFresh ? 0 : 180, async () => {
+          // RSS lookups are independent. Fetch the complete capped batch concurrently
+          // instead of adding one network round-trip per four-channel wave.
+          const settled = await Promise.allSettled(
+            ids.map((cid) => fetchChannelRssVideos(cid, originBase, null))
+          );
           const allVids = [];
-          for (let i = 0; i < ids.length; i += 4) {
-            const batch = ids.slice(i, i + 4);
-            const settled = await Promise.all(batch.map((cid) => fetchChannelRssVideos(cid, originBase, null).catch(() => [])));
-            for (const list of settled) {
-              for (const v of list.slice(0, 15)) allVids.push(v);
-            }
+          for (const result of settled) {
+            if (result.status !== "fulfilled" || !Array.isArray(result.value)) continue;
+            for (const v of result.value.slice(0, 15)) allVids.push(v);
           }
           const seen = new Set();
           const deduped = [];
