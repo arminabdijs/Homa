@@ -200,6 +200,8 @@ test("subscription feeds are not capped at 144 channels and refresh every batch"
   assert.ok(worker.includes('const forceFresh = url.searchParams.get("fresh") === "1"'));
   assert.ok(worker.includes("forceFresh ? 0 : 180"));
   assert.ok(worker.includes("forceFresh ? 0 : 300"));
+  assert.ok(worker.includes("ids.map((cid) => fetchChannelRssVideos(cid, originBase, null))"));
+  assert.ok(worker.includes("Promise.allSettled("));
 });
 
 test("a missing caption track does not override the user's enabled subtitle preference", async () => {
@@ -214,6 +216,34 @@ test("a missing caption track does not override the user's enabled subtitle pref
   const missingTrackMessage = handler.indexOf("زیرنویس قابل دریافت پیدا نشد");
   assert.ok(missingTrackMessage > 0);
   assert.ok(!handler.slice(missingTrackMessage).includes("updateSubtitlesEnabled(false)"));
+});
+
+test("subscriptions race the Worker and public channel feeds without serial four-channel waits", async () => {
+  const youtube = await readFile(
+    new URL("../src/lib/youtube.ts", import.meta.url),
+    "utf8",
+  );
+  const start = youtube.indexOf("export async function fetchSubscriptionsBatchFeed(");
+  const end = youtube.indexOf("export async function fetchWatchDetails(", start);
+  const feed = youtube.slice(start, end);
+  assert.ok(feed.includes("const workerTask = proxy ?"));
+  assert.ok(feed.includes("const publicTask = (async () =>"));
+  assert.ok(feed.includes("await Promise.any([workerTask, publicTask])"));
+  assert.ok(feed.includes("i += 12"));
+  assert.ok(!feed.includes("i += 4"));
+});
+
+test("comments retry once when watch metadata provides a targeted comments token", async () => {
+  const view = await readFile(
+    new URL("../src/views/YouTubeView.tsx", import.meta.url),
+    "utf8",
+  );
+  const start = view.indexOf("const preCommentsToken =");
+  const end = view.indexOf("// Complete Global Newest-to-Oldest Subscriptions Feed", start);
+  const effect = view.slice(start, end);
+  assert.ok(effect.includes('preCommentsToken ? "token" : "no-token"'));
+  assert.ok(effect.includes("preCommentsToken, comments.length, commentsDisabled"));
+  assert.ok(view.includes("تلاش مجدد برای دریافت نظرات"));
 });
 
 test("Top YouTube comments use Piped mirrors and preserve the original comment language", async (t) => {
