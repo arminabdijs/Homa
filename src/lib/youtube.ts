@@ -2597,7 +2597,53 @@ export async function fetchYouTubeComments(
       if (Array.isArray(d?.comments)) {
         const out = { comments: d.comments, disabled: Boolean(d.disabled), continuation: d.continuation || "" };
         if (out.comments.length > 0 || out.disabled) cacheSet(ck, out, 5 * 60 * 1000);
-        return out;
+        if (out.comments.length > 0 || out.disabled || out.continuation) return out;
+      }
+    } catch {}
+  }
+
+  // Browser-side recovery when the configured Worker is unreachable or returns
+  // an empty page. Keep the original comment text untouched; no translation.
+  // Piped mirrors are queried in parallel so one slow instance cannot block comments.
+  if (sort === "top") {
+    try {
+      const nextpage = cont.startsWith("piped:") ? cont.slice(6) : cont;
+      const probes = PUBLIC_PIPED_INSTANCES.slice(0, 4).map(async (base) => {
+        const endpoint = nextpage
+          ? `${base}/nextpage/comments/${encodeURIComponent(videoId)}?nextpage=${encodeURIComponent(nextpage)}`
+          : `${base}/comments/${encodeURIComponent(videoId)}`;
+        const payload = await fetchJsonTimeout<{
+          comments?: Array<Record<string, unknown>>;
+          disabled?: boolean;
+          nextpage?: string;
+        }>(endpoint, 6500);
+        if (!Array.isArray(payload?.comments)) throw new Error("Invalid Piped comments response");
+        const comments: YouTubeComment[] = payload.comments.slice(0, 50).map((c) => ({
+          id: String(c.commentId || c.id || ""),
+          author: String(c.author || "YouTube user"),
+          avatar: String(c.thumbnail || ""),
+          text: String(c.commentText ?? c.text ?? "").trim(),
+          likes: Number(c.likeCount) || 0,
+          time: String(c.commentedTime || ""),
+          hearted: Boolean(c.hearted),
+          pinned: Boolean(c.pinned),
+          verified: Boolean(c.verified),
+          replyCount: Number(c.replyCount) || 0,
+          repliesToken: String(c.repliesPage || c.repliesToken || ""),
+        })).filter((c) => c.text);
+        if (!comments.length && !payload.disabled && !payload.nextpage) {
+          throw new Error("Empty Piped comments response");
+        }
+        return {
+          comments,
+          disabled: Boolean(payload.disabled),
+          continuation: payload.nextpage ? `piped:${String(payload.nextpage)}` : "",
+        };
+      });
+      const recovered = await Promise.any(probes);
+      if (recovered.comments.length || recovered.disabled || recovered.continuation) {
+        cacheSet(ck, recovered, 5 * 60 * 1000);
+        return recovered;
       }
     } catch {}
   }
