@@ -83,10 +83,16 @@ test("fullscreen preserves foreground aspect ratio and never stretches the live 
   assert.ok(player.includes('canvas.getContext("2d", { alpha: true })'));
   assert.ok(player.includes("ctx.drawImage(media, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, width, height)"));
   assert.ok(player.includes("object-contain"));
+  assert.ok(player.includes("onClick={toggleVideoFitMode}"));
+  assert.ok(player.indexOf("onClick={handleInstantPiP}") < player.indexOf("onClick={toggleVideoFitMode}"));
   assert.ok(player.includes('videoFitMode === "cover" ? "object-cover" : "object-contain"'));
   assert.ok(player.includes("qualityLockEnabledRef.current"));
   assert.ok(player.includes("hls.loadLevel = bestIdx"));
   assert.ok(player.includes("hls.nextLevel = bestIdx"));
+  assert.ok(player.includes("hls.currentLevel = bestIdx"));
+  assert.ok(player.includes("Minimal pause dim only"));
+  assert.ok(player.includes("bg-black/[0.005]"));
+  assert.ok(!player.includes("bg-[#07080c]/72 backdrop-blur-[4px]"));
   assert.ok(player.includes("FRAG_LOAD_TIMEOUT"));
   assert.ok(player.includes("قفل کیفیت تصویر"));
   assert.ok(player.includes("bg-black/[0.005]"));
