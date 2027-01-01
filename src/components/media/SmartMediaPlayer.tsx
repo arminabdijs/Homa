@@ -909,8 +909,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const [osdBadge, setOsdBadge] = useState<string>("");
   const [boost2xActive, setBoost2xActive] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
-  // YouTube videos always use Homa's native HTML5 player and relay stream.
-  // This is deliberately not user-toggleable: an iframe would reintroduce YouTube chrome.
+  // Prefer Homa's native HTML5 player and relay stream; activate the official embed only as recovery.
   const relayFirstMode = true;
   const toggleRelayFirstMode = () => {
     if (item.kind === "youtube" && item.videoId) {
