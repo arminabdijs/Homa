@@ -2208,37 +2208,81 @@ export async function fetchSubscriptionsBatchFeed(
     const cached = cacheGet<YouTubeVideoCard[]>(ck);
     if (cached && cached.length > 0) return cached;
   }
-  if (proxy) {
-    try {
-      const fresh = bypassCache ? `&fresh=1&__fresh=${Date.now()}` : "";
-      const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[] }>(
-        `${proxy}/api/subs-feed?ids=${encodeURIComponent(clean.join(","))}${fresh}`,
-        6500
-      );
-      const items = sortVideosNewestFirst(filterOutShorts(d?.items));
-      if (items.length > 0) {
-        cacheSet(ck, items, bypassCache ? 45 * 1000 : 3 * 60 * 1000);
-        return items;
-      }
-    } catch {}
+
+  const workerTask = proxy ? (async () => {
+    const fresh = bypassCache ? `&fresh=1&__fresh=${Date.now()}` : "";
+    const d = await fetchJsonTimeout<{ items?: YouTubeVideoCard[] }>(
+      `${proxy}/api/subs-feed?ids=${encodeURIComponent(clean.join(","))}${fresh}`,
+      6500
+    );
+    const items = sortVideosNewestFirst(filterOutShorts(d?.items));
+    if (!items.length) throw new Error("Worker returned an empty subscriptions feed");
+    return items;
+  })() : Promise.reject<YouTubeVideoCard[]>(new Error("No Worker configured"));
+
+  // Direct Piped fallback runs concurrently with the Worker. Limit fan-out to
+  // twelve channels at once to avoid saturating mobile radios or public mirrors.
+  const publicTask = (async () => {
+    const recovered: YouTubeVideoCard[] = [];
+    for (let i = 0; i < clean.length; i += 12) {
+      const wave = clean.slice(i, i + 12);
+      const settled = await Promise.allSettled(wave.map(async (channelId, index) => {
+        const base = PUBLIC_PIPED_INSTANCES[(i + index) % Math.min(3, PUBLIC_PIPED_INSTANCES.length)];
+        const d = await fetchJsonTimeout<{
+          id?: string;
+          name?: string;
+          avatarUrl?: string;
+          relatedStreams?: Array<{
+            url?: string;
+            title?: string;
+            uploaderName?: string;
+            duration?: number;
+            thumbnail?: string;
+            views?: number;
+            uploadedDate?: string;
+            isShort?: boolean;
+          }>;
+        }>(`${base}/channel/${encodeURIComponent(channelId)}`, 4200);
+        const videos = (d.relatedStreams || [])
+          .map((item) => {
+            if (item.isShort || isShortVideoItem({ title: item.title, url: item.url })) return null;
+            const videoId = extractVideoIdFromPipedUrl(item.url);
+            if (!videoId) return null;
+            return {
+              videoId,
+              title: item.title || "",
+              channel: item.uploaderName || d.name || "",
+              channelId: d.id || channelId,
+              channelAvatar: d.avatarUrl || "",
+              durationSec: Number(item.duration) || 0,
+              isLive: item.duration === -1,
+              thumbnail: item.thumbnail || getThumbnailUrl(videoId),
+              views: Number(item.views) || 0,
+              uploadedText: item.uploadedDate || "",
+            } satisfies YouTubeVideoCard;
+          })
+          .filter((item): item is YouTubeVideoCard => Boolean(item));
+        return videos;
+      }));
+      for (const result of settled) if (result.status === "fulfilled") recovered.push(...result.value);
+    }
+    const seen = new Set<string>();
+    const items = sortVideosNewestFirst(recovered.filter((video) => {
+      if (!video?.videoId || seen.has(video.videoId)) return false;
+      seen.add(video.videoId);
+      return true;
+    })).slice(0, 260);
+    if (!items.length) throw new Error("Public subscription sources returned no videos");
+    return items;
+  })();
+
+  try {
+    const items = await Promise.any([workerTask, publicTask]);
+    cacheSet(ck, items, bypassCache ? 45 * 1000 : 3 * 60 * 1000);
+    return items;
+  } catch {
+    return [];
   }
-  const recovered: YouTubeVideoCard[] = [];
-  for (let i = 0; i < clean.length; i += 4) {
-    const settled = await Promise.allSettled(clean.slice(i, i + 4).map(async (channelId) => {
-      const page = await fetchYouTubeChannel(channelId, userProxyUrl, { tab: "videos", bypassCache });
-      return (page?.videos || []).map((video) => ({ ...video, channelId: video.channelId || channelId }));
-    }));
-    for (const result of settled) if (result.status === "fulfilled") recovered.push(...result.value);
-  }
-  const seen = new Set<string>();
-  const out = sortVideosNewestFirst(recovered.filter((video) => {
-    if (!video?.videoId || seen.has(video.videoId)) return false;
-    seen.add(video.videoId);
-    return true;
-  }));
-  const limited = out.slice(0, 260);
-  if (limited.length > 0) cacheSet(ck, limited, 75 * 1000);
-  return limited;
 }
 
 export async function fetchWatchDetails(
