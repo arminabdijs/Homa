@@ -6202,22 +6202,21 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </button>
               )}
 
-              {!compact && (
-                <button
-                  type="button"
-                  onClick={() => { void handleToggleCC(); }}
-                  title={subtitlesEnabled ? "خاموش کردن زیرنویس (کلید C)" : "روشن کردن زیرنویس (کلید C)"}
-                  aria-label={subtitlesEnabled ? "خاموش کردن زیرنویس" : "روشن کردن زیرنویس"}
-                  aria-pressed={subtitlesEnabled}
-                  className={clsx(
-                    "relative w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center transition",
-                    subtitlesEnabled ? "text-white" : "text-white/55"
-                  )}
-                >
-                  {loadingCaptions || loadingSubCues ? <Loader2 className="w-4 h-4 animate-spin text-accent" /> : <Subtitles className="w-4 h-4" />}
-                  {ccAnyActive && <span className="absolute bottom-1 inset-x-2 h-[2.5px] rounded-full bg-[#ff0033]" />}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => { void handleToggleCC(); }}
+                title={subtitlesEnabled ? "خاموش کردن زیرنویس (کلید C)" : "روشن کردن زیرنویس (کلید C)"}
+                aria-label={subtitlesEnabled ? "خاموش کردن زیرنویس" : "روشن کردن زیرنویس"}
+                aria-pressed={subtitlesEnabled}
+                className={clsx(
+                  "relative rounded-full hover:bg-white/15 inline-flex items-center justify-center transition",
+                  compact ? "w-7 h-7" : "w-8 h-8",
+                  subtitlesEnabled ? "text-white" : "text-white/55"
+                )}
+              >
+                {loadingCaptions || loadingSubCues ? <Loader2 className="w-4 h-4 animate-spin text-accent" /> : <Subtitles className="w-4 h-4" />}
+                {ccAnyActive && <span className="absolute bottom-1 inset-x-2 h-[2.5px] rounded-full bg-[#ff0033]" />}
+              </button>
 
               {!compact && (
                 <button
