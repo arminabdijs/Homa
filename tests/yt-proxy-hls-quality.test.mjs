@@ -182,7 +182,7 @@ test("YouTube data loaders continue to public providers when Worker data is empt
   assert.match(trending, /PUBLIC_INVIDIOUS_INSTANCES\.slice\(0, 3\)/);
   assert.match(search, /PUBLIC_PIPED_INSTANCES\.slice\(0, 4\)/);
   assert.match(channel, /PUBLIC_PIPED_INSTANCES\.slice\(0, 3\)/);
-  assert.match(streams, /PUBLIC_PIPED_INSTANCES\.slice\(0, 2\)/);
+  assert.match(streams, /PUBLIC_PIPED_INSTANCES\.slice\(0, 4\)/);
 });
 
 test("subscription feeds are not capped at 144 channels and refresh every batch", async () => {
@@ -270,7 +270,10 @@ test("playback and comments race the Worker with direct Piped recovery", async (
   assert.match(streams, /Promise\.any\(candidates\)/);
   assert.match(streams, /6500/);
   assert.match(streams, /4000/);
-  assert.match(streams, /preferAudioOnly \? Boolean\(d\?\.audioUrl \|\| d\?\.videoUrl \|\| d\?\.hlsUrl\) : Boolean\(d\?\.videoUrl \|\| d\?\.hlsUrl\)/);
+  assert.match(streams, /wrapPipedMediaUrl/);
+  assert.match(streams, /wrapPipedHlsUrl/);
+  assert.match(streams, /workerMediaHostSuffixes/);
+  assert.match(streams, /preferAudioOnly\s*\?\s*Boolean\(d\?\.audioUrl \|\| d\?\.videoUrl \|\| d\?\.hlsUrl\)\s*:\s*Boolean\(d\?\.videoUrl \|\| d\?\.hlsUrl\)/);
   assert.match(comments, /Public Piped mirrors and the configured Worker race each other/);
   assert.match(comments, /Promise\.any\(tasks\)/);
   assert.match(comments, /Never send a Piped continuation token to the Worker/);
