@@ -3366,10 +3366,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           abrEwmaDefaultEstimate: curLockMode === "auto" ? 1200000 : 5000000,
           abrBandWidthFactor: 0.85,
           abrBandWidthUpFactor: 0.7,
-          backBufferLength: 25,
-          maxBufferLength: 18,
-          maxMaxBufferLength: 40,
+          backBufferLength: 20,
+          maxBufferLength: 12,
+          maxMaxBufferLength: 32,
           maxBufferHole: 0.5,
+          manifestLoadingTimeOut: 12000,
+          manifestLoadingMaxRetry: 3,
+          levelLoadingTimeOut: 12000,
+          levelLoadingMaxRetry: 3,
+          fragLoadingTimeOut: 16000,
+          fragLoadingMaxRetry: 4,
         });
         hlsRef.current = hls;
 
@@ -3523,11 +3529,12 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     setReloadTick((t) => t + 1);
   }, [reloadNonce]);
 
-  // Calm, Fast, Unmuted-First Autoplay Watchdog:
-  // - NEVER interrupts, mutes, or remounts a loading/seeking iframe (`state === -1` or `3`)!
-  // - Sends clean UNMUTED `playVideo` nudges so playback starts fast WITH FULL SOUND.
-  // - Only falls back to muted autoplay if browser EXPLICITLY rejects unmuted playback (`st === 5` or `st === 2`)
-  //   with zero prior user interaction (e.g. cold F5 reload).
+  // Fast, Resilient Autoplay & Network-Block Watchdog:
+  // - Boots UNMUTED first (`t=0ms` + `t=900ms` nudge); NEVER interrupts `state === 3` (buffering)!
+  // - If browser strictly blocks unmuted autoplay (leaving YouTube in `-1`, `5`, or `2` with zero progress at `t=2.8s`),
+  //   switches smoothly to muted autoplay in-place (ZERO 26s deadlock on Brave/Chrome/Safari)!
+  // - If `www.youtube.com/embed` itself is blocked/throttled (`!ytBridgeReady` after 7.5s), auto-tries `youtube-nocookie.com`
+  //   once, and surfaces instant `پخش از سرور رله` / `تلاش مجدد` controls at 14s instead of hanging for 26s!
   useEffect(() => {
     if (standby || !useOfficialEmbed || !ytIframeLoaded || hasRealVideoStarted || isAdPlaying || embedErrorCode !== null || pipActive || relayBypassing || loading || altEmbedMirrorIdx >= 0) {
       setStalledBlackScreen(false);
@@ -3539,12 +3546,23 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     }
 
     if (!ytBridgeReady) {
+      // At 7.5s without bridge response: try alternate YouTube host (`youtube-nocookie.com`) ONCE before declaring stall!
+      const nocookieTryId = !noCookieTriedRef.current
+        ? window.setTimeout(() => {
+            if (!standbyRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && !ytBridgeReadyRef.current && stateRef.current !== 1) {
+              noCookieTriedRef.current = true;
+              setUseNoCookieEmbed((prev) => !prev);
+              setIframeEpoch((e) => e + 1);
+            }
+          }, 7500)
+        : null;
       stallTimerRef.current = window.setTimeout(() => {
         if (!hasRealVideoStartedRef.current && !adActiveRef.current && !ytBridgeReadyRef.current && stateRef.current !== 1) {
           setStalledBlackScreen(true);
         }
-      }, 24000);
+      }, 14000);
       return () => {
+        if (nocookieTryId) window.clearTimeout(nocookieTryId);
         if (stallTimerRef.current) {
           window.clearTimeout(stallTimerRef.current);
           stallTimerRef.current = null;
@@ -3552,41 +3570,45 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       };
     }
 
-    // Stage 1 (t=1200ms): Clean UNMUTED play nudge if still idle (`-1`/`5`/`2`)
+    // Stage 1 (t=900ms): Clean UNMUTED play nudge if still idle (`-1`/`5`/`2`)
     const nudgeId = window.setTimeout(() => {
       const recentlyProgressed = Date.now() - lastMediaProgressAtRef.current < 3000;
       if (!standbyRef.current && !userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && !recentlyProgressed && (stateRef.current === -1 || stateRef.current === 5 || stateRef.current === 2)) {
         triggerStaggeredMutedAutoplay();
 
-        // Stage 2 (t=+2400ms -> 3.6s): ONLY if browser EXPLICITLY stayed in CUED (5) or PAUSED (2) with zero user gesture!
+        // Stage 2 (t=+1900ms -> 2.8s total): If STILL `-1`/`5`/`2` (and NOT `3` buffering!),
+        // Chrome/Brave/Safari strictly blocked unmuted autoplay -> switch to in-place muted autoplay immediately!
         if (startupTapTimerRef.current) window.clearTimeout(startupTapTimerRef.current);
         startupTapTimerRef.current = window.setTimeout(() => {
           startupTapTimerRef.current = null;
-          const stillActive = Date.now() - lastMediaProgressAtRef.current < 3500;
-          const explicitlyBlocked = stateRef.current === 5 || stateRef.current === 2;
-          if (!standbyRef.current && !userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && !stillActive && explicitlyBlocked) {
-            if (!_sessionUserUnlockedAudio && !muted) {
-              embedStartedMutedRef.current = true;
+          const stillActive = Date.now() - lastMediaProgressAtRef.current < 3000;
+          if (!standbyRef.current && !userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && !stillActive && stateRef.current !== 1 && stateRef.current !== 3) {
+            embedStartedMutedRef.current = true;
+            if (!muted) {
               autoplayMutedFallbackRef.current = true;
               setAutoplayMutedFallback(true);
-              sendYtCommand("mute");
-              sendYtCommand("playVideo");
-            } else {
-              if (!muted) {
-                sendYtCommand("unMute");
-                sendYtCommand("setVolume", [Math.round((mpVolume || 0.85) * 100)]);
-              }
-              sendYtCommand("playVideo");
             }
-          }
-        }, 2400);
-      }
-    }, 1200);
+            sendYtCommand("mute");
+            sendYtCommand("playVideo");
 
-    // Stage 3: Gentle periodic UNMUTED nudge (never forces mute on slow `-1` seeking!)
+            // Stage 2B (t=+2200ms -> 5.0s total): If STILL stuck idle (not buffering/playing), 1x URL `autoplay=1&mute=1` reload!
+            startupTapTimerRef.current = window.setTimeout(() => {
+              startupTapTimerRef.current = null;
+              if (!standbyRef.current && !userExplicitlyPausedRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && stateRef.current !== 1 && stateRef.current !== 3 && !mutedReloadTriedRef.current) {
+                mutedReloadTriedRef.current = true;
+                setForceMutedEmbed(true);
+                setIframeEpoch((e) => e + 1);
+              }
+            }, 2200);
+          }
+        }, 1900);
+      }
+    }, 900);
+
+    // Stage 3: Gentle periodic nudge while waiting for slow network
     let retryTicks = 0;
     const autoNudgeLoop = window.setInterval(() => {
-      if (standbyRef.current || userExplicitlyPausedRef.current || hasRealVideoStartedRef.current || adActiveRef.current || ++retryTicks > 5) {
+      if (standbyRef.current || userExplicitlyPausedRef.current || hasRealVideoStartedRef.current || adActiveRef.current || ++retryTicks > 4) {
         window.clearInterval(autoNudgeLoop);
         return;
       }
@@ -3599,14 +3621,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
         }
         sendYtCommand("playVideo");
       }
-    }, 3000);
+    }, 2600);
 
     stallTimerRef.current = window.setTimeout(() => {
       const recentlyProgressed = Date.now() - lastMediaProgressAtRef.current < 5000;
       if (!standbyRef.current && !hasRealVideoStartedRef.current && !adActiveRef.current && !recentlyProgressed && stateRef.current !== 1 && stateRef.current !== 3) {
         setStalledBlackScreen(true);
       }
-    }, 26000);
+    }, 16000);
 
     return () => {
       window.clearTimeout(nudgeId);
@@ -5348,8 +5370,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                   </div>
                 ) : stalledBlackScreen ? (
                   <div className="relative z-10 flex flex-col items-center gap-3 px-4 text-center animate-pop">
-                    <div className="text-xs font-bold text-white/90 bg-black/70 px-3.5 py-1.5 rounded-full border border-white/15">
-                      اتصال به سرور ویدیو طولانی شد
+                    <div className="flex flex-col items-center gap-1">
+                      <div className="text-xs font-bold text-white/95 bg-black/75 px-3.5 py-1.5 rounded-full border border-white/15">
+                        اتصال مستقیم به یوتیوب برقرار نشد
+                      </div>
+                      <span className="text-[10.5px] text-white/70 bg-black/65 px-2.5 py-0.5 rounded-full">
+                        اگر VPN خاموش یا کند است، روی «پخش از سرور رله» بزنید
+                      </span>
                     </div>
                     <div className="flex items-center gap-2 flex-wrap justify-center">
                       <button

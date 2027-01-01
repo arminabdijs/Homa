@@ -2549,7 +2549,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     if (watchMetaFetchedKeyRef.current === reqKey) return;
     let cancelled = false;
     const metaAlreadyWarm = hasCachedWatchDetails(vid, data.settings.ytProxyUrl);
-    const delayMs = metaAlreadyWarm || watchStartedVid === vid ? 0 : 1200;
+    const delayMs = metaAlreadyWarm || watchStartedVid === vid ? 0 : 150;
     const metaDelayId = window.setTimeout(() => {
       if (cancelled) return;
       watchMetaFetchedKeyRef.current = reqKey;
@@ -2601,7 +2601,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         .finally(() => {
           if (!cancelled) setLoadingComments(false);
         });
-    }, 1500);
+    }, 350);
 
     return () => {
       cancelled = true;
@@ -2625,8 +2625,8 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       .filter((c) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(c))
       .slice(0, 144);
     const chunks: string[][] = [];
-    for (let i = 0; i < allSubIds.length; i += 24) {
-      chunks.push(allSubIds.slice(i, i + 24));
+    for (let i = 0; i < allSubIds.length; i += 12) {
+      chunks.push(allSubIds.slice(i, i + 12));
     }
 
     const enrichAndSortSubs = (lists: YouTubeVideoCard[][]): YouTubeVideoCard[] => {
