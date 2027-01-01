@@ -7,7 +7,7 @@ test("browser comment recovery preserves original language when Worker returns e
     source.indexOf("export async function fetchYouTubeComments("),
     source.indexOf("export async function fetchYouTubeCommentReplies("),
   );
-  assert.match(fn, /Browser-side recovery when the configured Worker is unreachable/);
+  assert.match(fn, /Public Piped mirrors and the configured Worker race each other/);
   assert.match(fn, /PUBLIC_PIPED_INSTANCES\.slice\(0, 4\)/);
   assert.match(fn, /String\(c\.commentText \?\? c\.text \?\? ""\)\.trim\(\)/);
   assert.doesNotMatch(fn, /translateSingleBatchHybrid|translateSubtitleCuesProgressively/);
