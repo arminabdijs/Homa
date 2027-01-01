@@ -2308,8 +2308,8 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         const chunks: string[][] = [];
         for (let i = 0; i < rssIds.length; i += 24) chunks.push(rssIds.slice(i, i + 24));
         const collected: YouTubeVideoCard[] = [];
-        const seen = new Set<string>();
         const publish = () => {
+          const seen = new Set<string>();
           const enriched = collected.map((video) => {
             const meta = video.channelId ? subById.get(video.channelId) : undefined;
             return {
@@ -2583,7 +2583,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
 
   // Complete Global Newest-to-Oldest Subscriptions Feed across ALL subscribed channels!
   // - Wave 1 (first 24 channels) paints in ~250ms so user sees newest videos immediately
-  // - Remaining batches (all up to 144 subscriptions) stream in background & globally merge-sort by exact `publishedAt` descending!
+  // - Remaining batches across every subscribed channel stream in bounded waves and globally merge-sort by publishedAt!
   useEffect(() => {
     if (page !== "subscriptions" || !data.youtubeSubscriptions.length) return;
     let cancelled = false;
