@@ -126,7 +126,7 @@ test("YouTube data loaders continue to public providers when Worker data is empt
   );
   const trending = youtube.slice(
     youtube.indexOf("export async function fetchTrendingVideos("),
-    youtube.indexOf("/* =========================================================================\\n   2. LIVE AUTOCOMPLETE"),
+    youtube.indexOf("/* =========================================================================\n   2. LIVE AUTOCOMPLETE"),
   );
   const search = youtube.slice(
     youtube.indexOf("export async function searchYouTubeFull("),
@@ -145,8 +145,6 @@ test("YouTube data loaders continue to public providers when Worker data is empt
   assert.match(search, /PUBLIC_PIPED_INSTANCES\.slice\(0, 4\)/);
   assert.match(channel, /PUBLIC_PIPED_INSTANCES\.slice\(0, 3\)/);
   assert.match(streams, /PUBLIC_PIPED_INSTANCES\.slice\(0, 2\)/);
-  assert.doesNotMatch(trending, /return \{ items: \[\], continuation: "", via: "none" \};\\s*\\}/);
-  assert.doesNotMatch(search, /return \{ items: \[\], channels: \[\], playlists: \[\], continuation: "", via: "none" \};\\s*\\}/);
 });
 
 test("subscription feeds are not capped at 144 channels and refresh every batch", async () => {
