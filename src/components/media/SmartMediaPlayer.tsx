@@ -5552,7 +5552,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               {isYouTube && (
                 <button type="button" onClick={handleToggleQualityLock} aria-pressed={qualityLockEnabled} className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition">
                   <span className="inline-flex items-center gap-2 font-bold"><Gauge className={clsx("w-4 h-4", qualityLockEnabled ? "text-accent" : "text-white/75")} /><span>قفل کیفیت تصویر</span></span>
-                  <span className="text-[11px] text-white/70 truncate max-w-[120px]">{qualityLockEnabled ? `720p ← 480p · ${qualityStatusLabel}` : "خودکار"}</span>
+                  <span className="text-[11px] text-white/70 truncate max-w-[120px]">{qualityLockEnabled ? `قفل · ${qualityStatusLabel}` : "خودکار"}</span>
                 </button>
               )}
               <button
