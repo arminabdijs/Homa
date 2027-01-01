@@ -2586,8 +2586,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
 
     const allSubIds = data.youtubeSubscriptions
       .map((s) => s.channelId)
-      .filter((c) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(c))
-      .slice(0, 144);
+      .filter((c) => /^UC[a-zA-Z0-9_-]{18,30}$/.test(c));
     const chunks: string[][] = [];
     for (let i = 0; i < allSubIds.length; i += 24) {
       chunks.push(allSubIds.slice(i, i + 24));
@@ -2619,46 +2618,30 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       const collected: YouTubeVideoCard[][] = [];
       try {
         if (chunks.length > 0) {
-          const firstItems = await fetchSubscriptionsBatchFeed(chunks[0], data.settings.ytProxyUrl, forceFresh);
-          if (cancelled) return;
-          if (firstItems.length > 0) {
-            collected.push(firstItems);
-            setSubsFeed(enrichAndSortSubs(collected));
-            setLoadingSubs(false);
-
-            // Stream ALL remaining subscription batches (25..144) in gentle waves of 2 and globally re-sort newest -> oldest!
-            if (chunks.length > 1) {
-              setSubsHydratingAll(true);
-              try {
-                for (let c = 1; c < chunks.length; c += 2) {
-                  if (cancelled) return;
-                  const wave = chunks.slice(c, c + 2);
-                  const resWave = await Promise.all(
-                    wave.map((ids) => fetchSubscriptionsBatchFeed(ids, data.settings.ytProxyUrl, forceFresh).catch(() => []))
-                  );
-                  if (cancelled) return;
-                  let addedAny = false;
-                  for (const list of resWave) {
-                    if (list.length > 0) {
-                      collected.push(list);
-                      addedAny = true;
-                    }
-                  }
-                  if (addedAny) {
-                    setSubsFeed(enrichAndSortSubs(collected));
-                  }
-                }
-              } finally {
-                if (!cancelled) setSubsHydratingAll(false);
-              }
+          setSubsHydratingAll(chunks.length > 1);
+          for (let c = 0; c < chunks.length; c += 2) {
+            if (cancelled) return;
+            const wave = await Promise.all(
+              chunks.slice(c, c + 2).map((ids) =>
+                fetchSubscriptionsBatchFeed(ids, data.settings.ytProxyUrl, forceFresh).catch(() => [])
+              )
+            );
+            if (cancelled) return;
+            for (const list of wave) if (list.length > 0) collected.push(list);
+            if (wave.some((list) => list.length > 0)) {
+              setSubsFeed(enrichAndSortSubs(collected));
+              setLoadingSubs(false);
             }
+          }
+          if (collected.length > 0) {
+            setSubsDeepLoaded(true);
             return;
           }
         }
 
-        // Fallback if RSS failed completely: InnerTube channel browse across top 10 channels
+        // Fallback only after every RSS batch has been tried: browse a larger channel sample
         const settled = await Promise.allSettled(
-          data.youtubeSubscriptions.slice(0, 10).map((sub) =>
+          data.youtubeSubscriptions.slice(0, 16).map((sub) =>
             fetchYouTubeChannel(sub.channelId, data.settings.ytProxyUrl, {
               tab: "videos",
               bypassCache: forceFresh,
