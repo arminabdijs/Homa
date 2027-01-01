@@ -211,6 +211,8 @@ export interface DayData {
   focus: string;
   blocks: TimeBlock[];
   journal: DayJournal;
+  reflection?: string;
+  gratitude?: string;
   score: number;
   updatedAt: number;
   activeTemplateId?: string | null;

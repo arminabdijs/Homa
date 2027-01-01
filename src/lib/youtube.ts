@@ -26,6 +26,9 @@ export interface YouTubeVideoCard {
   uploadedText?: string;
   publishedAt?: number;
   isShort?: boolean;
+  type?: "video";
+  watchedPercent?: number;
+  watchedSec?: number;
   shortDescription?: string;
 }
 
@@ -804,7 +807,7 @@ async function sendYouTubeOAuthAction(
   accessToken: string,
   payload: YouTubeWriteActionPayload,
   userProxyUrl?: string
-): Promise<{ ok: boolean; playlistId?: string }> {
+): Promise<{ ok: boolean; playlistId?: string; reason?: string }> {
   try {
     if (payload.action === "like" || payload.action === "unlike") {
       const rating = payload.action === "like" ? "like" : "none";
@@ -877,8 +880,10 @@ async function sendYouTubeOAuthAction(
       }
       return { ok: Boolean(newPid), playlistId: newPid };
     }
-  } catch {}
-  return { ok: false };
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : "request_failed" };
+  }
+  return { ok: false, reason: "unsupported_action" };
 }
 
 const inflightJsonMap = new Map<string, Promise<unknown>>();
