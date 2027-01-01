@@ -2536,31 +2536,34 @@ export async function fetchYouTubeVideoMeta(
     thumbnail: getThumbnailUrl(videoId, proxy),
   };
 
-  const fastWatch = await fetchWatchDetails(videoId, userProxyUrl);
-  if (fastWatch?.title) {
+  const candidates: Array<Promise<{ title: string; channel: string; durationSec: number; thumbnail: string }>> = [];
+  candidates.push(fetchWatchDetails(videoId, userProxyUrl).then((watch) => {
+    if (!watch?.title) throw new Error("Watch metadata unavailable");
     return {
-      title: fastWatch.title,
-      channel: fastWatch.channel || "YouTube",
+      title: watch.title,
+      channel: watch.channel || "YouTube",
       durationSec: 0,
       thumbnail: fallback.thumbnail,
     };
-  }
+  }));
+  candidates.push(fetchJsonTimeout<{ title?: string; author_name?: string; thumbnail_url?: string }>(
+    `https://noembed.com/embed?url=https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
+    3000
+  ).then((d) => {
+    if (!d?.title) throw new Error("oEmbed metadata unavailable");
+    return {
+      title: d.title,
+      channel: d.author_name || "YouTube",
+      durationSec: 0,
+      thumbnail: d.thumbnail_url || fallback.thumbnail,
+    };
+  }));
 
   try {
-    const d = await fetchJsonTimeout<{ title?: string; author_name?: string; thumbnail_url?: string }>(
-      `https://noembed.com/embed?url=https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
-      3500
-    );
-    if (d?.title) {
-      return {
-        title: d.title,
-        channel: d.author_name || "YouTube",
-        durationSec: 0,
-        thumbnail: d.thumbnail_url || fallback.thumbnail,
-      };
-    }
-  } catch {}
-  return fallback;
+    return await Promise.any(candidates);
+  } catch {
+    return fallback;
+  }
 }
 
 /* =========================================================================
@@ -2585,70 +2588,83 @@ export async function fetchYouTubeComments(
     if (cached) return cached;
   }
 
-  if (proxy) {
-    try {
+  const pipedContinuation = cont.startsWith("piped:") ? cont.slice(6) : cont;
+  const tasks: Array<Promise<{ comments: YouTubeComment[]; disabled: boolean; continuation: string }>> = [];
+
+  // Public Piped mirrors and the configured Worker race each other. This avoids
+  // serially waiting for a stalled Worker before attempting a usable comments source.
+  if (sort === "top") {
+    const pipedTasks = PUBLIC_PIPED_INSTANCES.slice(0, 4).map(async (base) => {
+      const endpoint = pipedContinuation
+        ? `${base}/nextpage/comments/${encodeURIComponent(videoId)}?nextpage=${encodeURIComponent(pipedContinuation)}`
+        : `${base}/comments/${encodeURIComponent(videoId)}`;
+      const payload = await fetchJsonTimeout<{
+        comments?: Array<Record<string, unknown>>;
+        disabled?: boolean;
+        nextpage?: string;
+      }>(endpoint, 4200);
+      if (!Array.isArray(payload?.comments)) throw new Error("Invalid Piped comments response");
+      const comments: YouTubeComment[] = payload.comments.slice(0, 50).map((c) => ({
+        id: String(c.commentId || c.id || ""),
+        author: String(c.author || "YouTube user"),
+        avatar: String(c.thumbnail || ""),
+        text: String(c.commentText ?? c.text ?? "").trim(),
+        likes: parseCompactNum(String(c.likeCount ?? "0")),
+        time: String(c.commentedTime || ""),
+        hearted: Boolean(c.hearted),
+        pinned: Boolean(c.pinned),
+        verified: Boolean(c.verified),
+        replyCount: Number(c.replyCount) || 0,
+        repliesToken: String(c.repliesPage || c.repliesToken || ""),
+      })).filter((comment) => comment.text);
+      if (!comments.length && !payload.disabled && !payload.nextpage) {
+        throw new Error("Piped returned an empty comments page");
+      }
+      return {
+        comments,
+        disabled: Boolean(payload.disabled),
+        continuation: payload.nextpage ? `piped:${String(payload.nextpage)}` : "",
+      };
+    });
+    tasks.push(...pipedTasks);
+  }
+
+  // Never send a Piped continuation token to the Worker/InnerTube endpoint.
+  if (proxy && !cont.startsWith("piped:")) {
+    tasks.push((async () => {
       const params = new URLSearchParams({ sort });
       if (cont) params.set("continuation", cont);
       else if (tok && sort === "top") params.set("token", tok);
-      const d = await fetchJsonTimeout<{ comments?: YouTubeComment[]; disabled?: boolean; continuation?: string }>(
+      const d = await fetchJsonTimeout<{
+        comments?: YouTubeComment[];
+        disabled?: boolean;
+        continuation?: string;
+      }>(
         `${proxy}/api/comments/${encodeURIComponent(videoId)}?${params.toString()}`,
-        11000
+        6500
       );
-      if (Array.isArray(d?.comments)) {
-        const out = { comments: d.comments, disabled: Boolean(d.disabled), continuation: d.continuation || "" };
-        if (out.comments.length > 0 || out.disabled) cacheSet(ck, out, 5 * 60 * 1000);
-        if (out.comments.length > 0 || out.disabled || out.continuation) return out;
+      if (!Array.isArray(d?.comments)) throw new Error("Worker returned an invalid comments payload");
+      const out = {
+        comments: d.comments,
+        disabled: Boolean(d.disabled),
+        continuation: d.continuation || "",
+      };
+      if (!out.comments.length && !out.disabled && !out.continuation) {
+        throw new Error("Worker returned an empty comments page");
       }
-    } catch {}
+      return out;
+    })());
   }
 
-  // Browser-side recovery when the configured Worker is unreachable or returns
-  // an empty page. Keep the original comment text untouched; no translation.
-  // Piped mirrors are queried in parallel so one slow instance cannot block comments.
-  if (sort === "top") {
-    try {
-      const nextpage = cont.startsWith("piped:") ? cont.slice(6) : cont;
-      const probes = PUBLIC_PIPED_INSTANCES.slice(0, 4).map(async (base) => {
-        const endpoint = nextpage
-          ? `${base}/nextpage/comments/${encodeURIComponent(videoId)}?nextpage=${encodeURIComponent(nextpage)}`
-          : `${base}/comments/${encodeURIComponent(videoId)}`;
-        const payload = await fetchJsonTimeout<{
-          comments?: Array<Record<string, unknown>>;
-          disabled?: boolean;
-          nextpage?: string;
-        }>(endpoint, 6500);
-        if (!Array.isArray(payload?.comments)) throw new Error("Invalid Piped comments response");
-        const comments: YouTubeComment[] = payload.comments.slice(0, 50).map((c) => ({
-          id: String(c.commentId || c.id || ""),
-          author: String(c.author || "YouTube user"),
-          avatar: String(c.thumbnail || ""),
-          text: String(c.commentText ?? c.text ?? "").trim(),
-          likes: Number(c.likeCount) || 0,
-          time: String(c.commentedTime || ""),
-          hearted: Boolean(c.hearted),
-          pinned: Boolean(c.pinned),
-          verified: Boolean(c.verified),
-          replyCount: Number(c.replyCount) || 0,
-          repliesToken: String(c.repliesPage || c.repliesToken || ""),
-        })).filter((c) => c.text);
-        if (!comments.length && !payload.disabled && !payload.nextpage) {
-          throw new Error("Empty Piped comments response");
-        }
-        return {
-          comments,
-          disabled: Boolean(payload.disabled),
-          continuation: payload.nextpage ? `piped:${String(payload.nextpage)}` : "",
-        };
-      });
-      const recovered = await Promise.any(probes);
-      if (recovered.comments.length || recovered.disabled || recovered.continuation) {
-        cacheSet(ck, recovered, 5 * 60 * 1000);
-        return recovered;
-      }
-    } catch {}
+  try {
+    const out = await Promise.any(tasks);
+    if (out.comments.length > 0 || out.disabled || out.continuation) {
+      cacheSet(ck, out, 5 * 60 * 1000);
+    }
+    return out;
+  } catch {
+    return { comments: [], disabled: false, continuation: "" };
   }
-
-  return { comments: [], disabled: false, continuation: "" };
 }
 
 export async function fetchYouTubeCommentReplies(
@@ -2973,63 +2989,94 @@ export async function resolveYouTubePlayable(
   const ck = `stream:${videoId}:${proxy}:${preferAudioOnly ? "a" : "v"}`;
   if (!bypassCache) {
     const cached = cacheGet<ResolvedYouTubeStream>(ck);
-    if (cached) return cached;
+    if (cached) {
+      const cachedHasPlayable = preferAudioOnly
+        ? Boolean(cached.audioUrl || cached.videoUrl || cached.hlsUrl)
+        : Boolean(cached.videoUrl || cached.hlsUrl);
+      if (cachedHasPlayable) return cached;
+      memCache.delete(ck);
+    }
   }
 
-  // Primary: Cloudflare Worker v3.0 (already races 3 InnerTube clients + Piped/Invidious!)
+  // Start the Worker and public Piped recovery at the same time. The previous
+  // implementation waited 9.5s for the Worker before even trying Piped.
+  const candidates: Array<Promise<ResolvedYouTubeStream>> = [];
+
   if (proxy) {
-    try {
+    candidates.push((async () => {
+      const params = new URLSearchParams({
+        ...(bypassCache ? { fresh: "1", __fresh: String(Date.now()) } : {}),
+        ...(preferAudioOnly ? { audio: "1" } : {}),
+      });
       const d = await fetchJsonTimeout<Partial<ResolvedYouTubeStream>>(
-        `${proxy}/api/streams/${encodeURIComponent(videoId)}?${new URLSearchParams({ ...(bypassCache ? { fresh: "1", __fresh: String(Date.now()) } : {}), ...(preferAudioOnly ? { audio: "1" } : {}) }).toString()}`,
-        9500
+        `${proxy}/api/streams/${encodeURIComponent(videoId)}?${params.toString()}`,
+        6500
       );
-      if (d?.videoUrl || d?.audioUrl || d?.hlsUrl) {
-        const out: ResolvedYouTubeStream = {
-          source: "worker",
-          engine: d.engine,
-          videoId,
-          title: d.title || "",
-          description: d.description || "",
-          channel: d.channel || "",
-          channelId: d.channelId || "",
-          channelAvatar: d.channelAvatar || "",
-          channelVerified: Boolean(d.channelVerified),
-          subscriberCount: Number(d.subscriberCount) || 0,
-          views: Number(d.views) || 0,
-          likes: Number(d.likes) || 0,
-          uploadDate: d.uploadDate || "",
-          durationSec: Number(d.durationSec) || 0,
-          isLive: Boolean(d.isLive),
-          thumbnail: d.thumbnail || baseFallback.thumbnail,
-          videoUrl: d.videoUrl,
-          audioUrl: d.audioUrl,
-          hlsUrl: d.hlsUrl,
-          fallbackVideoUrls: Array.isArray(d.fallbackVideoUrls) ? d.fallbackVideoUrls : [],
-          qualities: Array.isArray(d.qualities) ? d.qualities : [],
-          subtitles: Array.isArray(d.subtitles) ? d.subtitles : [],
-          related: Array.isArray(d.related) ? d.related : [],
-          embedUrl,
-        };
-        cacheSet(ck, out, 4 * 60 * 1000);
-        return out;
-      }
-    } catch {}
+      const hasPlayable = preferAudioOnly
+        ? Boolean(d?.audioUrl || d?.videoUrl || d?.hlsUrl)
+        : Boolean(d?.videoUrl || d?.hlsUrl);
+      if (!hasPlayable) throw new Error("Worker returned no stream suitable for the requested media mode");
+
+      return {
+        source: "worker",
+        engine: d.engine,
+        videoId,
+        title: d.title || "",
+        description: d.description || "",
+        channel: d.channel || "",
+        channelId: d.channelId || "",
+        channelAvatar: d.channelAvatar || "",
+        channelVerified: Boolean(d.channelVerified),
+        subscriberCount: Number(d.subscriberCount) || 0,
+        views: Number(d.views) || 0,
+        likes: Number(d.likes) || 0,
+        uploadDate: d.uploadDate || "",
+        durationSec: Number(d.durationSec) || 0,
+        isLive: Boolean(d.isLive),
+        thumbnail: d.thumbnail || baseFallback.thumbnail,
+        videoUrl: preferAudioOnly ? d.videoUrl : d.videoUrl,
+        audioUrl: d.audioUrl,
+        hlsUrl: d.hlsUrl,
+        fallbackVideoUrls: Array.isArray(d.fallbackVideoUrls) ? d.fallbackVideoUrls : [],
+        qualities: Array.isArray(d.qualities) ? d.qualities : [],
+        subtitles: Array.isArray(d.subtitles) ? d.subtitles : [],
+        related: Array.isArray(d.related) ? d.related : [],
+        embedUrl,
+      } satisfies ResolvedYouTubeStream;
+    })());
   }
 
-  // Worker-first, public Piped recovery when the Worker does not return usable media.
-  const probes: Array<Promise<ResolvedYouTubeStream>> = PUBLIC_PIPED_INSTANCES.slice(0, 2).map(async (base) => {
+  const pipedProbes = PUBLIC_PIPED_INSTANCES.slice(0, 4).map(async (base) => {
     const d = await fetchJsonTimeout<{
       title?: string;
       uploader?: string;
       duration?: number;
       thumbnailUrl?: string;
+      hls?: string;
       audioStreams?: Array<{ url?: string; bitrate?: number }>;
-      videoStreams?: Array<{ url?: string; quality?: string; videoOnly?: boolean }>;
-    }>(`${base}/streams/${encodeURIComponent(videoId)}`, 4500);
+      videoStreams?: Array<{ url?: string; quality?: string; height?: number; videoOnly?: boolean }>;
+    }>(`${base}/streams/${encodeURIComponent(videoId)}`, 4000);
 
-    const audioStreams = (d.audioStreams || []).filter((s) => s.url).sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-    const muxedVideos = (d.videoStreams || []).filter((s) => s.url && !s.videoOnly);
-    if (!audioStreams.length && !muxedVideos.length) throw new Error("no streams");
+    const audioStreams = (d.audioStreams || [])
+      .filter((s) => s.url)
+      .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+    const muxedVideos = (d.videoStreams || [])
+      .filter((s) => s.url && !s.videoOnly)
+      .map((stream) => ({
+        ...stream,
+        parsedHeight: Number(stream.height) ||
+          (parseInt(String(stream.quality || "").match(/\d+/)?.[0] || "0", 10) || 0),
+      }))
+      .sort((a, b) => b.parsedHeight - a.parsedHeight);
+
+    const hlsUrl = typeof d.hls === "string" && d.hls ? d.hls : undefined;
+    const videoUrl = muxedVideos[0]?.url;
+    const audioUrl = audioStreams[0]?.url || videoUrl;
+
+    // A video request must never be reported as playable using audio-only data.
+    if (preferAudioOnly ? !audioUrl : (!videoUrl && !hlsUrl)) {
+      throw new Error("Piped returned no playable stream for this media mode");
+    }
 
     return {
       source: "piped" as const,
@@ -3038,22 +3085,29 @@ export async function resolveYouTubePlayable(
       channel: d.uploader || "",
       durationSec: Number(d.duration) || 0,
       thumbnail: d.thumbnailUrl || baseFallback.thumbnail,
-      audioUrl: audioStreams[0]?.url,
-      videoUrl: muxedVideos[0]?.url,
-      qualities: muxedVideos.map((v) => ({ label: v.quality || "SD", url: v.url!, hasAudio: true })),
+      audioUrl: preferAudioOnly ? audioUrl : undefined,
+      videoUrl: preferAudioOnly ? undefined : videoUrl,
+      hlsUrl,
+      qualities: muxedVideos.map((stream) => ({
+        label: stream.quality || `${stream.parsedHeight || 360}p`,
+        height: stream.parsedHeight || 0,
+        url: stream.url!,
+        hasAudio: true,
+      })),
       embedUrl,
     };
   });
 
+  candidates.push(...pipedProbes);
+
   try {
-    const out = await Promise.any(probes);
+    const out = await Promise.any(candidates);
     cacheSet(ck, out, 4 * 60 * 1000);
     return out;
   } catch {
     return baseFallback;
   }
 }
-
 
 export interface SubscriptionUpdateSummary {
   channelId: string;
