@@ -142,8 +142,12 @@ function loadSavedSubTranslateLang(): string {
 }
 
 function loadSavedSubEnabled(): boolean {
-  // Every newly opened player starts with subtitles enabled.
-  return true;
+  try {
+    // Default ON, but honor a deliberate user choice on the next playback.
+    return localStorage.getItem(SUB_ENABLED_KEY) !== "0";
+  } catch {
+    return true;
+  }
 }
 
 function loadSavedSubBilingual(): boolean {
@@ -1061,11 +1065,20 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   const rawLocalSubCuesRef = useRef<{ vid: string; cues: SubtitleCue[]; code?: string } | null>(null);
   const subTransJobIdRef = useRef(0);
 
-  // Persian captions are permanently enabled; UI actions cannot turn them off.
-  const updateSubtitlesEnabled = (_next: boolean) => {
-    setSubtitlesEnabled(true);
-    try { localStorage.setItem(SUB_ENABLED_KEY, "1"); } catch {}
-    killYtNativeCaptions();
+  // Subtitles default to ON, and a deliberate ON/OFF choice is persisted.
+  const updateSubtitlesEnabled = (next: boolean) => {
+    setSubtitlesEnabled(next);
+    try { localStorage.setItem(SUB_ENABLED_KEY, next ? "1" : "0"); } catch {}
+    killYtNativeCaptions(true);
+    if (!next) {
+      subTransJobIdRef.current++;
+      nativeCaptionFallbackRef.current = false;
+      setNativeCaptionFallback(false);
+      setSubTranslatingBg(false);
+      setSubtitleCues([]);
+      setOriginalSubtitleCues([]);
+      setLoadingSubCues(false);
+    }
   };
 
   // Lock the translation target to Persian, including legacy saved preferences.
@@ -1973,9 +1986,13 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       return;
     }
     if (!effectiveSubtitleUrl) {
-      // Even if track discovery returned 0 tracks from datacenter IP, keep native-iframe fallback synced if active!
+      // Keep native-iframe fallback synced when active; otherwise clear stale
+      // cues from a previously selected track instead of showing old subtitles.
       if (nativeCaptionFallbackRef.current && useOfficialEmbed) {
         activateNativeYtCaptionFallback("", translateLang);
+      } else {
+        setSubtitleCues([]);
+        setOriginalSubtitleCues([]);
       }
       return;
     }
@@ -3351,7 +3368,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
     const canvas = ambientCanvasRef.current;
     const media = videoRef.current;
     if (!canvas || !media) return;
-    const ctx = canvas.getContext("2d", { alpha: false });
+    // The canvas stays transparent until a decoded frame exists; an opaque
+    // canvas here used to cover the poster with a black rectangle during startup.
+    const ctx = canvas.getContext("2d", { alpha: true });
     if (!ctx) return;
 
     const drawFrame = () => {
@@ -3365,9 +3384,16 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       if (canvas.height !== height) canvas.height = height;
       if (media.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !media.videoWidth || !media.videoHeight) return;
       try {
-        // Stretch only the heavily blurred background copy. The sharp foreground
-        // video continues to show every source pixel at its natural aspect ratio.
-        ctx.drawImage(media, 0, 0, width, height);
+        // Fill the ambient layer with a centered, aspect-ratio-preserving crop.
+        // Only this blurred background copy is cropped; the sharp foreground
+        // video remains object-contain and displays the complete source frame.
+        const scale = Math.max(width / media.videoWidth, height / media.videoHeight);
+        const sourceWidth = width / scale;
+        const sourceHeight = height / scale;
+        const sourceX = (media.videoWidth - sourceWidth) / 2;
+        const sourceY = (media.videoHeight - sourceHeight) / 2;
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(media, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, width, height);
       } catch {
         // Keep the last good frame or the poster fallback while the stream switches.
       }
@@ -4034,8 +4060,8 @@ export const SmartMediaPlayer: React.FC<Props> = ({
       addToast("در حال نمایش زیرنویس مستقیم پلیر یوتیوب برای این ویدیو.");
       return;
     }
-    updateSubtitlesEnabled(false);
-    addToast("زیرنویسی برای این ویدیو یافت نشد — می‌توانید از منوی زیرنویس فایل .srt/.vtt بارگذاری کنید.", { type: "warn" });
+    // A missing caption track must not silently switch the user's CC preference OFF.
+    addToast("برای این ویدیو زیرنویس قابل دریافت پیدا نشد؛ می‌توانید فایل .srt یا .vtt بارگذاری کنید.", { type: "warn" });
   };
 
   // Only unclip iframe during an active/paused ad or manual mode — ZERO startup resize = ZERO black screen!
@@ -4433,14 +4459,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
             src={posterThumb}
             alt=""
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-0 w-full h-full object-cover scale-110 blur-2xl opacity-25"
+            className="pointer-events-none absolute inset-0 z-0 w-full h-full object-cover blur-2xl opacity-30"
           />
         )}
         {effectiveFullscreen && (
           <canvas
             ref={ambientCanvasRef}
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-[1] h-full w-full scale-110 blur-2xl opacity-65"
+            className="pointer-events-none absolute inset-0 z-[1] h-full w-full blur-2xl opacity-65"
           />
         )}
         {((useOfficialEmbed && !ytIframeLoaded && !pipActive) || loading) && posterThumb && (
@@ -4854,7 +4880,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 }
               }}
               className={clsx(
-                "relative z-10 w-full h-full cursor-pointer object-contain",
+                "relative z-10 w-full h-full max-w-full max-h-full cursor-pointer object-contain",
                 useHlsPlayback && mpAudioOnly && "opacity-0 pointer-events-none"
               )}
             >
@@ -5597,10 +5623,31 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 </span>
               </button>
 
-              <div className="px-3.5 py-2 flex items-center justify-between border-b border-white/10 text-accent font-bold">
-                <span>زیرنویس فارسی همیشه روشن</span>
-                <Check className="w-4 h-4" />
-              </div>
+              <button
+                type="button"
+                aria-pressed={subtitlesEnabled}
+                onClick={() => { void handleToggleCC(); }}
+                className="px-3.5 py-2.5 border-b border-white/10 hover:bg-white/10 flex items-center justify-between gap-3 transition"
+              >
+                <span className="font-bold text-white/90">نمایش زیرنویس فارسی</span>
+                <span className="inline-flex items-center gap-2">
+                  <span className={clsx(
+                    "text-[10.5px] font-bold",
+                    subtitlesEnabled ? "text-accent" : "text-white/55"
+                  )}>
+                    {subtitlesEnabled ? "روشن" : "خاموش"}
+                  </span>
+                  <span className={clsx(
+                    "relative h-5 w-9 rounded-full transition-colors",
+                    subtitlesEnabled ? "bg-accent" : "bg-white/20"
+                  )}>
+                    <span className={clsx(
+                      "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform",
+                      subtitlesEnabled ? "translate-x-4" : "translate-x-0.5"
+                    )} />
+                  </span>
+                </span>
+              </button>
 
               <button
                 type="button"
@@ -6158,9 +6205,14 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               {!compact && (
                 <button
                   type="button"
-                  onClick={handleToggleCC}
-                  title="زیرنویس (کلید C)"
-                  className="relative w-8 h-8 rounded-full hover:bg-white/15 text-white/90 hover:text-white inline-flex items-center justify-center transition"
+                  onClick={() => { void handleToggleCC(); }}
+                  title={subtitlesEnabled ? "خاموش کردن زیرنویس (کلید C)" : "روشن کردن زیرنویس (کلید C)"}
+                  aria-label={subtitlesEnabled ? "خاموش کردن زیرنویس" : "روشن کردن زیرنویس"}
+                  aria-pressed={subtitlesEnabled}
+                  className={clsx(
+                    "relative w-8 h-8 rounded-full hover:bg-white/15 inline-flex items-center justify-center transition",
+                    subtitlesEnabled ? "text-white" : "text-white/55"
+                  )}
                 >
                   {loadingCaptions || loadingSubCues ? <Loader2 className="w-4 h-4 animate-spin text-accent" /> : <Subtitles className="w-4 h-4" />}
                   {ccAnyActive && <span className="absolute bottom-1 inset-x-2 h-[2.5px] rounded-full bg-[#ff0033]" />}
