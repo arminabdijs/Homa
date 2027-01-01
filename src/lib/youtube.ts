@@ -2591,6 +2591,22 @@ export async function fetchYouTubeVideoMeta(
    ========================================================================= */
 export type YouTubeCommentSort = "top" | "newest";
 
+function parseYouTubeCommentLikeCount(value: unknown): number {
+  const raw = String(value ?? "0")
+    .trim()
+    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660));
+  const match = raw.match(/([\d,.]+)\s*([kmb]|тыс\.?|млн\.?|میلیون|هزار)?/i);
+  if (!match) return 0;
+  const amount = Number(match[1].replace(/,/g, ""));
+  if (!Number.isFinite(amount)) return 0;
+  const suffix = (match[2] || "").toLowerCase();
+  const multiplier = /^(k|тыс|هزار)/.test(suffix) ? 1_000
+    : /^(m|млн|میلیون)/.test(suffix) ? 1_000_000
+    : suffix === "b" ? 1_000_000_000 : 1;
+  return Math.max(0, Math.round(amount * multiplier));
+}
+
 export async function fetchYouTubeComments(
   videoId: string,
   userProxyUrl?: string,
@@ -2629,7 +2645,7 @@ export async function fetchYouTubeComments(
         author: String(c.author || "YouTube user"),
         avatar: String(c.thumbnail || ""),
         text: String(c.commentText ?? c.text ?? "").trim(),
-        likes: parseCompactNum(String(c.likeCount ?? "0")),
+        likes: parseYouTubeCommentLikeCount(c.likeCount),
         time: String(c.commentedTime || ""),
         hearted: Boolean(c.hearted),
         pinned: Boolean(c.pinned),
