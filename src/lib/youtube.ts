@@ -2031,7 +2031,12 @@ export async function translateSubtitleCuesProgressively(
   pushIdx(0);
   for (let i = 0; i < batches.length; i++) pushIdx(i);
 
-  const result: SubtitleCue[] = merged.map((c) => ({ ...c }));
+  // Never flash untranslated source-language captions while Persian translation
+  // is pending or temporarily unavailable. Already-Persian cues remain visible.
+  const result: SubtitleCue[] = merged.map((c) => ({
+    ...c,
+    text: isFa && !isTextsAlreadyInTargetLangClient([c.text], tl, "") ? "" : c.text,
+  }));
   let translatedBatches = 0;
 
   const runBatch = async (bIdx: number) => {
@@ -2047,12 +2052,18 @@ export async function translateSubtitleCuesProgressively(
       }
       return;
     }
-    const outTexts = await translateSingleBatchHybrid(texts, tl, userProxyUrl, src || "auto");
+    let outTexts = await translateSingleBatchHybrid(texts, tl, userProxyUrl, src || "auto");
+    // Retry once with automatic source-language detection when the preferred
+    // source code causes a failed/partial batch.
+    if ((!outTexts || !batchLooksTranslated(texts, outTexts, tl)) && !opts?.isCancelled?.()) {
+      outTexts = await translateSingleBatchHybrid(texts, tl, userProxyUrl, "auto");
+    }
     if (!outTexts || opts?.isCancelled?.()) return;
     let changed = false;
     for (let k = 0; k < b.items.length; k++) {
-      if (outTexts[k] && outTexts[k].trim()) {
-        result[b.items[k].idx] = { ...result[b.items[k].idx], text: outTexts[k].trim() };
+      const translatedText = String(outTexts[k] || "").trim();
+      if (translatedText && isTextsAlreadyInTargetLangClient([translatedText], tl, "")) {
+        result[b.items[k].idx] = { ...result[b.items[k].idx], text: translatedText };
         changed = true;
       }
     }
