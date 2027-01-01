@@ -2174,7 +2174,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
   // Monotonic request ID prevents any slower/earlier Home feed fetch (e.g. boot For-You) from overwriting a newly clicked chip (like Random)!
   const homeFeedReqIdRef = useRef<number>(0);
 
-  const loadRandomFeed = async (reg = region) => {
+  const loadRandomFeed = async (reg = region, bypassCache = false) => {
     const reqId = ++homeFeedReqIdRef.current;
     homeLoadedSigRef.current = `${reg}|${data.settings.ytProxyUrl || ""}|${hasPersonalProfile ? 1 : 0}`;
     setActiveChipId("random-discover");
@@ -2187,7 +2187,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     setSearchChannels([]);
     setSearchPlaylists([]);
     try {
-      const res = await buildRandomDiscoveryFeed(reg, data.settings.ytProxyUrl);
+      const res = await buildRandomDiscoveryFeed(reg, data.settings.ytProxyUrl, bypassCache);
       if (homeFeedReqIdRef.current !== reqId) return;
       setRandomTopics(res.pickedTopics);
       setFeedVideos(res.items);
@@ -2197,7 +2197,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     }
   };
 
-  const loadForYouFeed = async (reg = region, silentIfHasCache = false) => {
+  const loadForYouFeed = async (reg = region, silentIfHasCache = false, bypassCache = false) => {
     const reqId = ++homeFeedReqIdRef.current;
     setActiveChipId("for-you");
     setActiveFeedMode({ kind: "for-you" });
@@ -2209,7 +2209,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     setSearchChannels([]);
     setSearchPlaylists([]);
     try {
-      const res = await buildUniversalForYouWithMixes(tasteInput, reg, data.settings.ytProxyUrl);
+      const res = await buildUniversalForYouWithMixes(tasteInput, reg, data.settings.ytProxyUrl, bypassCache);
       if (homeFeedReqIdRef.current !== reqId) return;
       if (res.mixes.length > 0) {
         setHomeMixes(res.mixes);
@@ -2227,7 +2227,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
     }
   };
 
-  const loadStandardCategory = async (catId: string, reg = region) => {
+  const loadStandardCategory = async (catId: string, reg = region, bypassCache = false) => {
     const reqId = ++homeFeedReqIdRef.current;
     homeLoadedSigRef.current = `${reg}|${data.settings.ytProxyUrl || ""}|${hasPersonalProfile ? 1 : 0}`;
     setActiveChipId(catId);
@@ -2241,7 +2241,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
       const cat = YOUTUBE_CATEGORIES.find((c) => c.id === catId);
       if (!cat || !cat.query) {
         setActiveFeedMode({ kind: "trending" });
-        const res = await fetchTrendingVideos(reg, data.settings.ytProxyUrl);
+        const res = await fetchTrendingVideos(reg, data.settings.ytProxyUrl, undefined, bypassCache);
         if (homeFeedReqIdRef.current !== reqId) return;
         setFeedVideos(res.items);
         setFeedContinuation(res.continuation || "");
@@ -2249,7 +2249,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         if (!res.items.length) setFeedError("ارتباط با سرور یوتیوب برقرار نشد.");
       } else {
         setActiveFeedMode({ kind: "query", query: cat.query });
-        const res = await searchYouTubeFull(cat.query, "videos", data.settings.ytProxyUrl);
+        const res = await searchYouTubeFull(cat.query, "videos", data.settings.ytProxyUrl, { bypassCache });
         if (homeFeedReqIdRef.current !== reqId) return;
         setFeedVideos(res.items);
         setFeedContinuation(res.continuation || "");
@@ -4018,9 +4018,9 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
         if (oauthConnected || googleProfile) {
           await runFullYouTubeAccountSync(true, true);
         } else if (hasPersonalProfile) {
-          await loadForYouFeed(region, false);
+          await loadForYouFeed(region, false, true);
         } else {
-          await loadRandomFeed(region);
+          await loadRandomFeed(region, true);
         }
       }
     } finally {
@@ -4363,7 +4363,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                 <button
                   type="button"
                   disabled={loadingFeed}
-                  onClick={async () => { clearYouTubeClientCache(); if (activeChipId === "random-discover") { await loadRandomFeed(region); } else if (oauthConnected || googleProfile) { await runFullYouTubeAccountSync(true, true); } else if (hasPersonalProfile) { await loadForYouFeed(region, false); } else { await loadRandomFeed(region); } }}
+                  onClick={async () => { clearYouTubeClientCache(); if (activeChipId === "random-discover") { await loadRandomFeed(region, true); } else if (oauthConnected || googleProfile) { await runFullYouTubeAccountSync(true, true); } else if (hasPersonalProfile) { await loadForYouFeed(region, false, true); } else { await loadRandomFeed(region, true); } }}
                   className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-surface-2 hover:bg-elevated border border-line text-xs font-bold text-ink-1 transition"
                 >
                   {hasPersonalProfile ? (
@@ -4391,7 +4391,7 @@ export const YouTubeView: React.FC<{ active?: boolean }> = ({ active = true }) =
                     type="button"
                     onClick={() => {
                       setShowTastePicker(false);
-                      if (hasUserPersonalSignals(tasteInput)) loadForYouFeed(region);
+                      if (hasUserPersonalSignals(tasteInput)) loadForYouFeed(region, false, true);
                     }}
                     className="h-8 px-4 rounded-full bg-accent hover:bg-accent-hover text-accent-fg text-xs font-bold"
                   >
