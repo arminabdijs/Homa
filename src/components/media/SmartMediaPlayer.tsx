@@ -5426,6 +5426,9 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               </button>
 
 
+              <button
+                type="button"
+                onClick={toggleMediaShuffle}
                 className="w-full px-3.5 py-2.5 hover:bg-white/10 flex items-center justify-between gap-2 transition"
               >
                 <span className="inline-flex items-center gap-2 font-bold">
@@ -6200,6 +6203,10 @@ export const SmartMediaPlayer: React.FC<Props> = ({
               )}
 
 
+              {!compact && (
+                <button
+                  type="button"
+                  onClick={toggleContainerFullscreen}
                   title={effectiveFullscreen ? "خروج از تمام‌صفحه (F)" : "تمام‌صفحه افقی کامل (F)"}
                   className="w-8 h-8 rounded-full hover:bg-white/15 text-white/90 hover:text-white inline-flex items-center justify-center transition"
                 >
