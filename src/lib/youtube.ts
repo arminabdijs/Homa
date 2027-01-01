@@ -1092,11 +1092,12 @@ export async function fetchSearchSuggestions(query: string, userProxyUrl?: strin
       2600
     ).then((d) => {
       if (!Array.isArray(d?.suggestions)) throw new Error("Worker suggestions unavailable");
-      return d.suggestions.slice(0, 8);
+      const result = d.suggestions.slice(0, 8);
+      if (!result.length) throw new Error("Worker suggestions empty");
+      return result;
     }));
   }
-  if ((tab === "videos" || tab === "all") && sort === "latest" && !q && !continuation) {
-    candidates.push(...PUBLIC_PIPED_INSTANCES.slice(0, 3).map(async (base) => {
+  candidates.push(...PUBLIC_PIPED_INSTANCES.slice(0, 3).map(async (base) => {
     const list = await fetchJsonTimeout<string[]>(
       `${base}/suggestions?query=${encodeURIComponent(q)}`,
       2600
@@ -2784,7 +2785,8 @@ export async function fetchYouTubeChannel(
     })());
   }
 
-  candidates.push(...PUBLIC_PIPED_INSTANCES.slice(0, 3).map(async (base) => {
+  if ((tab === "videos" || tab === "all") && sort === "latest" && !q && !continuation) {
+    candidates.push(...PUBLIC_PIPED_INSTANCES.slice(0, 3).map(async (base) => {
     const d = await fetchJsonTimeout<{
       id?: string;
       name?: string;
