@@ -3110,7 +3110,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
           hls.loadLevel = -1;
 
           if (resumeStartRef.current > 2) {
-          if (resumeStartRef.current > 2) {
             try { videoEl.currentTime = resumeStartRef.current; } catch {}
           }
           videoEl.play().catch(() => {});
@@ -3316,7 +3315,7 @@ export const SmartMediaPlayer: React.FC<Props> = ({
   };
 
 
-  // Track exact unrotated stage layout dimensions (`clientWidth` × `clientHeight`) for 0px-crop full-viewport fill!
+  // Track the stage's exact layout dimensions to center the video at its native aspect ratio.
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -4784,7 +4783,6 @@ export const SmartMediaPlayer: React.FC<Props> = ({
                 const fbList = allFallbackUrls.filter((url) => url && url !== selectedQualityUrl);
                 if (isYouTube && fallbackIdx < allFallbackUrls.length && fbList.length > 0) {
                   const nextUrl = fbList[0];
-                  setFallbackIdx((i) => i + 1);
                   setFallbackIdx((i) => i + 1);
                   setSelectedQualityUrl(nextUrl);
                   return;
